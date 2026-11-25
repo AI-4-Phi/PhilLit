@@ -1,0 +1,502 @@
+"""Tests for pipeline_summary.py: the run summary is built by rule from the
+records and reports of a review folder. Records and reports are written by
+hand in the shapes pipeline_steps.py and the agents write, with real script
+lines taken from tests/fixtures/pipeline/."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+SCRIPTS = ROOT / "skills" / "literature-review" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROOT / "hooks"))
+import pipeline_parse as pp  # noqa: E402
+import pipeline_steps as st  # noqa: E402
+import pipeline_summary as sm  # noqa: E402
+from pipeline_store import Store  # noqa: E402
+from pybtex.database import parse_string  # noqa: E402
+
+FIX = Path(__file__).parent / "fixtures" / "pipeline"
+GOLDEN = FIX / "summary" / "expected-ready.md"
+NAME = "demo"
+PIPE = "intermediate_files/pipeline"
+
+
+def fx(name: str) -> str:
+    return (FIX / name).read_text(encoding="utf-8")
+
+
+def no_run(step, argv):  # the summary runs no command
+    raise AssertionError(f"summary ran {step}")
+
+
+def make_ctx(tmp_path: Path):
+    workspace = tmp_path / "ws"
+    workdir = workspace / "reviews" / NAME
+    (workdir / PIPE).mkdir(parents=True)
+    (workspace / ".phillit").mkdir()
+    return st.Ctx(workdir=workdir, workspace=workspace, name=NAME, store=Store(workdir),
+                  scripts=SCRIPTS, run=no_run)
+
+
+def write(ctx, rel: str, text: str) -> Path:
+    path = ctx.workdir / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def write_json(ctx, rel: str, obj) -> Path:
+    return write(ctx, rel, json.dumps(obj, indent=2))
+
+
+def record(ctx, unit: str, result: dict, inputs=None, outputs=None):
+    ctx.store.write_record(unit, inputs=inputs or {}, outputs=outputs or {}, result=result)
+
+
+def report(ctx, unit: str, data: dict):
+    write_json(ctx, f"{PIPE}/reports/{unit}.json", data)
+
+
+# ------------------------------------------------------------ real lines
+
+CHECK_OUT = fx("check_evidence_multiline.out.txt")
+CHECK_PARSED = pp.parse_check_evidence(0, CHECK_OUT, "")
+assert CHECK_PARSED["status"] == "ok"
+MULTILINE_CHECK = CHECK_PARSED["lines"]["check"][0]
+assert "\n" in MULTILINE_CHECK
+ODD_SPACING_CHECK = "CHECK none-cited: lange2026epistemic   (EVIDENCE-NONE):  two  spaces [user-requested override]"
+QUOTES_OUT = fx("quotes_multiline_record.out.txt")
+QUOTES_SUMMARY = [ln for ln in QUOTES_OUT.split("\n") if ln.startswith("QUOTES-SUMMARY: ")][0]
+WARN_CAP = 'WARN cap: kosmyna2025brain quotes 140 words in total [lines 9, 12]'
+WARN_UNCITED_FT = 'WARN uncited-fulltext: "testing helps" [line 5] is in the full text of goldman2001experts at p. 12'
+FULLTEXT_LOST = fx("dedupe_fulltext_lost.out.txt").split("\n")[0]
+KEY_REMAP = ("lange2026deference", "lange2026epistemic")
+YEAR_CONFLICT_FIXED = fx("dedupe_year_conflict.err.txt").split("\n")[1].strip()
+YEAR_CONFLICT_LEFT = ("[DEDUPE] year conflict: 'risko2016cognitive' (2016, a.bib) and "
+                      "'risko2016offloading' (2017, b.bib) share one citation key - the survivor "
+                      "'risko2016cognitive' keeps 2016, chosen by abstract and importance, not by "
+                      "year; check it against the prose (and CrossRef) and fix the wrong year "
+                      "before generating the bibliography")
+COLLISION = [ln.strip() for ln in fx("bibliography_collisions.err.txt").split("\n")
+             if "[COLLISION] ambiguous: lee2025impact, lee2025hidden share" in ln][0]
+COLLISION_RESOLVED = "[COLLISION] dropped lee2025other: shares surname/year with lee2025impact and no citation instance supports it"
+LETTER = "[LETTER] cited lee2025impact as 2025b but not lee2025hidden (2025a)"
+SPLIT_NOTICE = fx("split_notice.out.txt").split("\n")[0]
+PDF_WARN = fx("build_pdf_missing_characters.out.txt").split("\n")[1]
+GAPS_LINE = fx("gaps_done_with_errors.out.txt").strip()
+GAPS_PARSED = pp.parse_gaps(0, GAPS_LINE, "")
+BARRIER_LINE = fx("barrier_degraded.out.txt").strip()
+BARRIER_PARSED = pp.parse_barrier(0, BARRIER_LINE, "")
+MD_WAIVER = "literature-review-demo.md:41:1: MD013: Line length [Expected: 80; Actual: 212]"
+
+OVERRIDE_LANGE = ('Tier override (user request): lange2026deference (EVIDENCE-EXISTENCE); '
+                  "user's description: \"the paper on deference to 'expert' machines\"")
+OVERRIDE_RISKO = "Tier override (user request): risko2016cognitive (EVIDENCE-NONE)"
+
+MERGED_BIB = """@article{lange2026epistemic,
+  author = {Lange, Anna},
+  title = {Epistemic Deference to Machines},
+  journal = {Synthese},
+  year = {2026},
+  doi = {10.1007/978-3-032-01377-4_9},
+  keywords = {EVIDENCE-EXISTENCE}
+}
+
+@article{risko2016cognitive,
+  author = {Risko, Evan F. and Gilbert, Sam J.},
+  title = {Cognitive Offloading},
+  journal = {Trends in Cognitive Sciences},
+  year = {2016},
+  keywords = {EVIDENCE-NONE}
+}
+
+@article{goldman2001experts,
+  author = {Goldman, Alvin I.},
+  title = {Experts: Which Ones Should You Trust?},
+  journal = {Philosophy and Phenomenological Research},
+  year = {2001},
+  keywords = {EVIDENCE-ABSTRACT}
+}
+"""
+
+REVIEW = """---
+title: Demo
+---
+
+## Introduction
+
+Lange (2026) argues that deference to machines can be rational. Goldman (2001)
+asks which experts to trust.
+
+## References
+
+Goldman, Alvin I. 2001. "Experts: Which Ones Should You Trust?"
+"""
+
+DOMAIN_2_BIB = """@comment{
+====================================================================
+DOMAIN: Machine testimony
+SEARCH_DATE: 2026-11-20
+PAPERS_FOUND: 4 total (High: 2, Medium: 1, Low: 1)
+SEARCH_SOURCES: SEP, IEP, PhilPapers, Semantic Scholar, OpenAlex
+====================================================================
+
+DOMAIN_OVERVIEW:
+Overview text.
+
+NOTABLE_GAPS:
+Stage 1 fetch failed: testimony (status: 503)
+Little work on  machine testimony in law.
+
+SYNTHESIS_GUIDANCE:
+Guidance.
+====================================================================
+}
+
+@article{lange2026epistemic,
+  author = {Lange, Anna},
+  title = {Epistemic Deference to Machines},
+  journal = {Synthese},
+  year = {2026}
+}
+"""
+
+
+def build_rich(ctx, *, delivered=True):
+    """A review folder after Deliver with something to report in every
+    section of the summary."""
+    w = ctx.workdir
+    moved = "intermediate_files/" if delivered else ""
+    write_json(ctx, f"{PIPE}/plan.json", {"domains": [
+        {"n": 1, "name": "Epistemic trust", "focus": "f", "key_questions": []},
+        {"n": 2, "name": "Machine testimony", "focus": "f", "key_questions": []}]})
+    write_json(ctx, f"{PIPE}/outline.json", {"sections": [
+        {"n": 1, "heading": "Introduction", "bib_files": []},
+        {"n": 2, "heading": "Trust in machines", "bib_files": []}]})
+    write_json(ctx, f"{PIPE}/request.json", {
+        "topic": "trust in machines", "target_length": None,
+        "named_works": [{"title": "Epistemic Deference to Machines", "author": "Lange",
+                         "year": "2026", "doi": None, "description": None}],
+        "anchors": [
+            {"title": "Cognitive Offloading", "author": "Risko", "year": "2016", "doi": None,
+             "result": pp.parse_acquire_one(0, fx("acquire_not_found.out.txt"), "")},
+            {"title": "Experts", "author": "Goldman", "year": "2001", "doi": None,
+             "result": pp.parse_acquire_one(0, fx("acquire_acquired.out.txt"), "")}]})
+    record(ctx, "plan", {})
+    record(ctx, "outline", {})
+    write(ctx, f"{moved}literature-domain-1.bib", "@article{a, title={A}, year={2020}}\n")
+    write(ctx, f"{moved}literature-domain-2.bib", DOMAIN_2_BIB)
+    write(ctx, f"literature-review-{NAME}.md", REVIEW)
+    if delivered:
+        write(ctx, f"intermediate_files/literature-{NAME}-merged.bib", MERGED_BIB)
+        write(ctx, f"literature-{NAME}.bib", "@comment{track record}\n")
+    else:
+        write(ctx, f"literature-{NAME}.bib", MERGED_BIB)
+
+    record(ctx, "overrides", {"step_status": "ok", "blocking": [], "works": [
+        {"title": "Epistemic Deference to Machines", "author": "Lange", "year": "2026",
+         "doi": None, "description": "the paper on deference to 'expert' machines",
+         "keys": ["lange2026deference"], "tier": "EVIDENCE-EXISTENCE", "status": "matched",
+         "matched_by": "title", "line_written": True, "line": OVERRIDE_LANGE,
+         "below_abstract": True},
+        {"title": "Cognitive Offloading", "author": "Risko", "year": "2016", "doi": None,
+         "description": None, "keys": ["risko2016cognitive"], "tier": "EVIDENCE-NONE",
+         "status": "matched", "matched_by": "title", "line_written": True,
+         "line": OVERRIDE_RISKO, "below_abstract": True},
+        {"title": "Machines and Minds", "author": "Clark", "year": "2003", "doi": None,
+         "description": None, "keys": [], "tier": None, "status": "ambiguous",
+         "matched_by": "author_year", "line_written": False, "line": None,
+         "below_abstract": False}]})
+    gaps = dict(GAPS_PARSED, step_status="ok", blocking=[], suggestions=[
+        {"domain": 1, "key": "muller2020trust", "surname": "M{\\\"u}ller", "year": "2020",
+         "title": "{Trust} and {AI}", "suggestions": [
+             {"url": "https://example.org/muller.pdf", "host": "example.org",
+              "title": "Trust and AI (PDF)"}]}])
+    record(ctx, "gaps", gaps)
+    summary = json.loads(BARRIER_LINE)
+    summary["venue_vetting"]["status"] = "skipped"
+    summary["status_notice"] = {"status": "partial", "reason": "3 entries were not checked"}
+    summary["abstract_corroboration"].update(probe_error=0, corroboration_deadline=2)
+    summary["fulltext"] = {"status": "complete", "stamped": 4,
+                           "rejected": {"identity_mismatch": 1}, "deadline": 0,
+                           "unbound_records": 1}
+    record(ctx, "barrier", dict(BARRIER_PARSED, step_status="ok", blocking=[], summary=summary,
+                                report_extract={
+                                    "venue_vetting": {"status": "skipped",
+                                                      "reason": "no OPENALEX_API_KEY",
+                                                      "error": None},
+                                    "status_notice": {"status": "partial",
+                                                      "reason": "3 entries were not checked"},
+                                    "fulltext": {"status": "complete", "error": None,
+                                                 "rejected": {}, "deadline": [],
+                                                 "unbound_records": [
+                                                     {"slug": "risko-2016", "title": "Cognitive {O}ffloading",
+                                                      "surname": "Risko", "year": "2016", "doi": None}]}}))
+    for n, sources, issues in ((1, 12, ["Semantic Scholar: HTTP 429 after 3 retries",
+                                        "CORE:  no API key set"]),
+                               (2, 4, [])):
+        unit = f"research-{n}"
+        record(ctx, unit, {"entries": sources})
+        report(ctx, unit, {"attempt": f"{unit}-1", "bib_path": str(w / f"literature-domain-{n}.bib"),
+                           "sources": sources, "source_issues": issues})
+    record(ctx, "write-1", {})
+    report(ctx, "write-1", {"attempt": "write-1-1", "section_path": str(w / "synthesis-section-1.md"),
+                            "claims_checked": 1,
+                            "support_lines": ['goldman2001experts | abstract | "which experts"'],
+                            "unsupported_cut": ["Goldman (2001) shows experts agree - no support in the abstract"],
+                            "narrowed": ["Lange (2026) proves -> argues - the tier licenses existence only"]})
+    record(ctx, "write-2", {})
+    report(ctx, "write-2", {"attempt": "write-2-2", "section_path": str(w / "synthesis-section-2.md"),
+                            "claims_checked": 0, "support_lines": [], "unsupported_cut": [],
+                            "narrowed": []})
+    record(ctx, "build", {
+        "step_status": "ok", "blocking": [], "title": "Demo", "heading_errors": [],
+        "fulltext_lost": [FULLTEXT_LOST], "key_remaps": [list(KEY_REMAP)],
+        "overrides_changed": [OVERRIDE_LANGE.replace("lange2026deference", "lange2026deference, lange2026epistemic")],
+        "assemble_warnings": [],
+        "year_conflicts": [
+            {"finding": YEAR_CONFLICT_FIXED, "key": "smith2019deep", "years": ["2019", "2020"],
+             "doi": "10.1000/example.1", "crossref_year": 2020, "crossref_status": "ok"},
+            {"finding": YEAR_CONFLICT_LEFT, "key": "risko2016cognitive", "years": ["2016", "2017"],
+             "doi": None, "crossref_year": None, "crossref_status": "no doi"}]})
+    record(ctx, "refs", {"step_status": "ok", "blocking": [], "round": 3, "status": "needs_fix",
+                         "lines": {"collision": [COLLISION, COLLISION_RESOLVED], "letter": [LETTER]}})
+    evidence = {"status": "ok", "lines": {"check": [MULTILINE_CHECK, ODD_SPACING_CHECK],
+                                          "override": [ODD_SPACING_CHECK]}}
+    quotes = {"status": "ok", "lines": {"warn": [WARN_UNCITED_FT, WARN_CAP,
+                                                 'WARN uncited: "a scare quote" [line 3]']},
+              "counts": {}}
+    record(ctx, "check", {"round": 3, "step_status": "ok", "blocking": [], "lint": {"status": "ok"},
+                          "evidence": evidence, "quotes": quotes, "advisory": [],
+                          "waivers_applied": [{"finding": MD_WAIVER, "reason": "a DOI URL in References"}]})
+    write(ctx, f"{PIPE}/steps/quotes-3.out", WARN_CAP + "\n" + QUOTES_SUMMARY + "\n")
+    for r, rep in ((1, {"fixed": [YEAR_CONFLICT_FIXED], "left": [],
+                        "waived": [{"finding": MD_WAIVER, "reason": "a DOI URL in References"}],
+                        "bib_edits": ["smith2019deep: year 2019 -> 2020 (CrossRef)"],
+                        "retracted_status": []}),
+                   (2, {"fixed": [], "left": [{"finding": YEAR_CONFLICT_LEFT,
+                                               "reason": "the prose cites the 2016 original"}],
+                        "waived": [], "bib_edits": ["added @misc gdpr2016 for (GDPR 2016)"],
+                        "retracted_status": []}),
+                   (3, {"fixed": [], "left": [{"finding": COLLISION,
+                                               "reason": "the prose cites both works"}],
+                        "waived": [], "bib_edits": [],
+                        "retracted_status": [
+                            {"sentence": "Smith (2019) found an effect.", "states_status": False},
+                            {"sentence": "Jones (2018), since retracted, found one.", "states_status": True}]})):
+        unit = f"assemble-{r}"
+        record(ctx, unit, {})
+        report(ctx, unit, dict(rep, attempt=f"{unit}-1"))
+    record(ctx, "split", {"step_status": "ok", "blocking": [], "split_errors": [],
+                          "split_notices": [SPLIT_NOTICE], "written": []})
+    record(ctx, "render", {"step_status": "ok", "blocking": [], "built_from": "x",
+                           "built": [f"literature-review-{NAME}.docx", f"literature-review-{NAME}.pdf"],
+                           "not_built": [], "pdf_missing_characters": [PDF_WARN]})
+    ctx.store.save_state({
+        "attempts": {"plan": 1, "research-1": 1, "research-2": 2, "outline": 1, "write-1": 1,
+                     "write-2": 2, "assemble-1": 1, "assemble-2": 1, "assemble-3": 1},
+        "broadened": ["research-2"], "worker_restarts": 1, "fix_round": 3,
+        "flags": {"split_done": True, "cleanup_done": True, "rendered_done": True}})
+
+
+# ----------------------------------------------------------------- golden
+
+
+def test_golden_ready_summary(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    expected = GOLDEN.read_text(encoding="utf-8")
+    assert md == expected
+    assert data["counts"]["domains"] == 2 and data["counts"]["sources"] == 16
+    assert data["outcome"] == "ready"
+    json.dumps(data)   # the run report is JSON
+
+
+def test_golden_covers_every_listed_item(tmp_path):
+    """The rich case carries one instance of every item of the spec's list."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    _data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    for needle in (sm.NAMED_WORK_RISK, "Cited in the review: yes.", "Cited in the review: no.",
+                   "could not be identified", "no PDF (not_found)", "stored PDF could not be bound",
+                   "Gap texts: acquired 4, not_found 5; 3 suggested.", "OSError: disk full",
+                   "suggestions: 2 not asked", "https://example.org/muller.pdf", "Müller",
+                   "helps later reviews", "Venue check: skipped (no OPENALEX_API_KEY)",
+                   "Publication-status lookup: partial", "domain 3: cleaning_ledger missing",
+                   "stay citable", "Full-text pass:", "Domain Epistemic trust: CORE:  no API key set",
+                   "Little work on  machine testimony", "unsupported and cut", "narrowed",
+                   FULLTEXT_LOST, YEAR_CONFLICT_FIXED, "CrossRef (may be the online-first year): 2020.",
+                   "Ended: fixed in fix round 1.", "Ended: left in fix round 2",
+                   MULTILINE_CHECK, ODD_SPACING_CHECK, "The user asked for this work.",
+                   QUOTES_SUMMARY, WARN_CAP, WARN_UNCITED_FT, LETTER, COLLISION, SPLIT_NOTICE,
+                   PDF_WARN, sm.PDF_CHARS_POINTER, MD_WAIVER, "smith2019deep: year 2019 -> 2020",
+                   "added @misc gdpr2016", "the prose cites both works", "Smith (2019) found an effect.",
+                   "writer: 2 unit(s)", "write-2 took 2 attempts", "restarted 1 time(s)"):
+        assert needle in md, needle
+    assert COLLISION_RESOLVED not in md
+    assert 'WARN uncited: "a scare quote"' not in md
+    assert "Jones (2018), since retracted" not in md
+
+
+def test_named_work_lines_open_a_ready_summary(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    _data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    blocks = md.split("\n\n")
+    assert blocks[0] == f"# Run summary: {NAME}"
+    assert blocks[1].startswith('Lange 2026, "Epistemic Deference to Machines" '
+                                "(lange2026deference, lange2026epistemic, EVIDENCE-EXISTENCE): ")
+    assert blocks[2].startswith('Risko 2016, "Cognitive Offloading" (risko2016cognitive, EVIDENCE-NONE): ')
+
+
+def test_override_named_by_surviving_key(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    lange = data["named_works"]["overrides"][0]
+    assert lange["keys"] == ["lange2026deference", "lange2026epistemic"]
+    assert lange["cited"] is True
+    assert data["named_works"]["overrides"][1]["cited"] is False
+
+
+def test_paths_before_deliver(tmp_path):
+    """A blocked run before Deliver reads the files at their original paths."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx, delivered=False)
+    data, md = sm.compose_summary(ctx, outcome="blocked", reason="a checker crashed")
+    assert data["named_works"]["overrides"][0]["cited"] is True
+    assert "Little work on  machine testimony" in md
+
+
+# -------------------------------------------------------- verbatim, empty
+
+
+def test_verbatim_lines_survive_byte_for_byte(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    _data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert f"```\n{MULTILINE_CHECK}\n```" in md
+    assert f"```\n{ODD_SPACING_CHECK}\n```" in md
+
+
+def test_fence_outgrows_backticks_in_the_line():
+    line = "CHECK none-cited: x (EVIDENCE-NONE): uses ```code``` here"
+    fenced = sm._fence(line)
+    assert fenced == f"````\n{line}\n````"
+
+
+def test_empty_sections_are_omitted(tmp_path):
+    ctx = make_ctx(tmp_path)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert md == (f"# Run summary: {NAME}\n\nThe review passed its checks. This summary was "
+                  "written just before the review was published.\n")
+    assert "## " not in md
+    assert data["counts"]["domains"] == 0
+
+
+def test_clean_check_has_only_its_round_line(tmp_path):
+    ctx = make_ctx(tmp_path)
+    record(ctx, "check", {"round": 1, "step_status": "ok", "blocking": [],
+                          "evidence": {"status": "ok", "lines": {}},
+                          "quotes": {"status": "ok", "lines": {}}, "waivers_applied": []})
+    _data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert "## Checks\n\nFinal check: round 1." in md
+    for absent in ("## Named works", "## Fix rounds", "## Delivery", "## Agents"):
+        assert absent not in md
+
+
+# -------------------------------------------------------- blocked, stopped
+
+
+@pytest.mark.parametrize("outcome,word", [("blocked", "Blocked"), ("stopped", "Stopped")])
+def test_blocked_and_stopped_open_with_reason(tmp_path, outcome, word):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    reason = "2 blocking finding(s) remain after 3 fix rounds."
+    _data, md = sm.compose_summary(ctx, outcome=outcome, reason=reason)
+    blocks = md.split("\n\n")
+    assert blocks[1] == f"{word}: {reason}"
+    assert blocks[2] == sm.CONTINUE_SENTENCE == "Starting the review again continues it."
+    assert blocks[3].startswith("Lange 2026")
+    assert "The review passed its checks" not in md
+
+
+def test_blocked_summary_lists_blocking_findings_and_failed_agents(tmp_path):
+    ctx = make_ctx(tmp_path)
+    record(ctx, "check", {"round": 3, "step_status": "blocked",
+                          "blocking": ['FAIL verbatim: kosmyna2025brain: "invented" [line 7]'],
+                          "evidence": {"status": "ok", "lines": {}},
+                          "quotes": {"status": "needs_fix", "lines": {}}, "waivers_applied": []})
+    write_json(ctx, f"{PIPE}/outline.json", {"sections": [{"n": 1, "heading": "Intro", "bib_files": []}]})
+    ctx.store.save_state({"attempts": {"write-1": 2, "research-3": 1}})
+    _data, md = sm.compose_summary(ctx, outcome="blocked", reason="the write-1 agent gave no valid report")
+    assert 'Blocking findings:\n\n```\nFAIL verbatim: kosmyna2025brain: "invented" [line 7]\n```' in md
+    assert f"write-1: {sm.AGENT_FAILED} (attempts: 2)." in md
+    assert "research-3: no valid report yet (attempts: 1)." in md
+    assert "Section 1 (Intro): not source-checked" in md
+
+
+def test_unaccepted_report_is_not_read(tmp_path):
+    """A valid report without a record is no accepted work."""
+    ctx = make_ctx(tmp_path)
+    write_json(ctx, f"{PIPE}/plan.json", {"domains": [{"n": 1, "name": "D", "focus": "f",
+                                                        "key_questions": []}]})
+    report(ctx, "research-1", {"attempt": "research-1-1", "bib_path": "x.bib", "sources": 3,
+                               "source_issues": ["S2: invented issue"]})
+    _data, md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert "invented issue" not in md
+
+
+def test_unknown_outcome_raises(tmp_path):
+    with pytest.raises(ValueError):
+        sm.compose_summary(make_ctx(tmp_path), outcome="done", reason=None)
+
+
+# ------------------------------------------------------------ review_cites
+
+TWO_SMITHS = """@article{smith2020trust, author={Smith, Ann and Jones, Bob}, title={Trust in Machines}, journal={J}, year={2020}}
+@article{smith2020doubt, author={Smith, Ann and Brown, Cy}, title={Doubt in Machines}, journal={J}, year={2020}}
+@article{lee2019other, author={Lee, Dee}, title={Other Things}, journal={J}, year={2019}}
+"""
+
+
+def test_review_cites_cited_and_uncited():
+    bib = parse_string(TWO_SMITHS, "bibtex")
+    review = "## Introduction\n\nLee (2019) says something.\n"
+    assert sm.review_cites(review, "lee2019other", bib) is True
+    assert sm.review_cites(review, "smith2020trust", bib) is False
+    assert sm.review_cites(review, {"keys": ["x", "lee2019other"]}, bib) is True
+
+
+def test_review_cites_two_works_same_author_and_year():
+    bib = parse_string(TWO_SMITHS, "bibtex")
+    review = "## Introduction\n\nSmith and Jones (2020) argue that trust matters.\n"
+    assert sm.review_cites(review, "smith2020trust", bib) is True
+    assert sm.review_cites(review, "smith2020doubt", bib) is False
+
+
+def test_review_cites_ignores_the_references_section():
+    bib = parse_string(TWO_SMITHS, "bibtex")
+    review = ("## Introduction\n\nNothing cited.\n\n## References\n\n"
+              "Lee, Dee. 2019. \"Other Things.\" *J*.\n")
+    assert sm.review_cites(review, "lee2019other", bib) is False
+
+
+def test_delivery_names_what_was_not_built_and_split_errors(tmp_path):
+    ctx = make_ctx(tmp_path)
+    error = fx("split_withheld.out.txt").split("\n")[0]
+    assert error.startswith("SPLIT-ERROR: ")
+    record(ctx, "split", {"step_status": "ok", "blocking": [], "split_errors": [error],
+                          "split_notices": [], "written": []})
+    record(ctx, "render", {"step_status": "ok", "blocking": [], "built_from": "x", "built": [],
+                           "not_built": ["DOCX and PDF not built: pandoc is not installed"],
+                           "pdf_missing_characters": []})
+    _data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert (f"## Delivery\n\n```\n{error}\n```\n\n```\nDOCX and PDF not built: pandoc is "
+            f"not installed\n```\n\n{sm.NOT_BUILT_NOTE}") in md
+    assert sm.PDF_CHARS_POINTER not in md
