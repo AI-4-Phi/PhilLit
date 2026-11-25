@@ -341,10 +341,12 @@ def test_same_work_group_takes_the_highest_tier_member():
 
 
 def test_latex_escapes_are_decoded_before_comparing():
-    m = st.match_named_work(_named(title="Über die Autonomie"), _entries())
-    assert m["keys"] == ["rossler2020autonomie"]
-    m = st.match_named_work(_named(title="x", author="Rössler", year="2020"), _entries())
-    assert m["keys"] == ["rossler2020autonomie"]
+    m = st.match_named_work(_named(
+        title="Über formal unentscheidbare Sätze der Principia Mathematica und verwandter "
+              "Systeme I"), _entries())
+    assert m["keys"] == ["godel1931formal"]
+    m = st.match_named_work(_named(title="x", author="Gödel", year="1931"), _entries())
+    assert m["keys"] == ["godel1931formal"]
 
 
 def test_empty_named_fields_match_nothing():
