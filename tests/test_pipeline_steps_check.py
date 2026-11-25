@@ -130,7 +130,7 @@ def evaluate(**kw):
     base = dict(lint=parsed(pp.parse_lint, "lint_clean", 0),
                 evidence=parsed(pp.parse_check_evidence, "check_evidence_clean", 0),
                 quotes=parsed(pp.parse_quotes, "quotes_clean", 0),
-                build=None, refs=None, merged_years={}, waivers=[], assembler_reports=[])
+                build=None, refs=None, waivers=[], assembler_reports=[])
     base.update(kw)
     return st.evaluate_blocking(**base)
 
@@ -348,46 +348,63 @@ def build_with(*conflicts):
 
 
 class TestYearConflicts:
-    def test_known_year_blocks_until_merged_year_equals_it(self):
-        b = build_with(conflict(2020))
-        blocking, _ = evaluate(build=b, merged_years={"smith2019deep": "2019"})
+    """R12: a year conflict blocks until an assembler report lists it under
+    fixed, or under left with a reason; CrossRef's year never decides."""
+
+    @pytest.mark.parametrize("crossref_year", [2020, 2019, None])
+    def test_blocks_without_a_report_whatever_crossref_says(self, crossref_year):
+        blocking, advisory = evaluate(build=build_with(conflict(crossref_year)))
         assert blocking == [YEAR_LINE]
-        blocking, _ = evaluate(build=b, merged_years={"smith2019deep": "2020"})
+        assert not [a for a in advisory if "year conflict" in a]
+
+    def test_not_cleared_by_the_merged_year_matching_crossref(self):
+        # evaluate_blocking no longer takes merged years at all
+        with pytest.raises(TypeError):
+            evaluate(build=build_with(conflict(2020)), merged_years={"smith2019deep": "2020"})
+
+    def test_left_without_reason_still_blocks(self):
+        report = {"fixed": [], "left": [{"finding": YEAR_LINE, "reason": "  "}]}
+        blocking, _ = evaluate(build=build_with(conflict(2020)), assembler_reports=[report])
+        assert blocking == [YEAR_LINE]
+
+    @pytest.mark.parametrize("crossref_year", [2020, None])
+    def test_fixed_clears_and_reports_fixed(self, crossref_year):
+        report = {"fixed": [YEAR_LINE], "left": []}
+        blocking, advisory = evaluate(build=build_with(conflict(crossref_year)),
+                                      assembler_reports=[report])
         assert blocking == []
+        assert [a for a in advisory if "year conflict" in a] == [
+            st.year_conflict_outcome(YEAR_LINE, "fixed")]
+        assert st.year_conflict_outcome(YEAR_LINE, "fixed") == f"year conflict: {YEAR_LINE} - fixed"
 
-    def test_known_year_listed_under_left_still_blocks(self):
-        b = build_with(conflict(2020))
-        report = {"fixed": [YEAR_LINE], "left": [{"finding": YEAR_LINE, "reason": "prose says 2019"}]}
-        blocking, _ = evaluate(build=b, merged_years={"smith2019deep": "2019"},
-                               assembler_reports=[report])
-        assert blocking == [YEAR_LINE]
-
-    def test_known_year_already_equal_does_not_block(self):
-        blocking, _ = evaluate(build=build_with(conflict(2019)),
-                               merged_years={"smith2019deep": "2019"})
-        assert blocking == []
-
-    def test_unknown_year_blocks_without_report(self):
-        blocking, _ = evaluate(build=build_with(conflict(None)),
-                               merged_years={"smith2019deep": "2019"})
-        assert blocking == [YEAR_LINE]
-
-    def test_unknown_year_left_without_reason_still_blocks(self):
-        report = {"fixed": [], "left": [{"finding": YEAR_LINE, "reason": ""}]}
-        blocking, _ = evaluate(build=build_with(conflict(None)), assembler_reports=[report])
-        assert blocking == [YEAR_LINE]
-
-    @pytest.mark.parametrize("report", [
-        {"fixed": [YEAR_LINE], "left": []},
-        {"fixed": [], "left": [{"finding": "  " + YEAR_LINE, "reason": "the prose cites 2019"}]},
-    ])
-    def test_unknown_year_clears_with_fixed_or_left_and_is_advisory(self, report):
-        blocking, advisory = evaluate(build=build_with(conflict(None)),
+    def test_left_with_reason_clears_and_reports_reason(self):
+        report = {"fixed": [], "left": [{"finding": "  " + YEAR_LINE,
+                                         "reason": "the prose cites the 2019 issue"}]}
+        blocking, advisory = evaluate(build=build_with(conflict(2020)),
                                       assembler_reports=[{"left": [], "fixed": []}, report])
         assert blocking == []
-        year = [a for a in advisory if "year conflict" in a]
-        assert year == [f"{st.YEAR_UNVERIFIED_HEADING}: {YEAR_LINE}"]
-        assert st.YEAR_UNVERIFIED_HEADING == "year conflict not verified against CrossRef"
+        assert [a for a in advisory if "year conflict" in a] == [
+            f"year conflict: {YEAR_LINE} - left: the prose cites the 2019 issue"]
+
+    def test_latest_report_decides(self):
+        r1 = {"fixed": [YEAR_LINE], "left": []}
+        r2 = {"fixed": [], "left": [{"finding": YEAR_LINE, "reason": "kept 2019"}]}
+        _, advisory = evaluate(build=build_with(conflict(2020)), assembler_reports=[r1, r2])
+        assert f"year conflict: {YEAR_LINE} - left: kept 2019" in advisory
+        _, advisory = evaluate(build=build_with(conflict(2020)), assembler_reports=[r2, r1])
+        assert f"year conflict: {YEAR_LINE} - fixed" in advisory
+
+    def test_findings_json_labels_the_crossref_year(self, workdir):
+        ctx, _ = make_ctx(workdir, CLEAN)
+        ctx.store.write_record("build", inputs={}, outputs={},
+                               result=build_with(conflict(2020)))
+        st.step_check(ctx, 1, [], [])
+        [y] = [f for f in findings(workdir)["blocking"] if f["source"] == "year"]
+        assert y["finding"] == YEAR_LINE
+        assert y["crossref_year"] == 2020
+        assert y["crossref_label"] == "CrossRef (may be the online-first year)"
+        assert "CrossRef (may be the online-first year): 2020" in y["remedy"]
+        assert "under left with your reason" in y["remedy"]
 
 
 # ----------------------------------------------------------- clean and current
@@ -763,8 +780,13 @@ class TestBuild:
         assert res["blocking"] == [YEAR_LINE]
         y = findings(workdir)["blocking"][0]
         assert y["source"] == "year" and "2020" in y["remedy"]
+        # Setting the merged bib's year to CrossRef's does not clear it (R12) ...
         merged = workdir / f"literature-{NAME}.bib"
         merged.write_text(MERGED_BIB.replace("{2019}", "{2020}", 1), encoding="utf-8")
         res = st.step_check(ctx, 2, [], [])
+        assert res["blocking"] == [YEAR_LINE]
+        # ... an assembler report listing it under fixed does.
+        res = st.step_check(ctx, 3, [], [{"fixed": [YEAR_LINE], "left": []}])
         assert res["status"] == "ok"
         assert st.check_is_clean_and_current(ctx)
+        assert f"year conflict: {YEAR_LINE} - fixed" in res["lines"]["advisory"]
