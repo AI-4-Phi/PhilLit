@@ -182,12 +182,20 @@ def publish_ready(ctx) -> list[str]:
     if worker_running(ctx.workdir):
         reasons.append("a pipeline worker is running for this review")
 
-    summary = _rec(ctx, "summary")
-    sres = (summary or {}).get("result") if isinstance((summary or {}).get("result"), dict) else {}
-    if summary is None or sres.get("outcome") != "ready" \
-            or not (ctx.workdir / RUN_SUMMARY_PATH).is_file():
+    if not summary_is_ready(ctx):
         reasons.append("no summary record for a ready run")
     return reasons
+
+
+def summary_is_ready(ctx) -> bool:
+    """The one test for "the ready summary is written": a ``summary`` record
+    whose outcome is ``ready`` and the summary file on disk. A summary written
+    on a blocked or stopped path does not count, so a resumed run writes the
+    ready one again (``decide``'s ``summary_done`` must use this test)."""
+    summary = _rec(ctx, "summary")
+    res = (summary or {}).get("result")
+    return (isinstance(res, dict) and res.get("outcome") == "ready"
+            and (ctx.workdir / RUN_SUMMARY_PATH).is_file())
 
 
 def run_publish(ctx) -> tuple[int, str, str]:

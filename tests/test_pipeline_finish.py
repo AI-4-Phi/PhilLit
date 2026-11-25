@@ -141,8 +141,12 @@ def test_publish_ready_no_summary(tmp_path):
 
 def test_publish_ready_blocked_summary_is_not_enough(tmp_path):
     ctx = ready(tmp_path)
+    assert fin.summary_is_ready(ctx) is True
     fin.step_summary(ctx, outcome="blocked", reason="r")
+    assert fin.summary_is_ready(ctx) is False
     assert fin.publish_ready(ctx) == ["no summary record for a ready run"]
+    fin.step_summary(ctx, outcome="ready", reason=None)
+    assert fin.summary_is_ready(ctx) is True
 
 
 # ----------------------------------------------------------- step_publish
