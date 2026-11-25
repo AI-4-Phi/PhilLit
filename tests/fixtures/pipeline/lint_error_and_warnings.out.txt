@@ -1,0 +1,4 @@
+WARN prose-quality: line 12: workflow language in review prose: rewrite for the reader ('the orchestrator') (WARN)
+ERROR citation: line 20: citation 'Nobody (1999)' does not resolve to any References entry (ERROR)
+ERROR citation: line 24: citation 'Smith (2018)' gives 2018 without its letter, but References lists 2018a, 2018b: add the letter of the work the claim is about (ERROR)
+WARN citation: lines 30, 31: citation 'Lee (2025)' is cited twice in one paragraph (WARN)

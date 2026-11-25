@@ -1,0 +1,2 @@
+SPLIT-NOTICE: dropped a comment block without a DOMAIN: header that held analysis
+{"written": ["literature-demo.bib", "literature-demo-annotated.bib", "research-notes-demo.md"], "errors": [], "notices": ["dropped a comment block without a DOMAIN: header that held analysis"], "entries": 40, "research_blocks": 3, "domains": 3, "withheld_domains": 0, "backup": "literature-demo-merged.bib"}

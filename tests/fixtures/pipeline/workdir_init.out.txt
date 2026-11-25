@@ -1,0 +1,6 @@
+{
+  "mode": "inplace",
+  "name": "demo-review",
+  "workdir": "/tmp/w",
+  "destination": "/tmp/w"
+}

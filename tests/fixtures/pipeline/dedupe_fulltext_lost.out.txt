@@ -1,0 +1,5 @@
+[FULLTEXT-LOST] ghosh2026experimental: the merged entry is another work's identity (from literature-domain-7.bib:ghosh2026experimental)
+[KEY-REMAP] lange2026deference -> lange2026epistemic
+  [DEDUPE-DOI] 'lange2026deference' and 'lange2026epistemic' share DOI 10.1007/978-3-032-01377-4_9 - keeping 'lange2026epistemic' (kept existing (High))
+
+  Removed 1 duplicate entries

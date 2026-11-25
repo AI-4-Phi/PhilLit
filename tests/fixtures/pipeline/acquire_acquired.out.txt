@@ -1,0 +1,27 @@
+{
+  "status": "acquired",
+  "slug": "t-marchal-2026-architecting-trust-bf320fe1e401",
+  "source": "openalex",
+  "tried": [
+    {
+      "source": "repository",
+      "outcome": "disabled"
+    },
+    {
+      "source": "zotero",
+      "outcome": "disabled"
+    },
+    {
+      "source": "folder",
+      "outcome": "disabled"
+    },
+    {
+      "source": "openalex",
+      "outcome": "acquired"
+    },
+    {
+      "source": "s2",
+      "outcome": "no_doi"
+    }
+  ]
+}

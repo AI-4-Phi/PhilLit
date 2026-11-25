@@ -1,0 +1,4 @@
+  [SUFFIX] conflict: 'carter2020intellectual' and 'carter2020epistemic' carry 'a' and 'b' - keeping 'a', not picking one
+  [FULLTEXT] conflict: 'ghosh2026experimental' and 'ghosh2026experiment' name 'doi-10.2139_ssrn.6597184' and 'doi-10.2139_ssrn.1' - keeping 'doi-10.2139_ssrn.6597184'
+  [STATUS] 'liu2026assistance' keeps status_notice 'correction'; dropped 'preprint' from 'liu2026assist'
+WARNING: literature-domain-3.bib: dropped a chunk with no `@type{key,` header: 'stray text'

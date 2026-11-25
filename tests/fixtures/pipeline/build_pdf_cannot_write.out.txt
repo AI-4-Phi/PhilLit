@@ -1,0 +1,2 @@
+PDF build: could not write literature-review-demo.pdf (OSError)
+PDF build failed with every font; no PDF written

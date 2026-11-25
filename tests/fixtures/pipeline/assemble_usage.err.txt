@@ -1,0 +1,4 @@
+usage: assemble_review.py [-h] --title TITLE [--date DATE]
+                          [--subfield SUBFIELD]
+                          output sections [sections ...]
+assemble_review.py: error: the following arguments are required: output, --title, sections

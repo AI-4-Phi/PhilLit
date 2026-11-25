@@ -1,0 +1,1 @@
+SPLIT-ERROR: cannot read or write the delivery files (OSError: [Errno 13] Permission denied)

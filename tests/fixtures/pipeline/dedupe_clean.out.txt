@@ -1,0 +1,23 @@
+  [DEDUPE] Duplicate 'marchal2026architecting' - preferred entry with abstract, copied fulltext_file from loser
+  [DEDUPE] Duplicate 'susser2019technology' - kept existing (High)
+  [DEDUPE] Duplicate 'bonicalzi2023artificial' - kept existing (High)
+  [DEDUPE] Duplicate 'lee2025impact' - kept existing (High)
+  [DEDUPE] Duplicate 'hong2025cognitive' - kept existing (Medium)
+  [DEDUPE] Duplicate 'sharadin2026enfeeblement' - upgraded importance to High
+  [DEDUPE] Duplicate 'bastani2025generative' - kept existing (High)
+  [DEDUPE] Duplicate 'lee2025impact' - kept existing (High)
+  [DEDUPE] Duplicate 'bucinca2021trust' - kept existing (High)
+  [DEDUPE] Duplicate 'dejong2025cognitive' - kept existing (Medium)
+  [DEDUPE] Duplicate 'ghosh2026experimental' - kept entry with abstract, copied fulltext_file from loser
+  [DEDUPE-DOI] 'lange2026deference' and 'lange2026epistemic' share DOI 10.1007/978-3-032-01377-4_9 - keeping 'lange2026epistemic' (kept existing (High))
+  [DEDUPE-DOI] 'sahebi2025aimc' and 'sahebi2025aimediated' share DOI 10.1007/s11229-025-04963-2 - keeping 'sahebi2025aimediated' (kept existing (Medium))
+  [DEDUPE-DOI] 'klein2025extended' and 'klein2025hollowed' share DOI 10.3389/frai.2025.1719019 - keeping 'klein2025hollowed' (kept existing (High))
+  [DEDUPE-DOI] 'chlebowski2026mind' and 'chlebowski2026toomuch' share DOI 10.18290/rf26743.6 - keeping 'chlebowski2026toomuch' (kept existing (Medium))
+  [DEDUPE-DOI] 'suazo2026between' and 'galdames2026between' share DOI 10.3389/feduc.2026.1878665 - keeping 'galdames2026between' (kept existing (Medium))
+[KEY-REMAP] chlebowski2026mind -> chlebowski2026toomuch
+[KEY-REMAP] klein2025extended -> klein2025hollowed
+[KEY-REMAP] lange2026deference -> lange2026epistemic
+[KEY-REMAP] sahebi2025aimc -> sahebi2025aimediated
+[KEY-REMAP] suazo2026between -> galdames2026between
+
+  Removed 16 duplicate entries

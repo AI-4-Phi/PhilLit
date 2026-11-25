@@ -1,0 +1,1 @@
+{"status": "done_with_errors", "candidates": 9, "counts": {"acquired": 4, "not_found": 5}, "suggested": 3, "errors": [{"entry": "1/marchal2026architecting", "reason": "OSError: disk full"}], "warnings": ["suggestions: 2 not asked (cap or time), 1 failed"], "report": "intermediate_files/json/fulltext_acquisition.json"}

@@ -1,0 +1,7 @@
+{
+  "error": "a review is already active: resume it, or abandon it first with `workdir.py publish --abandon`",
+  "active": {
+    "name": "demo-review",
+    "mode": "inplace"
+  }
+}

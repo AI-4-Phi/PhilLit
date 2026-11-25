@@ -1,0 +1,11 @@
+{
+  "status": "exists",
+  "slug": "t-marchal-2026-architecting-trust-bf320fe1e401",
+  "source": "openalex",
+  "tried": [
+    {
+      "source": "store",
+      "outcome": "exists"
+    }
+  ]
+}

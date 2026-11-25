@@ -1,0 +1,10 @@
+Assembled 8 sections into literature-review-cognitive-autonomy-ai.md
+  - synthesis-section-1.md (4,834 bytes)
+  - synthesis-section-2.md (9,236 bytes)
+  - synthesis-section-3.md (10,316 bytes)
+  - synthesis-section-4.md (10,062 bytes)
+  - synthesis-section-5.md (13,519 bytes)
+  - synthesis-section-6.md (12,565 bytes)
+  - synthesis-section-7.md (7,658 bytes)
+  - synthesis-section-8.md (4,657 bytes)
+Total: 72,847 bytes

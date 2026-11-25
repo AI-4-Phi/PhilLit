@@ -1,0 +1,30 @@
+{
+  "status": "success",
+  "source": "crossref",
+  "query": {
+    "doi": "10.1007/s11229-025-04963-2"
+  },
+  "results": [
+    {
+      "verified": true,
+      "doi": "10.1007/s11229-025-04963-2",
+      "title": "AI-mediated testimony",
+      "authors": [
+        {
+          "family": "Sahebi",
+          "given": "S."
+        }
+      ],
+      "editors": [],
+      "year": 2025,
+      "year_basis": "issued",
+      "container_title": "Synthese",
+      "type": "journal-article",
+      "suggested_bibtex_type": "article",
+      "method": "doi",
+      "url": "https://doi.org/10.1007/s11229-025-04963-2"
+    }
+  ],
+  "count": 1,
+  "errors": []
+}

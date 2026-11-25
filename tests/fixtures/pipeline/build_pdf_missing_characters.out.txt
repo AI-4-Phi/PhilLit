@@ -1,0 +1,2 @@
+Converted to PDF: literature-review-demo.pdf (font: STIX Two Text)
+WARN pdf-missing-characters: the PDF lacks U+0263 x3, U+2A7D x1; none of the fonts tried has them

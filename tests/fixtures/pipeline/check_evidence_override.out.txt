@@ -1,0 +1,12 @@
+CHECK reporting-verb: goldman2001experts (EVIDENCE-EXISTENCE): ---
+title: T
+---
+
+## Introduction
+
+Goldman (2001) argues that experts differ. [user-requested override]
+CHECK none-cited: nitchals2026designing
+CHECK reporting-verb: nitchals2026designing (EVIDENCE-NONE): Nitchals (2026) shows that testing helps, and Stankovic et al.
+CHECK none-cited: stankovic2025comment
+CHECK reporting-verb: stankovic2025comment (EVIDENCE-NONE): Nitchals (2026) shows that testing helps, and Stankovic et al.
+CHECK-SUMMARY: {"unstamped": 0, "none_cited": 2, "reporting_verb": 3, "status_claim": 0, "retracted_cited": 0, "status_link": 0}

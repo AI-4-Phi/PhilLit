@@ -1,0 +1,16 @@
+{
+  "status": "error",
+  "source": "crossref",
+  "query": {
+    "doi": "10.0000/none"
+  },
+  "results": [],
+  "count": 0,
+  "errors": [
+    {
+      "type": "not_found",
+      "message": "DOI not found",
+      "recoverable": false
+    }
+  ]
+}

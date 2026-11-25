@@ -1,0 +1,4 @@
+WARNING [SUFFIX-MISSING]: the review cites a lettered year ('2019a') but no entry in the bibliography has a year_suffix field, so References will print every year WITHOUT its letter. Use literature-<name>.bib (barrier-stamped), the track record, or intermediate_files/literature-<name>-merged.bib, not the delivery-split -annotated.bib.
+Matched 1/2 BibTeX entries as cited
+  + smith2019a
+Wrote ## References (1 entries) to /tmp/w/literature-review-demo.md

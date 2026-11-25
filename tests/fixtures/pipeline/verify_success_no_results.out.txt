@@ -1,0 +1,8 @@
+{
+  "status": "success",
+  "source": "crossref",
+  "query": {},
+  "results": [],
+  "count": 0,
+  "errors": []
+}

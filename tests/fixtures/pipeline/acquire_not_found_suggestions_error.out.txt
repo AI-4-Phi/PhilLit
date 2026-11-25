@@ -1,0 +1,32 @@
+{
+  "status": "not_found",
+  "slug": "doi-10.1111_j.1933-1592.2001.tb00093.x-491a75ebe23e",
+  "source": null,
+  "tried": [
+    {
+      "source": "repository",
+      "outcome": "disabled"
+    },
+    {
+      "source": "zotero",
+      "outcome": "disabled"
+    },
+    {
+      "source": "folder",
+      "outcome": "disabled"
+    },
+    {
+      "source": "openalex",
+      "outcome": "not_found"
+    },
+    {
+      "source": "s2",
+      "outcome": "not_found"
+    },
+    {
+      "source": "service",
+      "outcome": "disabled"
+    }
+  ],
+  "suggestions_error": "brave: rate limited"
+}

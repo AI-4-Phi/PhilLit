@@ -1,0 +1,1 @@
+Error: Section files not found: /tmp/w/s/nope.md
