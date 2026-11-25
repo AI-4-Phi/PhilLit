@@ -1,0 +1,155 @@
+export const meta = {
+  name: 'review-pipeline',
+  description: 'Runs the stages of a literature review, from the plan to the published folder. The literature-review skill starts it, not the user.',
+  phases: [
+    { title: 'Plan' },
+    { title: 'Research' },
+    { title: 'Evidence' },
+    { title: 'Outline' },
+    { title: 'Write' },
+    { title: 'Build' },
+    { title: 'Check' },
+    { title: 'Deliver' },
+    { title: 'Publish' },
+  ],
+}
+
+// The script is a thin executor. Every decision about the review is made by
+// the command in args.next_command, which answers with one JSON line:
+//   agents      start these agents, wait for all of them, then settle the id
+//   wait        work is still running; ask again
+//   done        the run ended (published or blocked); return the reply
+//   superseded  another run owns the review now; return the reply
+// The script never builds a path or a command itself: it appends one integer,
+// the id of the last action it settled, to next_command.
+
+const REQUIRED_ARGS = ['workdir', 'run', 'next_command', 'agent_prefix', 'skill_name']
+const MAX_TURNS = 400
+const KNOWN_ACTIONS = ['agents', 'wait', 'done', 'superseded']
+const FIRST_PHASE = 'Plan'
+
+const startedBare = !args
+  || typeof args !== 'object'
+  || REQUIRED_ARGS.some((key) => typeof args[key] !== 'string')
+  || args.workdir === ''
+  || args.run === ''
+  || args.next_command === ''
+  || args.skill_name === ''
+
+if (startedBare) {
+  return {
+    status: 'blocked',
+    reason: 'Start a review with the ' + ((args && args.skill_name) || 'literature-review') + ' skill.',
+  }
+}
+
+const stepRunnerSchema = {
+  type: 'object',
+  properties: { line: { type: 'string' } },
+  required: ['line'],
+}
+
+const shortText = (error) => String((error && error.message) || error).slice(0, 200)
+
+let lastId = 0
+let currentPhase = FIRST_PHASE
+const dispatched = new Set()
+
+// One call of the step runner. Throws when the call fails or the reply is not
+// a line the pipeline could have printed.
+const askNext = async () => {
+  const prompt = 'Run this command with the Bash tool in the foreground with timeout 200000, '
+    + 'and return its stdout line unchanged in "line":\n' + args.next_command + String(lastId)
+  const out = await agent(prompt, {
+    agentType: args.agent_prefix + 'step-runner',
+    label: 'next',
+    phase: currentPhase,
+    schema: stepRunnerSchema,
+  })
+  if (!out || typeof out.line !== 'string') {
+    throw new Error('the step runner returned no line')
+  }
+  const reply = JSON.parse(out.line)
+  if (reply === null || typeof reply !== 'object' || Array.isArray(reply) || typeof reply.action !== 'string') {
+    throw new Error('the reply is not an object with an action')
+  }
+  const action = reply.action.toLowerCase()
+  if (!KNOWN_ACTIONS.includes(action)) {
+    throw new Error('unknown action: ' + reply.action.slice(0, 40))
+  }
+  if (action === 'agents') {
+    const listed = Array.isArray(reply.agents) && reply.agents.length > 0
+      && reply.agents.every((a) => a && typeof a.agent === 'string' && typeof a.prompt === 'string'
+        && typeof a.label === 'string')
+    if (!Number.isInteger(reply.id) || typeof reply.phase !== 'string' || !listed) {
+      throw new Error('an agents reply without an integer id, a phase and a list of agents')
+    }
+  }
+  return { reply, action }
+}
+
+// A failed reply is retried once with the same command; a second failure ends
+// the run, and the pipeline's own state tells the next start where to resume.
+const askWithRetry = async () => {
+  let failure = ''
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await askNext()
+    } catch (error) {
+      failure = shortText(error)
+      log('step runner reply failed (attempt ' + (attempt + 1) + '): ' + failure)
+    }
+  }
+  return { failure }
+}
+
+// Every agent of the fan-out catches its own failure: a failed agent never
+// ends the run. The pipeline judges success from the files the agents wrote.
+const startAgents = async (reply) => {
+  phase(reply.phase)
+  currentPhase = reply.phase
+  try {
+    await parallel(reply.agents.map((entry) => async () => {
+      try {
+        await agent(entry.prompt, {
+          agentType: args.agent_prefix + entry.agent,
+          label: entry.label,
+          phase: reply.phase,
+        })
+      } catch (error) {
+        log('agent ' + entry.label + ' failed: ' + shortText(error))
+      }
+    }))
+  } catch (error) {
+    log('the fan-out failed: ' + shortText(error))
+  }
+}
+
+log('review pipeline, run ' + args.run)
+
+for (let turn = 0; turn < MAX_TURNS; turn++) {
+  const result = await askWithRetry()
+  if (result.failure !== undefined) {
+    return { status: 'stopped', reason: 'The step runner failed twice: ' + result.failure }
+  }
+  const { reply, action } = result
+  if (action === 'done' || action === 'superseded') {
+    return reply
+  }
+  if (action === 'agents') {
+    if (!dispatched.has(reply.id)) {
+      dispatched.add(reply.id)
+      await startAgents(reply)
+    }
+    lastId = reply.id
+  } else {
+    if (Number.isInteger(reply.id)) {
+      lastId = reply.id
+    }
+    if (typeof reply.phase === 'string') {
+      currentPhase = reply.phase
+    }
+  }
+}
+
+return { status: 'stopped', reason: 'turn limit' }

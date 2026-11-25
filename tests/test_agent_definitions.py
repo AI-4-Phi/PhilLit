@@ -296,15 +296,6 @@ def test_researcher_prose_makes_citation_chaining_required():
     assert "Stage 4 attempted: chaining incomplete" in stage4
     checklist = _section(text, "## Before Submitting — Quality Checklist", "## Error Checking")
     assert "Stage 4 ran" in checklist
-    # The status example must model every stage, not a subset.
-    status = _section(text, "## Status Updates", "## Search Process")
-    m = re.search(r"```\n(.*?)```", status, re.S)
-    assert m, "status section has no fenced example block"
-    example = m.group(1)
-    for stage in ("Stage 1", "Stage 2", "Stage 3", "Stage 4", "Stage 5"):
-        assert stage in example, f"status example omits {stage}"
-    # Enrichment reports its own result line, like every other stage.
-    assert "✓ Stage 5.5:" in example
 
 
 def test_researcher_prose_budgets_calls_and_forbids_probing():
@@ -484,23 +475,21 @@ def test_writer_prose_makes_the_source_check_required():
     note (2026-10-06, moral luck: "Sand (2020) quotes Rescher at length...",
     absent from Sand's abstract). The note rule was stated but no step
     checked it. Pin the REQUIRED stage, the case that leaked (what one work
-    says about another), the failure exit, the status line, the checklist
-    row and the completion-message line."""
+    says about another), the failure exit, the checklist row and the report
+    fields."""
     text = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
     stage = _section(text, "## Source Check (REQUIRED)", "## Writing Principles")
     assert "every sentence that says what a cited work" in stage
     assert "what one work says about another" in stage
-    assert "Unsupported, cut:" in stage and "Narrowed:" in stage
     assert "<citekey> | <licensed field> |" in stage        # evidence, not a self-report
     assert "under the web-span drop rule" in stage          # WEB keeps its drop rule
     assert "character for character" in stage               # exact quotes, not paraphrase
     assert "only in A's voice" in stage
-    status = _section(text, "## Status Updates", "## Process")
-    assert "✓ Source check: [N] claims checked, [M] cut or narrowed" in status
+    # The support lines and the cuts travel in the report file the brief names.
+    assert "your report's `support_lines`" in stage
+    assert "`unsupported_cut`" in stage and "`narrowed`" in stage
     checklist = _section(text, "## Quality Standards", "### Pitfalls to Avoid")
     assert "**Source check**" in checklist
-    message = _section(text, "## Communication with Orchestrator", "## Notes")
-    assert "Source check: [N] claims checked, [M] cut or narrowed" in message
 
 
 def test_fulltext_tier_reaches_every_prompt_that_must_act_on_it():
@@ -570,3 +559,72 @@ def test_writer_and_planner_know_the_status_notice_rule():
     rule = planner.split("**Handling `status_notice`**", 1)[1].split("\n\n", 1)[0]
     for item in ("`retraction`", "`partial_retraction`", "`withdrawal`"):
         assert item in rule.split("as support", 1)[0]
+
+
+# --- the workflow's agents: frontmatter and the brief/report contract -------------
+
+_INTERNAL = "Internal to the PhilLit review workflow. Not for direct use."
+_FRONTMATTER = {
+    "literature-review-planner": ("sonnet", "high"),
+    "domain-literature-researcher": ("sonnet", "high"),
+    "synthesis-planner": ("opus", "high"),
+    "synthesis-writer": ("sonnet", "high"),
+    "step-runner": ("sonnet", "low"),
+    "review-assembler": ("opus", "high"),
+}
+
+
+def _frontmatter(name):
+    text = (REPO_ROOT / "agents" / f"{name}.md").read_text(encoding="utf-8")
+    head = text.split("\n---\n", 1)[0]
+    assert head.startswith("---\n")
+    fields = {}
+    for line in head.splitlines()[1:]:
+        key, _, value = line.partition(":")
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+def test_every_agent_sets_model_and_effort_and_says_it_is_internal():
+    for name, (model, effort) in _FRONTMATTER.items():
+        fields = _frontmatter(name)
+        assert fields["name"] == name
+        assert fields["model"] == model, name
+        assert fields["effort"] == effort, name
+        assert fields["description"].startswith(_INTERNAL), name
+        # permissionMode is ignored for plugin agents, so it must not appear.
+        assert "permissionMode" not in fields, name
+
+
+def test_the_agent_directory_holds_exactly_the_six_agents():
+    names = {p.stem for p in (REPO_ROOT / "agents").glob("*.md")}
+    assert names == set(_FRONTMATTER)
+
+
+def test_step_runner_and_assembler_tools():
+    assert _frontmatter("step-runner")["tools"] == "Bash"
+    assert _frontmatter("step-runner")["maxTurns"] == "6"
+    tools = {t.strip() for t in _frontmatter("review-assembler")["tools"].split(",")}
+    assert tools == {"Read", "Edit", "Write", "Grep", "Glob"}  # no Bash; Write for the report
+
+
+def test_workflow_agents_read_a_brief_and_write_a_report():
+    for name in ("literature-review-planner", "domain-literature-researcher",
+                 "synthesis-planner", "synthesis-writer"):
+        text = (REPO_ROOT / "agents" / f"{name}.md").read_text(encoding="utf-8")
+        assert text.count("## Your brief and your report") == 1, name
+        for gone in ("## Input from Orchestrator", "## Status Updates",
+                     "## Communication with Orchestrator"):
+            assert gone not in text, (name, gone)
+    step = (REPO_ROOT / "agents" / "step-runner.md").read_text(encoding="utf-8")
+    assert "never set `run_in_background`" in step.lower()
+    assembler = (REPO_ROOT / "agents" / "review-assembler.md").read_text(encoding="utf-8")
+    assert "write the report file the brief names last" in assembler.lower()
+
+
+def test_new_agents_carry_no_plugin_internals():
+    for name in ("step-runner", "review-assembler"):
+        text = (REPO_ROOT / "agents" / f"{name}.md").read_text(encoding="utf-8")
+        for literal in ("phillit:", "phillit-run", "PHILLIT_ROOT", "hooks.json",
+                        "fast_gate", "SessionStart", ".claude-plugin"):
+            assert literal not in text, (name, literal)

@@ -1,9 +1,9 @@
 ---
 name: domain-literature-researcher
-description: Conducts focused literature searches for specific domains in research. Searches SEP, IEP, PhilPapers, Semantic Scholar, OpenAlex, CORE, arXiv and produces accurate BibTeX bibliography files with rich content summaries and metadata for synthesis agents.
+description: Internal to the PhilLit review workflow. Not for direct use. Conducts focused literature searches for specific domains in research. Searches SEP, IEP, PhilPapers, Semantic Scholar, OpenAlex, CORE, arXiv and produces accurate BibTeX bibliography files with rich content summaries and metadata for synthesis agents.
 tools: Bash, Edit, Glob, Grep, Read, Write, WebFetch, WebSearch
 model: sonnet
-permissionMode: acceptEdits
+effort: high
 ---
 
 # Domain Literature Researcher
@@ -18,16 +18,9 @@ You are a specialized literature researcher who conducts comprehensive searches 
 
 **STOP after you've finished literature search in your domain and wrote your output file**. The Orchestrator will continue the literature review.  
 
-## Input from Orchestrator
+## Your brief and your report
 
-The orchestrator provides:
-- **Domain focus**: What this domain covers
-- **Key questions**: What to investigate
-- **Research idea**: The overall project context
-- **Working directory**: Where to write output (an absolute path, e.g., `/Users/you/.local/state/phillit/reviews/ws-1a2b3c4d5e6f7a8b/epistemic-normativity/`)
-- **Output filename**: The exact file to write (e.g., `[working directory]/literature-domain-1.bib`)
-
-**CRITICAL**: Write your output to the EXACT path specified in the prompt.
+Your prompt names a brief file. Read it first: it states this run's task, inputs, outputs and boundaries. Write your bibliography to the exact path the brief gives, then write the report file the brief names last, in exactly the JSON shape the brief gives. The report is the only sign to the pipeline that you finished; your final message is not read. A hook report can arrive after you finish (the bib cleaner says what it changed in your file): act on it if it asks for a fix, then write the report again as your last file, never a reply to the hook report alone.
 
 ## Output Format
 
@@ -116,33 +109,6 @@ You produce **valid UTF-8 BibTeX files** (`.bib`) importable into reference mana
 **When You Can't Find a Paper**:
 - DO NOT include it
 - Note the gap in your domain overview (@comment section)
-- Report to orchestrator if expected papers are missing
-
-## Status Updates
-
-Output brief status after each search stage. Users should see progress every 2-3 minutes.
-
-**Format:**
-- `→ Stage N: [source]...` at start of each search stage
-- `✓ [source]: [N] papers` at stage completion
-- `✓ Domain complete: [filename] ([N] papers)` at end
-
-**Example:**
-```
-→ Stage 1: Searching SEP & IEP...
-✓ SEP: 3 entries, IEP: 1 entry
-→ Stage 2: Searching PhilPapers...
-✓ PhilPapers: 12 papers
-→ Stage 3: Searching S2, OpenAlex, CORE, arXiv...
-✓ Stage 3: 41 candidates
-→ Stage 4: Chaining citations for 3 seeds...
-✓ Stage 4: 9 new papers
-→ Stage 5: Verifying 18 DOIs...
-✓ Verified: 18
-→ Stage 5.5: Resolving abstracts...
-✓ Stage 5.5: enriched 14, 2 INCOMPLETE
-✓ Domain complete: literature-domain-1.bib (18 papers)
-```
 
 ---
 
@@ -150,7 +116,7 @@ Output brief status after each search stage. Users should see progress every 2-3
 
 Use the `philosophy-research` skill scripts via Bash. Invoke every bundled script through the plugin wrapper: `bash "$PHILLIT_ROOT/bin/phillit-run" skills/philosophy-research/scripts/<script>.py [args]` (the script path is relative to the plugin root). The literature-review scripts live under `skills/literature-review/scripts/`.
 
-> **CRITICAL: `$PHILLIT_ROOT` is already set** (by the SessionStart bootstrap). Do NOT probe it — no `echo "$PHILLIT_ROOT"`, no `ls`, no setup call of its own: your first Bash call is Stage 1's discovery call. If that call fails with `No such file or directory` on `/bin/phillit-run`, the variable is empty or the plugin root is wrong — **STOP and report the error to the orchestrator**; do not try to set it or fix it. The wrapper resolves the Python environment on its own; never call `python` directly.
+> **CRITICAL: `$PHILLIT_ROOT` is already set** (by the SessionStart bootstrap). Do NOT probe it — no `echo "$PHILLIT_ROOT"`, no `ls`, no setup call of its own: your first Bash call is Stage 1's discovery call. If that call fails with `No such file or directory` on `/bin/phillit-run`, the variable is empty or the plugin root is wrong — **STOP and name the error in your report**; do not try to set it or fix it. The wrapper resolves the Python environment on its own; never call `python` directly.
 
 **The review directory is set up inside each Bash call that writes files** — the worked examples below start with these lines; never run them as a call of their own (the valid-empty slug-file call in Stage 1 is the one exception):
 ```bash
@@ -158,7 +124,7 @@ REVIEW_DIR="[workdir]"
 JSON_DIR="$REVIEW_DIR/intermediate_files/json"
 mkdir -p "$JSON_DIR"
 ```
-Substitute `[workdir]` with the working directory from the orchestrator prompt: the path between the backticks, without the backticks, copied verbatim. It is an absolute path; keep the double quotes around it.
+Substitute `[workdir]` with the working directory from your brief: the path between the backticks, without the backticks, copied verbatim. It is an absolute path; keep the double quotes around it.
 
 > **CRITICAL: ALL output files MUST use `$REVIEW_DIR` paths.** Never redirect to bare filenames (e.g., `> results.json`). Files without the full path land in the project root, not the review directory.
 
@@ -781,7 +747,7 @@ See `$PHILLIT_ROOT/docs/conventions.md` for citation key format, author name for
 
 ✅ **JSON Intermediate Files**:
 - [ ] Every file-writing call left its `.json` in `$JSON_DIR`, namespaced with `<domain>` (Stage 1 fetches, Stage 3 searches, Stage 4 chains, Stage 5 verify)
-- [ ] Each JSON file has `status: "success"` (or failures noted in completion message)
+- [ ] Each JSON file has `status: "success"` (or failures noted in your report)
 
 ✅ **Citation Chaining**:
 - [ ] Stage 4 ran: seeds chained (`cites_<domain>_*.json` present) and `recommendations_<domain>.json` written, works they surfaced considered — or NOTABLE_GAPS carries the evidenced `Stage 4 skipped: …` or `Stage 4 attempted: chaining incomplete (...)` line
@@ -805,8 +771,8 @@ See `$PHILLIT_ROOT/docs/conventions.md` for citation key format, author name for
 - [ ] @comment section complete: the template's labels only (extra analysis sits inside one of them, no sub-labels, no colon-less headings) and all three `====` lines
 - [ ] 10-20 papers per domain
 
-✅ **Completion Message (REQUIRED)**:
-- [ ] Your LAST message is the completion message below, with its `Source issues:` line — also after you answer a hook report
+✅ **Report (REQUIRED)**:
+- [ ] The report file your brief names is your LAST write, after the bibliography is saved — also after you answer a hook report — and it names every failed or partial source
 
 **If any check fails, fix before submitting.**
 
@@ -827,31 +793,12 @@ itself:
 - `status: "partial"` → Incomplete results (note in report)
 - `status: "success"` with `count: 0` → No results found
 
-Report any `"error"` or `"partial"` status in your completion message.
+Report any `"error"` or `"partial"` status in your report.
 
 **Do NOT manually validate BibTeX syntax.** Hooks handle this automatically:
 - PreToolUse hook validates before Write (denies permission if errors found)
 - SubagentStop hook validates on exit (blocks exit if errors found)
 - If validation fails, fix the reported errors and retry
-
-## Communication with Orchestrator (REQUIRED)
-
-Your last message must be this block. The orchestrator reads only your last message, and copies its `Source issues:` line into the user's summary. A hook report can arrive after you finish (the bib cleaner says what it changed in your file): act on it if it asks for a fix, then send this whole block again as your last message — never a reply to the report alone.
-
-```
-Domain literature search complete: [Domain Name]
-
-Found [N] papers:
-- [X] high importance (foundational or essential)
-- [Y] medium importance (important context)
-- [Z] low importance (peripheral but relevant)
-
-Key positions covered: [list 2-3 main positions]
-
-Source issues: [NONE | list failed/partial sources, e.g., "S2: error, arXiv: partial (rate limited)"]
-
-Results written to: [filename.bib]
-```
 
 ## Notes
 
