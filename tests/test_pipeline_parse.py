@@ -887,7 +887,7 @@ class TestVerifyPaper:
 
 
 def test_fixtures_hold_no_home_directory_paths():
-    for path in sorted(FIXTURES.iterdir()):
+    for path in sorted(p for p in FIXTURES.rglob("*") if p.is_file()):
         text = path.read_text(encoding="utf-8")
         assert "/Users/" not in text and "/home/" not in text and "private/tmp" not in text, path.name
 
