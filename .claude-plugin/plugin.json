@@ -2,5 +2,6 @@
   "name": "phillit",
   "description": "Multi-agent system for authoring academic philosophy literature reviews.",
   "version": "0.5.51",
-  "author": { "name": "Johannes Himmelreich" }
+  "author": { "name": "Johannes Himmelreich" },
+  "engines": { "claude-code": ">=2.1.332" }
 }

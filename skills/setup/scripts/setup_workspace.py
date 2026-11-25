@@ -63,6 +63,9 @@ PHILLIT_RULES = {
         # equal this string).
         "Edit(~/.local/state/phillit/reviews/**)",
         "Skill(phillit:literature-review)", "Skill(phillit:philosophy-research)",
+        # The review runs as this one workflow. A skill's allowed-tools cannot
+        # grant it, because the skill's turn ends when the workflow starts.
+        "Workflow(phillit:review-pipeline)",
     ],
     "ask": ["Bash(rm *)", "Bash(rmdir *)"],
 }

@@ -12,8 +12,20 @@ def test_merge_into_empty_adds_all_rules():
     merged = sw.merge_permissions({}, RULES)
     assert "Bash" in merged["allow"]
     assert "Skill(phillit:literature-review)" in merged["allow"]
+    assert "Workflow(phillit:review-pipeline)" in merged["allow"]
     assert "Bash(sudo *)" in merged["deny"]
     assert "Bash(rm *)" in merged["ask"]
+
+
+def test_the_review_workflow_is_allowed_and_nothing_wider():
+    # The skill's turn ends when the workflow starts, so its allowed-tools
+    # cannot grant the call: the workspace rule does. Exactly this workflow,
+    # never a bare "Workflow" that would allow every workflow.
+    workflow_rules = [r for r in RULES["allow"] if r.startswith("Workflow")]
+    assert workflow_rules == ["Workflow(phillit:review-pipeline)"]
+    assert not any(r.startswith("Workflow") for r in RULES["deny"] + RULES["ask"])
+    again = sw.merge_permissions(sw.merge_permissions({}, RULES), RULES)
+    assert again["allow"].count("Workflow(phillit:review-pipeline)") == 1
 
 
 def test_merge_never_adds_default_mode():
