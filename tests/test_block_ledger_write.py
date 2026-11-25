@@ -1,5 +1,6 @@
 """Tests for hooks/block_ledger_write.py — the PreToolUse gate that refuses
-tool-writes to the evidence-tier attestation ledgers.
+tool-writes to the evidence-tier attestation ledgers and to the review
+pipeline's records (class TestPipelineRecords at the end).
 
 The gate must DENY exactly when ``tool_input.file_path``'s basename is one of
 the two filenames ``evidence_barrier._load_ledger`` opens
@@ -12,6 +13,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 HOOK = Path(__file__).parent.parent / "hooks" / "block_ledger_write.py"
 
@@ -175,3 +178,83 @@ class TestUnitPredicate:
         pred = self._pred()
         assert not pred("")
         assert not pred(None)
+
+
+class TestPipelineRecords:
+    """The pipeline's own state: only the pipeline writes `records/`, `state.json`
+    and `journal.jsonl` under `intermediate_files/pipeline/`; agents write
+    `reports/`, `plan.json` and `outline.json` there."""
+
+    BASE = "/ws/reviews/x/intermediate_files/pipeline/"
+
+    @pytest.mark.parametrize("path", [
+        BASE + "records/research-1.json",
+        BASE + "records/deliver-intent.json",
+        BASE + "records/sub/deeper.json",
+        BASE + "state.json",
+        BASE + "journal.jsonl",
+        "reviews/x/intermediate_files/pipeline/state.json",            # relative
+        r"C:\ws\reviews\x\intermediate_files\pipeline\records\a.json",   # Windows
+        r"C:\ws\reviews\x\intermediate_files\pipeline\state.json",
+        BASE + "reports/../records/a.json",                              # dot-dot
+        BASE + "reports/../../pipeline/state.json",
+        "/ws/reviews/x/intermediate_files/./pipeline/./records/a.json",  # dot
+        "/ws/reviews/x/intermediate_files//pipeline//state.json",        # doubled slash
+        "/WS/Reviews/X/INTERMEDIATE_FILES/Pipeline/RECORDS/a.json",      # case
+        "/WS/Reviews/X/Intermediate_Files/Pipeline/State.JSON",
+        r"C:\ws\x\intermediate_files\pipeline\reports\..\records\a.json",  # mixed
+    ])
+    def test_denied(self, path):
+        out = _run(_write(path))
+        assert _is_deny(out), path
+        assert "pipeline" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
+    def test_denied_for_every_file_tool(self, tool):
+        out = _run({"tool_name": tool,
+                    "tool_input": {"file_path": self.BASE + "records/x.json"}})
+        assert _is_deny(out)
+
+    @pytest.mark.parametrize("path", [
+        BASE + "reports/plan.json",
+        BASE + "reports/research-1.json",
+        BASE + "reports/assemble-1.json",
+        BASE + "plan.json",
+        BASE + "outline.json",
+        BASE + "request.json",
+        BASE + "steps/barrier.out",
+        "/ws/reviews/x/intermediate_files/briefs/plan.md",
+        "/ws/reviews/x/intermediate_files/state.json",                  # not under pipeline/
+        "/ws/reviews/x/intermediate_files/records/a.json",
+        "/ws/reviews/x/pipeline/records/a.json",                        # no intermediate_files
+        BASE + "reports/records/a.json",                                # records below reports
+        BASE + "reports/state.json",
+        BASE + "state.json.bak.txt",
+        "/ws/notes/pipeline-records.md",
+    ])
+    def test_allowed(self, path):
+        assert _run(_write(path)) == {}, path
+
+    def test_the_records_folder_itself_is_denied(self):
+        assert _is_deny(_run(_write(self.BASE + "records")))
+
+    def test_a_content_mention_is_allowed(self):
+        assert _run(_write("/ws/notes.md", content="see intermediate_files/pipeline/records/x.json")) == {}
+
+    def test_schema_change_hiding_a_records_write_denies(self):
+        assert _is_deny(_run({"tool_name": "Write", "params": {
+            "path": "/ws/intermediate_files/pipeline/records/a.json"}}))
+        assert _is_deny(_run({"tool_name": "Write", "params": {
+            "path": "C:\\ws\\intermediate_files\\pipeline\\state.json"}}))
+
+    def test_unit_predicate(self):
+        sys.path.insert(0, str(HOOK.parent))
+        try:
+            from block_ledger_write import is_pipeline_record_path as pred
+        finally:
+            sys.path.pop(0)
+        assert pred("a/intermediate_files/pipeline/records/x.json")
+        assert not pred("a/intermediate_files/pipeline/reports/x.json")
+        assert not pred("")
+        assert not pred(None)
+        assert not pred(42)

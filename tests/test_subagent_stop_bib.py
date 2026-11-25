@@ -268,6 +268,21 @@ class TestGuards:
         assert out == {}
         assert code == 0
 
+    def test_the_workflows_other_agents_allow(self, project):
+        # A workflow agent's type is plugin-qualified. The hook scopes by
+        # substring in the script, not by a hooks.json matcher: a bare
+        # hyphenated matcher is read by Claude Code as an exact name, which
+        # would not match "phillit:domain-literature-researcher".
+        (project / "reviews" / "test-review" / "d1.bib").write_text(
+            INVALID_BIB, encoding="utf-8"
+        )
+        for agent_type in ("phillit:step-runner", "phillit:review-assembler",
+                           "phillit:synthesis-writer", "phillit:synthesis-planner",
+                           "phillit:literature-review-planner"):
+            out, code, _ = run_hook({"agent_type": agent_type}, project)
+            assert out == {}, agent_type
+            assert code == 0
+
     def test_missing_agent_type_allows(self, project):
         out, code, _ = run_hook({}, project)
         assert out == {}

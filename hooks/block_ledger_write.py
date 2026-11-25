@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: block tool-writes to the enrichment/cleaning ledgers.
+"""PreToolUse hook: block tool-writes to the enrichment/cleaning ledgers and to
+the pipeline's own records (see "The pipeline's records" below).
 
 The ledgers drive the evidence tier: a cleaning-ledger record is what
 attests `EVIDENCE-EXISTENCE`, and an enrichment-ledger record
@@ -52,6 +53,18 @@ a relative `file_path` written from inside that directory carries no such
 prefix, so path-anchoring would open a one-word bypass. Over-blocking a
 same-named file elsewhere is the cheaper error.
 
+**The pipeline's records.** The same gate denies native file-tool writes to the
+state the review pipeline keeps under `intermediate_files/pipeline/`: everything
+below `records/` (one hash-bound record per finished unit), `state.json` and
+`journal.jsonl`. A record is what tells the pipeline a unit is done, so an agent
+that wrote one by hand would mark work as finished that never ran. Agents
+write `reports/`, `plan.json` and `outline.json` in that folder, and those stay
+allowed. The match is on the path's segments (`intermediate_files`, `pipeline`,
+then `records/...` or the one file name), after Windows separators are turned
+into `/` and `.` and `..` segments are resolved, case-insensitively. It has the
+same scope as the ledger rule: file tools only, `Bash` bypasses it, and a
+relative path that omits `intermediate_files/pipeline/` is not matched.
+
 Reads tool input JSON from stdin (Claude Code hook protocol); exits 0 with
 hookSpecificOutput JSON on stdout.
 
@@ -65,8 +78,8 @@ parse failure).
 
 That deny-on-unparseable is proportionate only because of a WIRING DEPENDENCY,
 not an invariant of this file: `hooks.json` reaches this gate exclusively
-through `fast_gate.sh` with the `_ledger-` needle, so a payload that gets here
-at all already mentioned a ledger. If a future wiring change ever points a
+through `fast_gate.sh` with the `_ledger-` needle or the `pipeline` needle, so
+a payload that gets here at all already mentioned a ledger or the pipeline. If a future wiring change ever points a
 matcher straight at this script, every unparseable payload on that matcher
 becomes a hard deny -- keep the needle prefilter, or revisit this branch. A well-formed payload with no usable `file_path` is not a
 failure -- it is a non-candidate -- and is allowed; but if the raw stdin still
@@ -86,6 +99,21 @@ _LEDGER_PREFIXES = ("enrichment_ledger-", "cleaning_ledger-")
 # Raw-stdin backstop, used only when no file_path could be extracted.
 _LEDGER_ANYWHERE_RE = re.compile(
     r"(?:enrichment|cleaning)_ledger-[^\"'\\/\s]*\.json", re.IGNORECASE
+)
+
+# Raw-stdin backstop for the records folder (separators may be JSON-escaped).
+_RECORDS_ANYWHERE_RE = re.compile(
+    r"intermediate_files(?:\\\\|\\|/)+pipeline(?:\\\\|\\|/)+"
+    r"(?:records|state\.json|journal\.jsonl)",
+    re.IGNORECASE,
+)
+
+_RECORDS_REASON = (
+    "PhilLit: refusing to write {name} through a file tool. Files under "
+    "intermediate_files/pipeline/records/, and the pipeline's state.json and "
+    "journal.jsonl, are written only by the review pipeline itself: a record "
+    "is what marks a unit as finished. Agents write only the report file their "
+    "brief names (and plan.json or outline.json when the brief says so)."
 )
 
 _REASON = (
@@ -134,6 +162,32 @@ def is_ledger_path(file_path) -> bool:
     return basename.startswith(_LEDGER_PREFIXES) and basename.endswith(".json")
 
 
+def is_pipeline_record_path(file_path) -> bool:
+    """True when file_path is pipeline state that only the pipeline writes.
+
+    That is anything below `intermediate_files/pipeline/records/`, and the two
+    files `intermediate_files/pipeline/state.json` and `.../journal.jsonl`.
+    Backslashes become `/`, `.` and `..` segments are resolved before the
+    segments are compared, and the comparison ignores case, so a Windows path,
+    `pipeline/../pipeline/records/x.json` and `PIPELINE/Records/x.json` do not
+    slip through. `reports/`, `plan.json` and `outline.json` are not matched:
+    agents write those.
+    """
+    if not isinstance(file_path, str) or not file_path.strip():
+        return False
+    normalized = posixpath.normpath(file_path.replace("\\", "/"))
+    parts = [p for p in normalized.lower().split("/") if p]
+    for i in range(len(parts) - 2):
+        if parts[i] != "intermediate_files" or parts[i + 1] != "pipeline":
+            continue
+        rest = parts[i + 2:]
+        if rest[0] == "records":
+            return True
+        if len(rest) == 1 and rest[0] in ("state.json", "journal.jsonl"):
+            return True
+    return False
+
+
 def main() -> None:
     raw = sys.stdin.read()
     try:
@@ -155,7 +209,7 @@ def main() -> None:
         # before allowing. A genuine file write always carries a file_path and
         # never reaches this branch, so a document merely *mentioning* a
         # ledger filename is unaffected.
-        if _LEDGER_ANYWHERE_RE.search(raw):
+        if _LEDGER_ANYWHERE_RE.search(raw) or _RECORDS_ANYWHERE_RE.search(raw):
             _deny(_UNEVALUABLE_REASON)
         else:
             json.dump({}, sys.stdout)
@@ -163,6 +217,10 @@ def main() -> None:
 
     if is_ledger_path(file_path):
         _deny(_REASON.format(
+            name=posixpath.basename(str(file_path).replace("\\", "/").rstrip("/"))
+        ))
+    elif is_pipeline_record_path(file_path):
+        _deny(_RECORDS_REASON.format(
             name=posixpath.basename(str(file_path).replace("\\", "/").rstrip("/"))
         ))
     else:
