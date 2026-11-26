@@ -64,6 +64,9 @@ Around ``decide`` sit the parts that touch the disk:
   the current action, ``wait``, ``done`` or ``superseded``, starts the worker
   when there is work for it, and runs Publish itself for the owner.
 - ``issue_units`` and ``complete_unit`` are the two ends of an agent unit.
+- The commands the front-door skill runs in the main session: ``anchor``
+  (one named work's PDF, recorded in ``request.json``), ``start`` (prints the
+  workflow's args), ``outcome`` (what is on disk) and ``abandon``.
 
 State keys beyond those ``decide`` reads (all in ``state.json``): ``owner``
 (the run id), ``name``, ``workspace``, ``started_at``, ``phase``,
@@ -93,6 +96,8 @@ import contextlib
 import dataclasses
 import json
 import os
+import shlex
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -107,6 +112,7 @@ for _p in (str(_HERE), str(_HOOKS)):
 
 import pipeline_briefs as briefs  # noqa: E402
 import pipeline_finish  # noqa: E402
+import pipeline_parse  # noqa: E402
 import pipeline_steps  # noqa: E402
 import pipeline_store  # noqa: E402
 import pipeline_worker  # noqa: E402
@@ -1129,7 +1135,7 @@ def _pointer_path(workdir: Path) -> Path:
 
 
 def init_run(workdir, workspace, name: str, *, topic: str | None = None,
-             target_length: str | None = None) -> str:
+             target_length: str | None = None, launch: dict | None = None) -> str:
     """Make a new run the owner of the review and return its id.
 
     Creates or merges ``request.json``; clears ``done`` (a blocked review can
@@ -1139,7 +1145,9 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
     attempt ids. Attempt counts of units without a record start again. A
     failed barrier or a crashed refs or check record is dropped, so the step
     runs again. A ``refused`` outcome file is removed; a ``publishing`` one is
-    kept for ``outcome`` to reconcile."""
+    kept for ``outcome`` to reconcile. ``launch`` (``{wrapper, agent_prefix,
+    skill_name}``, from ``start``) is stored, so a later ``start`` can
+    rebuild the step-runner's command without them."""
     workdir, workspace = Path(workdir), Path(workspace)
     store = Store(workdir)
     with store.state_lock():
@@ -1159,6 +1167,8 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
         state.update(owner=run, name=name, workspace=workspace.resolve().as_posix(),
                      worker_restarts=0, worker_active=False)
         state.pop("done", None)
+        if launch is not None:
+            state["launch"] = dict(launch)
         state.setdefault("started_at", _now())
         action = state.get("action")
         if isinstance(action, dict) and action.get("kind") == "agents" and not action.get("settled"):
@@ -1420,6 +1430,239 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
     return _wait_reply(state)
 
 
+# -------------------------------------------------------------- commands
+#
+# The commands the front-door skill runs in the main session: anchor, start,
+# outcome and abandon. Each returns one
+# dict, which main() prints as one JSON line; a refusal is
+# {"status": "refused", "error": ...}.
+
+PLUGIN_ROOT = _HERE.parent.parent.parent
+ABANDON_WAIT = 120.0
+
+
+def _refused(error: str, **extra) -> dict:
+    return {"status": "refused", "error": error, **extra}
+
+
+def run_script(argv: list, cwd) -> tuple[int, str, str]:
+    """A bundled script as a subprocess: ``[sys.executable, *argv]`` with
+    cwd = the workspace and the environment unchanged; both streams are
+    captured and returned, never saved inside the review."""
+    proc = subprocess.run([sys.executable, *[str(a) for a in argv]], cwd=str(cwd),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE)
+    return (proc.returncode, proc.stdout.decode("utf-8", errors="replace"),
+            proc.stderr.decode("utf-8", errors="replace"))
+
+
+def _publish_lock(workdir: Path) -> Path:
+    return pipeline_store.lock_dir() / f"{pipeline_store.lock_key(Path(workdir))}.publish.lock"
+
+
+def _work_key(item: dict) -> tuple:
+    return tuple(str(item.get(k) or "").strip().casefold() for k in ("title", "author", "year"))
+
+
+def _upsert(items, key: tuple, new: dict) -> list:
+    out = [x for x in (items if isinstance(items, list) else []) if isinstance(x, dict)]
+    for x in out:
+        if _work_key(x) == key:
+            x.update(new)
+            return out
+    out.append(new)
+    return out
+
+
+def cmd_anchor(workdir, *, title: str, author: str, year: str, doi: str | None = None,
+               description: str | None = None, quote_requested: bool = False,
+               pdf: str | None = None, workspace=None, runner: Callable | None = None) -> dict:
+    """``pipeline.py anchor``: run ``acquire_fulltext.py`` for one named work
+    (cwd = the workspace) and record the work in ``request.json``
+    (``named_works``, keyed by title, author and year) with the result
+    (``anchors``). Returns the parser's dict: ``status`` ok | needs_fix |
+    refused | crashed, the script's own status as ``outcome``, and ``slug``,
+    ``suggestions``, ``suggestions_error``, ``tried``, ``hosted``. A crash
+    adds the exit code and both streams verbatim: full texts are an upgrade,
+    the review does not depend on them.
+
+    The script runs without the state lock (it can take minutes); the lock is
+    taken only to merge ``request.json``. Nothing is written into the folder
+    before the skill's first Write (``task-progress.md``), which ``workdir.py
+    demote`` needs."""
+    w = Path(workdir)
+    if not w.is_dir():
+        return _refused(f"the review folder does not exist: {w.as_posix()}")
+    if not ((w / PROGRESS).is_file() or (w / pipeline_steps.INTERMEDIATE / PROGRESS).is_file()
+            or (w / REQUEST_PATH).is_file()):
+        return _refused(f"{PROGRESS} is not written yet: write it first (the Write-tool "
+                        "check), then acquire the anchors")
+    ws = Path(workspace) if workspace is not None else Path.cwd()
+    argv = [str(_HERE / "acquire_fulltext.py"), str(w)]
+    if doi:
+        argv += ["--doi", doi]
+    argv += ["--title", title, "--author", author, "--year", str(year)]
+    if pdf:
+        argv += ["--pdf", str(pdf)]
+    rc, out, err = (runner or run_script)(argv, ws)
+    result = pipeline_parse.parse_acquire_one(rc, out, err)
+    if result.get("status") == "crashed":
+        result = {**result, "returncode": rc, "stdout": out, "stderr": err}
+
+    named = {"title": title, "author": author, "year": str(year), "doi": doi or None,
+             "description": description or None, "quote_requested": bool(quote_requested)}
+    key = _work_key(named)
+    store = Store(w)
+    with store.state_lock():
+        req = _read_json(w / REQUEST_PATH)
+        req = req if isinstance(req, dict) else {}
+        old = next((x for x in req.get("named_works") or []
+                    if isinstance(x, dict) and _work_key(x) == key), None)
+        if old is not None:        # a second call (with --pdf) keeps what the first said
+            named["doi"] = named["doi"] or old.get("doi")
+            named["description"] = named["description"] or old.get("description")
+            named["quote_requested"] = named["quote_requested"] or bool(old.get("quote_requested"))
+        req["named_works"] = _upsert(req.get("named_works"), key, named)
+        req["anchors"] = _upsert(req.get("anchors"), key, {
+            "title": title, "author": author, "year": str(year), "doi": named["doi"],
+            "result": result})
+        for k in ("topic", "target_length"):
+            req.setdefault(k, None)
+        _write_json_atomic(w / REQUEST_PATH, req)
+    return result
+
+
+def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = None,
+              wrapper: str | None = None, agent_prefix: str | None = None,
+              skill_name: str | None = None, workspace=None) -> dict:
+    """``pipeline.py start``: make a new run the review's owner (the latest
+    start wins) and return the workflow's args. The name is the folder's
+    basename, as ``workdir.py`` makes it (local and in place); the workspace
+    is the cwd unless given. ``next_command`` is the step-runner's command,
+    every part but the wrapper quoted for the shell, ending in
+    ``--settled `` (the script appends the last action id). The wrapper,
+    agent prefix and skill name are stored; a later start may omit them, and
+    may omit the topic, which a fresh review must give."""
+    raw = str(workdir)
+    if "\n" in raw or "\r" in raw:
+        return _refused("the review folder's path contains a line break, which the "
+                        "step-runner's command cannot carry")
+    w = Path(workdir)
+    if not w.is_dir():
+        return _refused(f"the review folder does not exist: {w.as_posix()}")
+    w = w.resolve()
+    if "\n" in str(w) or "\r" in str(w):
+        return _refused("the review folder's path contains a line break, which the "
+                        "step-runner's command cannot carry")
+    ws = (Path(workspace) if workspace is not None else Path.cwd()).resolve()
+    try:
+        state = Store(w).load_state()
+    except StoreError as exc:
+        return _refused(f"the pipeline state is unreadable: {exc}")
+    stored = state.get("launch") if isinstance(state.get("launch"), dict) else {}
+    launch = {"wrapper": wrapper if wrapper is not None else stored.get("wrapper"),
+              "agent_prefix": agent_prefix if agent_prefix is not None else stored.get("agent_prefix"),
+              "skill_name": skill_name if skill_name is not None else stored.get("skill_name")}
+    missing = ["--" + k.replace("_", "-") for k, v in launch.items() if not isinstance(v, str)]
+    if missing:
+        return _refused("start needs " + ", ".join(missing) + " (no earlier start stored them)")
+    if not launch["wrapper"].strip():
+        return _refused("--wrapper is empty")
+    req = _read_json(w / REQUEST_PATH)
+    stored_topic = req.get("topic") if isinstance(req, dict) else None
+    topic = topic if isinstance(topic, str) and topic.strip() else None
+    if topic is None and not (isinstance(stored_topic, str) and stored_topic.strip()):
+        return _refused("a new review needs --topic")
+
+    run = init_run(w, ws, w.name, topic=topic, target_length=target_length, launch=launch)
+    script = Path(__file__).resolve().relative_to(PLUGIN_ROOT).as_posix()
+    next_command = " ".join([launch["wrapper"], shlex.quote(script), "next",
+                             shlex.quote(w.as_posix()), "--run", shlex.quote(run),
+                             "--settled", ""])
+    return {"workdir": w.as_posix(), "workspace": ws.as_posix(), "name": w.name, "run": run,
+            "agent_prefix": launch["agent_prefix"], "skill_name": launch["skill_name"],
+            "next_command": next_command}
+
+
+def find_workdir(workspace: Path, name: str) -> Path | None:
+    """The review folder ``start`` recorded for (workspace, name), from the
+    pointer files outside the folders; one that still exists first."""
+    ws = Path(workspace).resolve().as_posix()
+    found = []
+    for ptr in sorted(pipeline_store.lock_dir().glob("*.review.json")):
+        data = _read_json(ptr)
+        if (isinstance(data, dict) and data.get("workspace") == ws and data.get("name") == name
+                and isinstance(data.get("workdir"), str)):
+            found.append(Path(data["workdir"]))
+    for w in found:
+        if w.is_dir():
+            return w
+    return found[0] if found else None
+
+
+def cmd_outcome(name: str, workspace=None, *, now: float | None = None) -> dict:
+    """``pipeline.py outcome``: ``pipeline_finish.reconcile_outcome`` for the
+    review, read from disk. A ``stopped`` or ``blocked`` review gets a
+    summary with that outcome first when it has none, or only the ready one
+    (which says the review is about to be published), so the path the answer
+    names exists and says what happened; a resumed run writes the ready one
+    again. Nothing is written in any other case."""
+    ws = (Path(workspace) if workspace is not None else Path.cwd()).resolve()
+    w = find_workdir(ws, name)
+    out = pipeline_finish.reconcile_outcome(ws, name, w, now=now)
+    if (out.get("status") in ("stopped", "blocked") and w is not None and w.is_dir()
+            and not pipeline_worker.worker_running(w)):
+        ctx = pipeline_steps.make_ctx(w, ws, name)
+        if out.get("summary_path") is None or pipeline_finish.summary_is_ready(ctx):
+            pipeline_finish.step_summary(ctx, outcome=out["status"], reason=out.get("reason"))
+            out = pipeline_finish.reconcile_outcome(ws, name, w, now=now)
+    return out
+
+
+def cmd_abandon(workdir, *, workspace=None, wait: float = ABANDON_WAIT, poll: float = 1.0,
+                runner: Callable | None = None) -> dict:
+    """``pipeline.py abandon``: set the review aside with ``workdir.py
+    publish --abandon``. First the run is superseded (a new owner id), so the
+    workflow still driving it gets ``superseded`` and cannot start another
+    worker, and a running worker stops at its next owner check; then up to
+    ``wait`` seconds for the worker to end (refused if it does not), the
+    publish lock, and the call. Nothing is written into the folder after
+    it."""
+    w = Path(workdir)
+    if not w.is_dir():
+        return _refused(f"the review folder does not exist: {w.as_posix()}")
+    store = Store(w)
+    ws = Path(workspace) if workspace is not None else None
+    try:
+        with store.state_lock():
+            state = store.load_state()
+            if ws is None and state.get("workspace"):
+                ws = Path(state["workspace"])
+            if state:
+                previous = state.get("owner")
+                state["owner"] = f"abandon-{time.time_ns():x}"
+                state["worker_active"] = False
+                store.journal("abandon", previous_owner=previous)
+                store.save_state(state)
+    except StoreError as exc:
+        return _refused(f"the pipeline state is unreadable or locked: {exc}")
+    ws = (ws or Path.cwd()).resolve()
+    if not pipeline_worker.wait_for(lambda: not pipeline_worker.worker_running(w),
+                                    timeout=wait, poll=poll):
+        return _refused("a pipeline worker is still running for this review; it stops at its "
+                        "next step, so run abandon again in a minute")
+    try:
+        with pipeline_store._exclusive_lock(_publish_lock(w), 0):
+            rc, out, err = (runner or run_script)(
+                [str(_HERE / "workdir.py"), "publish", "--abandon"], ws)
+    except StoreError:
+        return _refused("a publish of this review is in progress")
+    parsed = pipeline_parse.parse_workdir(rc, out, err)
+    if parsed.get("status") == "crashed":
+        parsed = {**parsed, "returncode": rc, "stdout": out, "stderr": err}
+    return parsed
+
+
 # ------------------------------------------------------------------- CLI
 
 
@@ -1435,24 +1678,81 @@ def _worker_main(workdir: Path, run_id: str) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    from dotenv import find_dotenv, load_dotenv  # noqa: PLC0415
-    load_dotenv(find_dotenv(usecwd=True), override=True)
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="The review pipeline's state machine.")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("anchor", help="acquire one named work's PDF and record the work")
+    p.add_argument("workdir")
+    p.add_argument("--title", required=True, help="the work's full title")
+    p.add_argument("--author", required=True, help="the first author's full surname")
+    p.add_argument("--year", required=True)
+    p.add_argument("--doi", default=None)
+    p.add_argument("--description", default=None,
+                   help="the request's own words about the work, if it describes it")
+    p.add_argument("--quote-requested", action="store_true",
+                   help="the request asks to quote this work")
+    p.add_argument("--pdf", default=None, help="a copy of the work the user gave")
+
+    p = sub.add_parser("start", help="make a new run the review's owner; print the workflow args")
+    p.add_argument("workdir")
+    p.add_argument("--topic", default=None, help="the research topic (required for a new review)")
+    p.add_argument("--target-length", default=None)
+    p.add_argument("--wrapper", default=None,
+                   help="the command line that runs a bundled script (stored for later starts)")
+    p.add_argument("--agent-prefix", default=None, help="prefix of the agents' type names")
+    p.add_argument("--skill-name", default=None, help="the skill that starts a review")
+    p.add_argument("--workspace", default=None, help="default: the current directory")
+
     p = sub.add_parser("next", help="the workflow script's next action")
     p.add_argument("workdir")
     p.add_argument("--run", required=True)
     p.add_argument("--settled", type=int, default=0)
+
     p = sub.add_parser("worker", help="internal: the detached worker")
     p.add_argument("workdir")
     p.add_argument("--run", required=True)
+
+    p = sub.add_parser("outcome", help="what is on disk for a review")
+    p.add_argument("--name", required=True)
+    p.add_argument("--workspace", default=None, help="default: the current directory")
+
+    p = sub.add_parser("abandon", help="set a review aside once its worker has ended")
+    p.add_argument("workdir")
+    p.add_argument("--wait", type=float, default=ABANDON_WAIT,
+                   help="seconds to wait for the worker to end (default 120)")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    from dotenv import find_dotenv, load_dotenv  # noqa: PLC0415
+    load_dotenv(find_dotenv(usecwd=True), override=True)
+    parser = _parser()
     args = parser.parse_args(argv)
-    workdir = Path(args.workdir)
-    if args.command == "next":
-        print(_dumps(cmd_next(workdir, args.run, args.settled)))
-        return 0
-    return _worker_main(workdir, args.run)
+    if args.command == "worker":
+        return _worker_main(Path(args.workdir), args.run)
+    try:
+        if args.command == "next":
+            result = cmd_next(Path(args.workdir), args.run, args.settled)
+        elif args.command == "anchor":
+            result = cmd_anchor(args.workdir, title=args.title, author=args.author,
+                                year=args.year, doi=args.doi, description=args.description,
+                                quote_requested=args.quote_requested, pdf=args.pdf)
+        elif args.command == "start":
+            result = cmd_start(args.workdir, topic=args.topic, target_length=args.target_length,
+                               wrapper=args.wrapper, agent_prefix=args.agent_prefix,
+                               skill_name=args.skill_name, workspace=args.workspace)
+        elif args.command == "outcome":
+            result = cmd_outcome(args.name, args.workspace)
+        else:
+            result = cmd_abandon(args.workdir, wait=args.wait)
+    except Exception as exc:  # still one JSON line; exit 1 reads as a crash
+        print(_dumps({"status": "crashed",
+                      "error": f"pipeline.py crashed: {type(exc).__name__}: {exc}"}))
+        return 1
+    print(_dumps(result))
+    return 0
 
 
 if __name__ == "__main__":
