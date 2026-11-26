@@ -27,7 +27,10 @@ const REQUIRED_ARGS = ['workdir', 'run', 'next_command', 'agent_prefix', 'skill_
 const MAX_TURNS = 400
 const KNOWN_ACTIONS = ['agents', 'wait', 'done', 'superseded']
 const FIRST_PHASE = 'Plan'
-const PHASE_TITLES = meta.phases.map((p) => p.title)
+// The titles of meta.phases, repeated: the runtime may read meta statically,
+// so the body does not reference it (a test pins the two lists equal).
+const PHASE_TITLES = ['Plan', 'Research', 'Evidence', 'Outline', 'Write', 'Build', 'Check',
+  'Deliver', 'Publish']
 
 const startedBare = !args
   || typeof args !== 'object'

@@ -90,6 +90,16 @@ def test_meta_is_the_first_statement_and_a_pure_literal():
     assert "literature review" in description and "skill" in description
 
 
+def test_the_body_repeats_the_phase_titles_and_never_reads_meta():
+    text = SCRIPT.read_text(encoding="utf-8")
+    block, body = text[:text.index("\n}\n") + 3], text[text.index("\n}\n") + 3:]
+    titles = re.findall(r"title: '([^']+)'", block)
+    listed = re.search(r"const PHASE_TITLES = \[([^\]]*)\]", body).group(1)
+    assert re.findall(r"'([^']+)'", listed) == titles
+    code = "\n".join(line for line in body.splitlines() if not line.strip().startswith("//"))
+    assert not re.search(r"\bmeta\b", code)
+
+
 # --- behaviour against the stub ------------------------------------------------
 
 

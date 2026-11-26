@@ -741,20 +741,26 @@ def test_no_worker_is_spawned_into_a_folder_that_is_gone(review):
 
 
 def test_no_worker_is_spawned_while_the_outcome_says_publishing(review):
+    """A publish begins between the answer and the spawn: may_spawn sees the
+    publishing outcome under the state lock, and nothing is spawned."""
     w, ws, run = review
-    fin.write_outcome(ws, NAME, {"status": "publishing", "name": NAME})
     spawned = []
 
     def ensure(workdir, argv, *, cwd, store, env=None, log_path=None, may_spawn=None):
-        with store.state_lock():
-            ok = may_spawn(store.load_state())
-        spawned.append(ok)
-        return "refused" if not ok else "started"
+        fin.write_outcome(ws, NAME, {"status": "publishing", "name": NAME})
+        return pw.ensure_worker(workdir, argv, cwd=cwd, store=store, env=env,
+                                log_path=log_path, may_spawn=may_spawn)
 
-    with ps._exclusive_lock(pl._publish_lock(w), 0):      # a publish is in flight
-        r = pl.cmd_next(w, run, 0, ensure=ensure, timeout=0.2, poll=0.01)
+    import pipeline_worker
+    real_spawn = pipeline_worker._spawn
+    pipeline_worker._spawn = lambda *a, **k: spawned.append(a) or real_spawn(*a, **k)
+    try:
+        with ps._exclusive_lock(pl._publish_lock(w), 0):      # that publish is in flight
+            r = pl.cmd_next(w, run, 0, ensure=ensure, timeout=0.5, poll=0.01)
+    finally:
+        pipeline_worker._spawn = real_spawn
+    assert spawned == [] and not (w / pl.WORKER_LOG).exists()
     assert r["action"] == "wait" and r["phase"] == "Publish"
-    assert spawned == [] or spawned == [False]
     assert fin.read_outcome(ws, NAME) == {"status": "publishing", "name": NAME}
 
 
