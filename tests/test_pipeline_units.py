@@ -277,14 +277,67 @@ def test_a_half_written_section_without_a_report_is_not_accepted(rv):
     assert rejections(w)[-1] == ("write-1", "no report file")
 
 
-def test_an_assembler_record_binds_no_file(rv):
+def test_an_assembler_record_binds_its_report_only(rv):
     w, ws, run, ctx = rv
     a = issue(ctx, ["assemble-1"], "Check")
     assembler(w, "assemble-1", a["attempts"]["assemble-1"])
     assert pl.complete_unit(ctx, "assemble-1", a["attempts"]["assemble-1"])
     rec = ps.Store(w).read_record("assemble-1")
-    assert rec["inputs"] == {} and rec["outputs"] == {}
+    rel = f"{PIPE}/reports/assemble-1.json"
+    assert rec["inputs"] == {} and rec["outputs"] == {rel: ps.sha256_file(w / rel)}
     assert pl.accepted_report(ctx, "assemble-1")["attempt"] == "assemble-1-1"
+
+
+def test_an_assembler_round_counts_only_while_its_report_is_current(rv):
+    w, ws, run, ctx = rv
+    for r in (1, 2):
+        a = issue(ctx, [f"assemble-{r}"], "Check")
+        assembler(w, f"assemble-{r}", a["attempts"][f"assemble-{r}"])
+        assert pl.complete_unit(ctx, f"assemble-{r}", a["attempts"][f"assemble-{r}"])
+    assert pl.assemble_ok_rounds(ctx) == 2
+    path = w / PIPE / "reports" / "assemble-1.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(dict(data, fixed=["something else"])), encoding="utf-8")
+    assert pl.assemble_ok_rounds(ctx) == 0          # consecutive from round 1
+
+
+def test_an_output_changed_during_validation_fails_the_attempt(rv, monkeypatch):
+    w, ws, run, ctx = rv
+    planned(ctx)
+    a = issue(ctx, ["research-1"])
+    researcher(w, "research-1", a["attempts"]["research-1"])
+    real = pl._semantic_errors
+
+    def late_write(ctx_, unit, spec, n, data, result):
+        out = real(ctx_, unit, spec, n, data, result)
+        bib = w / "literature-domain-1.bib"
+        bib.write_text(bib.read_text(encoding="utf-8") + "\n% late\n", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(pl, "_semantic_errors", late_write)
+    assert not pl.complete_unit(ctx, "research-1", a["attempts"]["research-1"])
+    assert rejections(w)[-1] == ("research-1",
+                                 "an output of the unit changed while it was being validated")
+    assert ps.Store(w).read_record("research-1") is None
+
+
+def test_issue_saves_the_counters_before_it_moves_files_or_writes_briefs(rv, monkeypatch):
+    w, ws, run, ctx = rv
+    planned(ctx)
+
+    def crash(*a, **k):
+        raise RuntimeError("killed mid-issue")
+
+    monkeypatch.setattr(pl.briefs, "write_brief", crash)
+    with pytest.raises(RuntimeError):
+        issue(ctx, ["research-1", "research-2"])
+    s = state(w)
+    assert s["issued"] == {"plan": 1, "research-1": 1, "research-2": 1}
+    assert s["attempts"]["research-1"] == 1 and s["next_id"] == 2
+    monkeypatch.undo()
+    a = issue(ctx, ["research-1", "research-2"])
+    assert a["attempts"] == {"research-1": "research-1-2", "research-2": "research-2-2"}
+    assert a["id"] == 3
 
 
 # ----------------------------------------------------------- gather_facts
@@ -440,6 +493,38 @@ def test_a_refs_record_that_is_not_ok_is_never_current(rv):
     ps.Store(w).write_record("refs", inputs=rec["inputs"], outputs=rec["outputs"],
                              result=dict(rec["result"], step_status="crashed"))
     assert not pl.gather_facts(ctx, state(w)).refs_current
+
+
+def test_init_run_resets_the_attempts_of_a_stale_unit_and_drops_its_record(rv):
+    w, ws, run, ctx = rv
+    planned(ctx)
+    a = issue(ctx, ["research-1", "research-2"])
+    for unit in a["units"]:
+        researcher(w, unit, a["attempts"][unit])
+        assert pl.complete_unit(ctx, unit, a["attempts"][unit])
+    bib = w / "literature-domain-2.bib"
+    bib.write_text(bib.read_text(encoding="utf-8") + "\n% late\n", encoding="utf-8")
+    with ps.Store(w).state_lock():
+        s = state(w)
+        s["attempts"] = {"plan": 1, "research-1": 2, "research-2": 2}
+        ps.Store(w).save_state(s)
+    pl.init_run(w, ws, NAME)
+    assert state(w)["attempts"] == {"plan": 1, "research-1": 2, "research-2": 0}
+    assert ps.Store(w).read_record("research-2") is None
+    assert ps.Store(w).read_record("research-1") is not None
+
+
+def test_init_run_keeps_stale_unit_records_once_deliver_has_started(rv):
+    w, ws, run, ctx = rv
+    planned(ctx)
+    (w / "lit-review-plan.md").unlink()                  # the clean-up moved it
+    with ps.Store(w).state_lock():
+        s = state(w)
+        s["flags"] = {"build_done": True, "split_done": True}
+        ps.Store(w).save_state(s)
+    pl.init_run(w, ws, NAME)
+    assert ps.Store(w).read_record("plan") is not None
+    assert state(w)["attempts"]["plan"] == 1
 
 
 def test_init_run_keeps_a_publishing_outcome(rv):

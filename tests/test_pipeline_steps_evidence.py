@@ -195,6 +195,24 @@ def test_crashed_gap_pass_does_not_block(workdir, fixture, hard):
     assert rec["result"]["step_status"] == "ok"
 
 
+@pytest.mark.parametrize("entries", [5, "x", {"a": 1}, None])
+def test_an_odd_gap_report_still_writes_an_ok_record(workdir, entries):
+    """The gap pass never blocks: a report whose entries are not a list is
+    read as no suggestion, and the ok record is written."""
+    report = workdir / "intermediate_files" / "json" / "fulltext_acquisition.json"
+
+    def write_report():
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+
+    run = FakeRun({"gaps": (0, _fixture("gaps_done_with_errors.out.txt"), "")},
+                  {"gaps": write_report})
+    res = st.step_gaps(_ctx(workdir, run), 1)
+    assert res["status"] == "ok"
+    rec = ps.Store(workdir).read_record("gaps")
+    assert rec["result"]["step_status"] == "ok" and rec["result"]["suggestions"] == []
+
+
 def test_gap_pass_with_non_json_output_is_reported_verbatim(workdir):
     out = _fixture("gaps_not_json.out.txt")
     run = FakeRun({"gaps": (0, out, "")})

@@ -505,6 +505,85 @@ def test_a_failed_spawn_counts_toward_the_restart_limit(review):
     assert len(calls) == pw.MAX_RESTARTS + 2           # the first start, 3 restarts, refused
 
 
+class _Thread:
+    """What ensure_worker sees of a spawned child: poll() is None while the
+    in-process worker runs, then 1 (it crashed)."""
+
+    def __init__(self, t):
+        self.t = t
+
+    def poll(self):
+        return None if self.t.is_alive() else 1
+
+
+def test_a_worker_crashing_on_every_call_ends_in_the_restart_cap(review, monkeypatch):
+    """complete_unit raises every time: each worker dies before it can say
+    so. Every crash still counts, so repeated next calls end in the
+    restart-cap block with a summary, not in an endless respawn."""
+    w, ws, run = review
+    steps, threads, crashes = FakeSteps(), [], []
+
+    def crashing(ctx, unit, attempt):
+        raise RuntimeError("complete_unit crashed")
+
+    def spawn(argv, *, cwd, env, log_path):
+        run_id = argv[argv.index("--run") + 1]
+
+        def body():
+            try:
+                pl.run_worker(fake_ctx(w, ws), run_id, steps=steps.table())
+            except RuntimeError as exc:
+                crashes.append(str(exc))
+        t = threading.Thread(target=body, daemon=True)
+        threads.append(t)
+        t.start()
+        return _Thread(t)
+
+    monkeypatch.setattr(pw, "_spawn", spawn)
+    monkeypatch.setattr(pl, "complete_unit", crashing)
+    r = pl.cmd_next(w, run, 0, ensure=pw.ensure_worker, timeout=5, poll=0.01)
+    assert r["action"] == "agents" and r["phase"] == "Plan"
+    play(w, default_agents())
+    settled, replies = r["id"], []
+    for _ in range(6):
+        replies.append(pl.cmd_next(w, run, settled, ensure=pw.ensure_worker, timeout=5,
+                                   poll=0.01))
+        if replies[-1]["action"] == "done":
+            break
+    for t in threads:
+        t.join(10)
+    done = replies[-1]
+    assert done["action"] == "done" and done["status"] == "blocked"
+    assert done["reason"] == pl.EXHAUSTED_REASON
+    assert len(threads) == 2 + pw.MAX_RESTARTS        # the plan, the first crash, 3 restarts
+    assert len(crashes) == 1 + pw.MAX_RESTARTS
+    assert pl.EXHAUSTED_REASON in (w / fin.RUN_SUMMARY_PATH).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("step", ["overrides", "summary"])
+def test_a_failed_overrides_or_summary_step_blocks(review, step):
+    w, ws, run = review
+    steps = FakeSteps(fail={step: {"status": "crashed", "blocking": [f"{step} broke"],
+                                   "lines": {}}})
+    replies = drive(w, run, inline_ensure(w, ws, steps), default_agents(), FakePublish())
+    done = replies[-1]
+    assert done["status"] == "blocked" and f"The {step} step failed: {step} broke" in done["reason"]
+    assert steps.calls.count(step) == 1
+
+
+def test_a_step_that_leaves_no_ok_record_is_not_run_again_by_the_worker(review):
+    """The gap step is built never to block; should one return without an ok
+    record anyway, the worker does not run it in a tight loop."""
+    w, ws, run = review
+    steps = FakeSteps(fail={"gaps": {"status": "crashed", "blocking": [], "lines": {}}})
+    replies = drive(w, run, inline_ensure(w, ws, steps), default_agents())
+    done = replies[-1]
+    assert done["status"] == "blocked"
+    assert done["reason"] == "The gaps step did not complete and was not run a second time."
+    assert steps.calls == ["gaps"]
+    assert (w / fin.RUN_SUMMARY_PATH).is_file()
+
+
 def test_a_crashed_build_blocks_and_writes_the_summary(review):
     w, ws, run = review
     steps = FakeSteps(fail={"build": {"status": "crashed", "blocking": ["dedupe_bib.py crashed: x"],

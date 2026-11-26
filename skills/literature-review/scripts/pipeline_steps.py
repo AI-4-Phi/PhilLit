@@ -218,9 +218,10 @@ def step_gaps(ctx: Ctx, n_domains: int) -> StepResult:
         result["suggestions"] = []
     else:
         report = _read_json_dict(ctx.workdir / GAP_REPORT_PATH) or {}
+        entries = report.get("entries")
         result["suggestions"] = [
             {k: e.get(k) for k in ("domain", "key", "surname", "year", "title", "suggestions")}
-            for e in report.get("entries") or []
+            for e in (entries if isinstance(entries, list) else [])
             if isinstance(e, dict) and isinstance(e.get("suggestions"), list) and e["suggestions"]
         ]
     outputs = [GAP_REPORT_PATH, *_rel_glob(ctx.workdir, FULLTEXT_DIR, ("*.pdf", "*.json"))]

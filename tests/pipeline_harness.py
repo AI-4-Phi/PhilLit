@@ -346,6 +346,7 @@ class ScriptSim:
         self.dedupe_answer = None          # (out, err) instead of "No duplicates found"
         self.verify = answer("verify_found")
         self.before = {}                   # script name -> callable(argv), run first
+        self.track_suffix = b""            # the split's track record = merged bib + this
 
     def review_text(self) -> str:
         try:
@@ -432,14 +433,16 @@ class ScriptSim:
         annotated = bib.with_name(f"{stem}-annotated.bib")
         notes = bib.with_name(f"research-notes-{self.name}.md")
         data = bib.read_bytes()
-        if backup.exists() and annotated.exists():
+        # The real script refuses a bib that is already a track record; here
+        # that is a bib that differs from the saved merged copy.
+        if backup.exists() and annotated.exists() and backup.read_bytes() != data:
             return 2, (f"SPLIT-ERROR: {bib.name} was already split. Restore "
                        f"intermediate_files/{backup.name} over it, then split again\n"), ""
         backup.parent.mkdir(parents=True, exist_ok=True)
         backup.write_bytes(data)
         annotated.write_bytes(data)
         notes.write_text("# Research notes\n", encoding="utf-8")
-        bib.write_bytes(data)
+        bib.write_bytes(data + self.track_suffix)
         summary = {"written": [bib.name, annotated.name, notes.name], "errors": [],
                    "notices": [], "entries": 12, "research_blocks": 0, "domains": 2,
                    "withheld_domains": 0, "backup": backup.name}

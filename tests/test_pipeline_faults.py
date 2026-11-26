@@ -385,6 +385,82 @@ def test_a_worker_killed_before_the_build_record_runs_build_again(tmp_path, refe
     assert_same_delivery(r, reference)
 
 
+def test_a_worker_killed_after_the_split_before_its_flag_delivers_once(tmp_path):
+    """The split has rewritten the bib (the track record differs from the
+    merged bib) but its flag was never saved. Deliver has started: a fresh
+    start must not re-check the track record as if it were the merged bib,
+    but resume the split."""
+    ref = Review(tmp_path, "reference")
+    ref.sim.track_suffix = b"% track record\n"
+    assert ref.drive(default_agents())[-1]["status"] == "published"
+
+    r = Review(tmp_path)
+    r.sim.track_suffix = b"% track record\n"
+
+    def split(real, ctx, a):
+        res = real(ctx, a)
+        assert res["status"] == "ok"
+        raise SystemExit("killed")                       # before the flag is saved
+
+    r.steps.wrap["split"] = split
+    with pytest.raises(SystemExit):
+        r.drive(default_agents())
+    assert not state(r.w)["flags"].get("split_done")
+    assert (r.w / f"literature-{NAME}.bib").read_bytes().endswith(b"% track record\n")
+    del r.steps.wrap["split"]
+    checks = r.steps.calls.count("check")
+
+    replies = r.drive(default_agents(), run=r.restart())
+    assert replies[-1]["status"] == "published", replies[-1]
+    assert r.steps.calls.count("check") == checks            # nothing re-checked
+    assert r.publish.runs == 1 and fin.read_outcome(r.ws, NAME)["status"] == "published"
+    # the first split, then the recovery: "already split", restore, split again
+    assert r.sim.count("split_delivery.py") == 3
+    assert_same_delivery(r, ref)
+
+
+def test_an_intent_that_no_longer_verifies_before_the_split_falls_back_to_check(tmp_path):
+    """Killed after the intent was written, before the split ran; then the
+    review was edited. Nothing was split, so the intent is dropped and the
+    check runs again on the edited text."""
+    r = Review(tmp_path)
+
+    def split(real, ctx, a):
+        st.write_intent(ctx, ctx.store.read_record("check"))
+        raise SystemExit("killed")
+
+    r.steps.wrap["split"] = split
+    with pytest.raises(SystemExit):
+        r.drive(default_agents())
+    del r.steps.wrap["split"]
+    edit_review(r.w, "AN EDIT BEFORE THE SPLIT.")
+    checks = r.steps.calls.count("check")
+    replies = r.drive(default_agents(), run=r.restart())
+    assert replies[-1]["status"] == "published", replies[-1]
+    assert r.steps.calls.count("check") == checks + 1
+    assert any(e["event"] == "intent_dropped" for e in journal(r.w if r.w.exists() else r.dest))
+    assert "AN EDIT BEFORE THE SPLIT." in (r.dest / f"literature-review-{NAME}.md").read_text(
+        encoding="utf-8")
+
+
+def test_an_intent_that_no_longer_verifies_after_the_split_began_blocks(tmp_path):
+    r = Review(tmp_path)
+
+    def split(real, ctx, a):
+        real(ctx, a)
+        raise SystemExit("killed")
+
+    r.steps.wrap["split"] = split
+    with pytest.raises(SystemExit):
+        r.drive(default_agents())
+    del r.steps.wrap["split"]
+    edit_review(r.w, "AN EDIT AFTER THE SPLIT.")
+    replies = r.drive(default_agents(), run=r.restart())
+    done = replies[-1]
+    assert done["status"] == "blocked" and "Deliver had begun the split" in done["reason"]
+    assert_not_published(r)
+
+
 # --------------------------------------------------------- 9. fabricated done
 
 

@@ -48,8 +48,11 @@ Rules, first match wins:
    is reissued once, then blocks; the loop is clean when Sr is empty and
    blocked when r = ``MAX_FIX_ROUNDS`` or r >= 2 and Sr == S(r-1) == S(r-2).
 9. Deliver: split, clean-up, DOCX/PDF, summary, then publish. Once any
-   Deliver flag is set the run never goes back to Build or Check: delivered
-   files have moved, so the check facts no longer describe the checked text.
+   Deliver flag is set, or a deliver-intent exists whose manifest still
+   verifies (Deliver has started: the split may already have changed the
+   files although its flag was never saved), the run never goes back to
+   Build or Check: delivered files have moved, so the check facts no longer
+   describe the checked text.
    Publish itself re-verifies the delivered files against the deliver-intent
    manifest.
 
@@ -155,6 +158,7 @@ class Facts:
     rendered_done: bool
     summary_done: bool
     published: bool
+    deliver_started: bool = False      # a deliver-intent exists and its manifest still verifies
 
 
 @dataclass(frozen=True)
@@ -289,7 +293,8 @@ def decide(state: dict, facts: Facts) -> Decision:
         return Decision(kind="blocked", phase=done.get("phase") if done.get("phase") in PHASES else None,
                         reason=str(reason))
 
-    delivering = facts.split_done or facts.cleanup_done or facts.rendered_done
+    delivering = (facts.split_done or facts.cleanup_done or facts.rendered_done
+                  or facts.deliver_started)
     if not delivering:
         # 2. Plan
         d = _single(state, "Plan", "plan", facts.plan_ok)
@@ -680,10 +685,12 @@ def _move_aside(ctx, unit: str, attempt: str) -> list[str]:
 
 
 def issue_units(ctx, state: dict, decision: Decision) -> dict:
-    """Issue ``decision.units``: for each, drop its record, move its owned
-    files aside, count the attempt, write its brief; then allocate the next
-    action id. Mutates ``state`` (attempts, issued, broadened, fix_round,
-    next_id) and returns the action, which the caller stores."""
+    """Issue ``decision.units``. First every counter is advanced (attempts,
+    issued, broadened, fix_round, next_id) and the state SAVED, so a crash
+    later in the issue never reuses an attempt id; then, per unit, its record
+    is dropped, its owned files are moved aside and its brief is written.
+    The caller holds the state lock. Mutates ``state`` and returns the
+    action, which the caller stores."""
     notes: dict[str, list[str]] = {}
     for unit, kind in decision.notes:
         notes.setdefault(unit, []).append(kind)
@@ -692,17 +699,24 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
     issued = state.setdefault("issued", {})
     broadened = state.setdefault("broadened", [])
     out_attempts: dict[str, str] = {}
-    agents = []
     for unit in decision.units:
         spec, n = unit_spec(unit)
         attempts[unit] = _int(attempts.get(unit)) + 1
         issued[unit] = max(_int(issued.get(unit)), 0) + 1
-        attempt = f"{unit}-{issued[unit]}"
-        kinds = notes.get(unit, [])
-        if "broaden" in kinds and unit not in broadened:
+        out_attempts[unit] = f"{unit}-{issued[unit]}"
+        if "broaden" in notes.get(unit, []) and unit not in broadened:
             broadened.append(unit)
         if spec.role == "assembler":
             state["fix_round"] = max(_int(state.get("fix_round")), n)
+    action_id = _int(state.get("next_id")) + 1
+    state["next_id"] = action_id
+    ctx.store.save_state(state)
+
+    agents = []
+    for unit in decision.units:
+        spec, n = unit_spec(unit)
+        attempt = out_attempts[unit]
+        kinds = notes.get(unit, [])
         ctx.store.drop_record(unit)
         moved = _move_aside(ctx, unit, attempt)
         fields = dict(spec.fields(ctx, n, req))
@@ -717,10 +731,7 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
         prompt = briefs.dispatch_prompt(spec.role, brief,
                                         output if spec.role == "researcher" else None)
         agents.append({"agent": spec.agent, "label": spec.label(ctx, n), "prompt": prompt})
-        out_attempts[unit] = attempt
         ctx.store.journal("issue", unit=unit, attempt=attempt, notes=kinds, moved=moved)
-    action_id = _int(state.get("next_id")) + 1
-    state["next_id"] = action_id
     return {"id": action_id, "kind": "agents", "phase": decision.phase,
             "units": list(decision.units), "attempts": out_attempts, "agents": agents,
             "settled": False}
@@ -784,7 +795,10 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
 def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
     """Accept an agent unit's attempt (R11): a valid report for this attempt
     and the expected output, plus the role's semantic checks. Only then is
-    the record written, binding the unit's inputs and outputs by hash. A
+    the record written, binding the unit's inputs and its owned outputs (an
+    assembler's: its report) by hash. The owned files are hashed before the
+    report is read and again after the checks; a difference fails the
+    attempt, so the record binds exactly the bytes that were validated. A
     rejection writes a journal line saying why and nothing else."""
     def reject(why: str) -> bool:
         ctx.store.journal("unit_rejected", unit=unit, attempt=attempt, reason=why)
@@ -793,6 +807,7 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
     spec, n = unit_spec(unit)
     if not attempt:
         return reject("the action names no attempt id for this unit")
+    owned = manifest(ctx.workdir, spec.owned(n))      # the bytes that are validated
     data, why = briefs.load_report(ctx.store, unit)
     if data is None:
         return reject(why or "no report")
@@ -805,9 +820,10 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
     errors = _semantic_errors(ctx, unit, spec, n, data, result)
     if errors:
         return reject("; ".join(errors))
-    outputs = {} if spec.role == "assembler" else manifest(ctx.workdir, spec.owned(n))
+    if manifest(ctx.workdir, spec.owned(n)) != owned:
+        return reject("an output of the unit changed while it was being validated")
     ctx.store.write_record(unit, inputs=manifest(ctx.workdir, spec.inputs(n)),
-                           outputs=outputs, result=result)
+                           outputs=owned, result=result)
     ctx.store.journal("unit_complete", unit=unit, attempt=attempt, status="ok")
     return True
 
@@ -837,13 +853,22 @@ def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None) -> bool:
     return True
 
 
+def _intent_verifies(ctx) -> bool:
+    """A deliver-intent exists and every checked file still holds its
+    checked bytes at its one expected location."""
+    intent = pipeline_steps._intent(ctx)
+    return intent is not None and not pipeline_steps.checked_mismatches(ctx, intent["inputs"])
+
+
 def _ok_record(ctx, unit: str) -> bool:
     return _result(_record(ctx, unit)).get("step_status") == "ok"
 
 
 def assemble_ok_rounds(ctx) -> int:
+    """Consecutive assembler rounds from 1 whose record is current: a report
+    changed after it was accepted no longer counts."""
     r = 0
-    while _record(ctx, f"assemble-{r + 1}") is not None:
+    while _unit_current(ctx, f"assemble-{r + 1}"):
         r += 1
     return r
 
@@ -925,7 +950,8 @@ def gather_facts(ctx, state: dict) -> Facts:
         split_done=bool(flags.get("split_done")), cleanup_done=bool(flags.get("cleanup_done")),
         rendered_done=bool(flags.get("rendered_done")),
         summary_done=pipeline_finish.summary_is_ready(ctx),
-        published=(outcome or {}).get("status") == "published")
+        published=(outcome or {}).get("status") == "published",
+        deliver_started=_intent_verifies(ctx))
 
 
 # ---------------------------------------------------------------- steps
@@ -951,7 +977,7 @@ def default_steps() -> dict[str, Callable]:
 FLAG_OF_STEP = {"build": "build_done", "split": "split_done", "cleanup": "cleanup_done",
                 "render": "rendered_done"}
 # Steps whose failure ``decide`` cannot see: the worker stores it in done.
-_BLOCK_ON_FAILURE = ("build", "refs", "split", "cleanup", "render")
+_BLOCK_ON_FAILURE = ("overrides", "build", "refs", "split", "cleanup", "render", "summary")
 
 
 def _step_args(ctx, state: dict, facts: Facts, step: str) -> dict:
@@ -1065,9 +1091,35 @@ def run_worker(ctx, run_id: str, *, steps: dict | None = None) -> None:
         return
 
 
+def _stale_intent(ctx, state: dict) -> str | None:
+    """A deliver-intent whose manifest no longer verifies while no Deliver
+    flag is set: the files changed after the check. If the split has not
+    touched the folder (no merged-bib backup), the intent is dropped and the
+    run falls back to Check, which is then stale. If it has, re-checking
+    would read the split's track record as if it were the merged bib, so the
+    run blocks: the returned reason."""
+    flags = state.get("flags") if isinstance(state.get("flags"), dict) else {}
+    if any(flags.get(f) for f in pipeline_finish.DELIVER_FLAGS):
+        return None
+    intent = pipeline_steps._intent(ctx)
+    if intent is None:
+        return None
+    bad = pipeline_steps.checked_mismatches(ctx, intent["inputs"])
+    if not bad:
+        return None
+    backup = pipeline_steps.relocated(ctx, pipeline_steps._merged_rel(ctx))
+    if (ctx.workdir / backup).is_file():
+        return ("Deliver had begun the split when checked files changed ("
+                + ", ".join(bad) + "), so the delivered text cannot be shown to be the checked one.")
+    ctx.store.drop_record(pipeline_steps.INTENT_UNIT)
+    ctx.store.journal("intent_dropped", changed=bad)
+    return None
+
+
 def _worker_loop(ctx, run_id: str, steps: dict) -> None:
     store = ctx.store
     gctx = _guarded(ctx, run_id)
+    last_run: str | None = None       # the run step this worker ran last
     while True:
         with store.state_lock():
             state = store.load_state()
@@ -1082,13 +1134,23 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
                         state["worker_active"] = False
                         store.save_state(state)
                     return
+            if not state.get("worker_active"):
+                # Saved before anything below can crash: a worker that dies
+                # from here on is counted as a restart (MAX_RESTARTS).
+                state["worker_active"] = True
+                store.save_state(state)
+            if isinstance(action, dict) and action.get("kind") == "agents":
                 attempts = action.get("attempts") if isinstance(action.get("attempts"), dict) else {}
                 for unit in action.get("units") or []:
                     complete_unit(ctx, unit, attempts.get(unit))
                 state.pop("action", None)
-            state["worker_active"] = True
+            stale = _stale_intent(ctx, state)
             facts = gather_facts(ctx, state)
-            d = decide(state, facts)
+            d = _blocked("Deliver", stale) if stale else decide(state, facts)
+            if d.kind == "run" and d.step == last_run and not _ok_record(ctx, d.step):
+                # The same step again, and it left no ok record: never loop.
+                d = _blocked(d.phase, f"The {d.step} step did not complete and was "
+                                      "not run a second time.")
             if d.phase:
                 state["phase"] = d.phase
             if d.kind == "agents":
@@ -1118,7 +1180,7 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
                 state["worker_active"] = False
                 store.save_state(state)
                 return
-            step = d.step
+            step = last_run = d.step
             args = _step_args(ctx, state, facts, step)
             store.journal("stage", step=step, phase=d.phase)
             store.save_state(state)
@@ -1150,7 +1212,10 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
     be continued) and the worker's restart count; keeps records, flags and
     fix rounds. An agent action still out is marked settled, so the new run's
     worker accepts what finished and re-issues only the rest under new
-    attempt ids. Attempt counts of units without a record start again. A
+    attempt ids. Attempt counts of units without a record start again; so
+    do those of units whose record is no longer current, whose record is
+    dropped (not once Deliver has started: the clean-up moves the units'
+    files by design, and the summary still reads their records). A
     failed barrier, or a refs or check record that is not ok, is dropped, so the step
     runs again. A ``refused`` outcome file is removed; a ``publishing`` one is
     kept for ``outcome`` to reconcile. ``launch`` (``{wrapper, agent_prefix,
@@ -1185,9 +1250,20 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
         ctx = pipeline_steps.Ctx(workdir=workdir, workspace=workspace, name=name, store=store,
                                  scripts=_HERE, run=None)
         attempts = state.get("attempts") if isinstance(state.get("attempts"), dict) else {}
+        flags = state.get("flags") if isinstance(state.get("flags"), dict) else {}
+        delivering = (any(flags.get(f) for f in pipeline_finish.DELIVER_FLAGS)
+                      or _record(ctx, pipeline_steps.INTENT_UNIT) is not None)
+        barrier_rec = _record(ctx, "barrier")
+        barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
+            barrier_rec.get("outputs"), dict) else None
         for unit in list(attempts):
             if _record(ctx, unit) is None:
                 attempts[unit] = 0
+            elif not delivering and not _unit_current(ctx, unit, barrier_out):
+                # A stale record is redone: drop it, and the limit starts again.
+                store.drop_record(unit)
+                attempts[unit] = 0
+                store.journal("dropped_on_start", unit=unit, why="stale")
         for unit, bad in RETRY_ON_START.items():
             if _result(_record(ctx, unit)).get("step_status") in bad:
                 store.drop_record(unit)
