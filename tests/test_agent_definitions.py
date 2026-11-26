@@ -497,33 +497,19 @@ def test_fulltext_tier_reaches_every_prompt_that_must_act_on_it():
     reads as optional unless they are marked REQUIRED and carry their exact
     command. Each pin names a failure that would silently drop the tier or
     the quotation gate."""
-    skill = (REPO_ROOT / "skills" / "literature-review" / "SKILL.md").read_text(
-        encoding="utf-8")
-    phase1 = _section(skill, "## Phase 1", "## Phase 2")
-    assert "**Acquire anchor texts (REQUIRED" in phase1
-    # The full identity, never --doi alone: a PDF without its DOI printed is
-    # matched by title and surname.
-    assert '--doi "[DOI]" --title "[full title]" --author "[surname]" --year [year]' in phase1
-    assert "never `--doi` alone" in phase1 and '--pdf "[path]"' in phase1
-    phase3 = _section(skill, "## Phase 3", "## Phase 4")
-    gaps = phase3.index("acquire_fulltext.py \"[workdir]\" --gaps --domains N")
-    assert "**Acquire gap texts (REQUIRED" in phase3
-    assert gaps < phase3.index("evidence_barrier.py")
-    phase4 = _section(skill, "## Phase 4", "## Phase 5")
-    assert "If it is `EVIDENCE-FULLTEXT`, `EVIDENCE-ABSTRACT`" in phase4
-    phase6 = _section(skill, "## Phase 6", "## Error Handling")
-    assert "**Quotation gate (REQUIRED" in phase6
-    assert ('check_quotes.py "[workdir]/literature-review-[project-name].md" '
-            '"[workdir]/literature-[project-name].bib" --workdir "[workdir]" '
-            '--evidence-report') in phase6
-    assert "no `FAIL` and no `FIX` line. The `WARN` lines are advisory" in phase6
-    assert "`WARN uncited-fulltext`: the quoted words are also in the full text" in phase6
-    assert "If a work the line does not name (a named work may itself quote it), cite that work instead." in phase6
-    assert "do this even when the gate is not rerun" in phase6
-    assert "[FULLTEXT-LOST]" in phase6
-    revision = skill[skill.index("## Revising a Delivered Review"):]
-    assert "REQUIRED quotation gate" in revision
-    assert "none of the nine engine-derived fields" in skill
+    # The skill's part: anchor PDFs are acquired by `pipeline.py anchor` with
+    # the full identity, never a DOI alone (a PDF that does not print its DOI
+    # is matched by title and surname). Gap texts, the barrier and the
+    # quotation gate run inside the pipeline (pipeline.py stages Evidence and
+    # Check), so the skill no longer carries their commands.
+    skill_dir = REPO_ROOT / "skills" / "literature-review"
+    skill = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    anchors = _section(skill, "## 4. Named works", "## 5. Start the workflow")
+    assert ('pipeline.py anchor "[workdir]" --title "<full title>" --author "<surname>" '
+            '--year <year> --doi "<DOI>"') in anchors
+    assert '--pdf "<path>"' in anchors
+    revising = (skill_dir / "references" / "revising.md").read_text(encoding="utf-8")
+    assert "the quotation gate" in revising and "revision-publish" in revising
 
     writer = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
     assert "| `EVIDENCE-FULLTEXT` |" in writer

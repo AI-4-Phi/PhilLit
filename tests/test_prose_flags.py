@@ -28,8 +28,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent
 
-PROSE_FILES = sorted((REPO_ROOT / "agents").glob("*.md")) + sorted(
-    (REPO_ROOT / "skills").rglob("SKILL.md")
+PROSE_FILES = (
+    sorted((REPO_ROOT / "agents").glob("*.md"))
+    + sorted((REPO_ROOT / "skills").rglob("SKILL.md"))
+    + sorted((REPO_ROOT / "skills").rglob("references/*.md"))
 )
 SCRIPTS = {
     p.name: p
