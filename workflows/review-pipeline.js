@@ -27,6 +27,7 @@ const REQUIRED_ARGS = ['workdir', 'run', 'next_command', 'agent_prefix', 'skill_
 const MAX_TURNS = 400
 const KNOWN_ACTIONS = ['agents', 'wait', 'done', 'superseded']
 const FIRST_PHASE = 'Plan'
+const PHASE_TITLES = meta.phases.map((p) => p.title)
 
 const startedBare = !args
   || typeof args !== 'object'
@@ -84,6 +85,9 @@ const askNext = async () => {
     if (!Number.isInteger(reply.id) || typeof reply.phase !== 'string' || !listed) {
       throw new Error('an agents reply without an integer id, a phase and a list of agents')
     }
+    if (!PHASE_TITLES.includes(reply.phase)) {
+      throw new Error('an agents reply with an unknown phase: ' + reply.phase.slice(0, 40))
+    }
   }
   return { reply, action }
 }
@@ -105,8 +109,13 @@ const askWithRetry = async () => {
 
 // Every agent of the fan-out catches its own failure: a failed agent never
 // ends the run. The pipeline judges success from the files the agents wrote.
+// Nothing here may end the run either, the progress view included.
 const startAgents = async (reply) => {
-  phase(reply.phase)
+  try {
+    phase(reply.phase)
+  } catch (error) {
+    log('the phase ' + reply.phase + ' could not be shown: ' + shortText(error))
+  }
   currentPhase = reply.phase
   try {
     await parallel(reply.agents.map((entry) => async () => {
@@ -139,7 +148,16 @@ for (let turn = 0; turn < MAX_TURNS; turn++) {
   if (action === 'agents') {
     if (!dispatched.has(reply.id)) {
       dispatched.add(reply.id)
-      await startAgents(reply)
+      try {
+        await startAgents(reply)
+      } catch (error) {
+        // the id is settled all the same: Python judges the agents' files
+        try {
+          log('starting the agents failed: ' + shortText(error))
+        } catch (ignored) {
+          // nothing more to do
+        }
+      }
     }
     lastId = reply.id
   } else {

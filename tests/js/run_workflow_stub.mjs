@@ -13,6 +13,9 @@
 //   whenExhausted   "wait" (default): answer {"action":"wait","id":1} for every
 //             further call; "error": throw
 //   throwingLabels  labels of fan-out agents that throw
+//   throwingPhase   true: phase() throws
+//   throwingParallel  true: parallel() throws before it starts anything
+//   throwingLogMatching  log() throws for a message that contains this text
 //
 // The fake step-runner is stateful: it parses the "--settled N" value that ends
 // each prompt and records it, so a test can assert what the script settled.
@@ -34,6 +37,7 @@ const transcript = { result: null, settled: [], calls: [], phases: [], logs: [] 
 const replies = [...(scenario.replies || [])]
 const whenExhausted = scenario.whenExhausted || 'wait'
 const throwingLabels = new Set(scenario.throwingLabels || [])
+const throwingLogMatching = scenario.throwingLogMatching
 
 const agent = async (prompt, opts = {}) => {
   transcript.calls.push({ prompt, opts })
@@ -56,16 +60,26 @@ const agent = async (prompt, opts = {}) => {
   if (throwingLabels.has(opts.label)) throw new Error('agent failed: ' + opts.label)
   return {}
 }
-const parallel = async (thunks) =>
-  Promise.all(thunks.map(async (thunk) => {
+const parallel = async (thunks) => {
+  if (scenario.throwingParallel) throw new Error('parallel failed')
+  return Promise.all(thunks.map(async (thunk) => {
     try {
       return await thunk()
     } catch {
       return null
     }
   }))
-const phase = (title) => { transcript.phases.push(title) }
-const log = (message) => { transcript.logs.push(String(message)) }
+}
+const phase = (title) => {
+  transcript.phases.push(title)
+  if (scenario.throwingPhase) throw new Error('phase failed')
+}
+const log = (message) => {
+  transcript.logs.push(String(message))
+  if (throwingLogMatching && String(message).includes(throwingLogMatching)) {
+    throw new Error('log failed')
+  }
+}
 
 const args = scenario.hasArgs === false ? undefined : scenario.args
 

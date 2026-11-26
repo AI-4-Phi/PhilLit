@@ -251,3 +251,36 @@ def test_phase_follows_the_agents_action():
     assert t["phases"] == ["Research", "Write"]
     assert [c["opts"]["phase"] for c in t["calls"] if c["opts"]["label"] == "next"] == [
         "Plan", "Research", "Write"]
+
+
+@needs_node
+def test_an_agents_reply_with_an_unknown_phase_is_a_failed_reply():
+    bad = agents_action(3, phase="Teleport")
+    t = run({"args": ARGS, "replies": [bad, bad, done()], "whenExhausted": "error"})
+    assert t["result"]["status"] == "stopped" and "unknown phase" in t["result"]["reason"]
+    assert fan_out_calls(t) == [] and t["phases"] == []
+
+
+@needs_node
+def test_one_unknown_phase_is_retried_and_the_run_goes_on():
+    t = run({"args": ARGS, "replies": [agents_action(3, phase="Teleport"), agents_action(3),
+                                       done()]})
+    assert t["result"]["status"] == "published"
+    assert len(fan_out_calls(t)) == 2 and t["settled"] == ["0", "0", "3"]
+
+
+@needs_node
+def test_a_throwing_phase_still_starts_the_agents_and_settles_the_id():
+    t = run({"args": ARGS, "throwingPhase": True, "replies": [agents_action(4), done()]})
+    assert len(fan_out_calls(t)) == 2
+    assert t["settled"] == ["0", "4"] and t["result"]["status"] == "published"
+
+
+@needs_node
+def test_a_fan_out_that_throws_all_the_way_out_still_settles_the_id():
+    """parallel() throws and the log line about it throws too: the error
+    leaves startAgents, and the id is settled all the same."""
+    t = run({"args": ARGS, "throwingParallel": True, "throwingLogMatching": "fan-out",
+             "replies": [agents_action(6), done()]})
+    assert t["settled"] == ["0", "6"] and t["result"]["status"] == "published"
+    assert any(x.startswith("starting the agents failed") for x in t["logs"])
