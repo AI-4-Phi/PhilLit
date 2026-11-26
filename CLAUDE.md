@@ -145,7 +145,7 @@ env -u ANTHROPIC_API_KEY CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude --plugin-
 - Add `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` to that `env`: the workflow runs in the background of the `-p` session, and `-p` stops background tasks 10 minutes after the last turn, which would kill the review.
 - Bake "Ask no questions" into the prompt: the skill then asks nothing, since any question ends a `-p` run before the workflow starts.
 - Headless runs share the account's 5-hour usage window with the session driving them.
-- No Bash command of the review runs longer than about two minutes: the worker does the long stages. A run cut short is continued by starting the skill again.
+- No Bash command of the workflow runs longer than about two minutes: the worker does the long stages (measured: 16 `next` calls for a whole review). A run cut short, also by the usage limit, is continued by starting the skill again with the same prompt.
 - The review is published into the scratch workspace's `reviews/` only at the end; a run cut short leaves its files under `~/.local/state/phillit/reviews/`.
 
 ## Releasing

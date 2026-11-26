@@ -3,7 +3,8 @@ id: PL-12
 title: Verify the local work folder on Windows
 status: Later
 assignee: []
-created_date: '2026-09-25 19:18'
+created_date: 2026-09-25 19:18
+updated_date: '2026-11-26T12:26:00Z'
 labels:
   - workdir
 dependencies: []
@@ -30,3 +31,9 @@ The part that needed no Windows machine shipped in 0.5.33: `suggest_name` applie
 
 **What brings it forward:** the first Windows bug report, or a Windows machine to test on (CLAUDE.md, Cross-Platform).
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Also unverified on Windows since the workflow port: the detached pipeline worker (`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`), the `msvcrt` locks in `pipeline_store.py` and `pipeline_worker.py`, and CRLF line endings in the split's merged-bib backup, which would fail the deliver-intent hash check.
+<!-- SECTION:NOTES:END -->

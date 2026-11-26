@@ -8,8 +8,6 @@ updated_date: '2026-11-25T21:02:00Z'
 labels:
   - test-run
 dependencies: []
-references:
-  - docs/ideas/dynamic-workflow-refactor.md
 type: feature
 project: Delivery
 ordinal: 2000
