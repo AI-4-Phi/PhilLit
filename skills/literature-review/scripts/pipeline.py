@@ -53,6 +53,34 @@ Rules, first match wins:
    Publish itself re-verifies the delivered files against the deliver-intent
    manifest.
 
+Around ``decide`` sit the parts that touch the disk:
+
+- ``init_run`` makes a new run the review's owner (the latest start wins).
+- ``run_worker`` is the body of ``pipeline.py worker``: a detached process
+  that holds the worker lock, gathers the facts, asks ``decide`` and runs the
+  deterministic steps until an agent stage, the ready-to-publish point or a
+  block. It never publishes.
+- ``cmd_next`` is ``pipeline.py next``: it answers the workflow script with
+  the current action, ``wait``, ``done`` or ``superseded``, starts the worker
+  when there is work for it, and runs Publish itself for the owner.
+- ``issue_units`` and ``complete_unit`` are the two ends of an agent unit.
+
+State keys beyond those ``decide`` reads (all in ``state.json``): ``owner``
+(the run id), ``name``, ``workspace``, ``started_at``, ``phase``,
+``action`` (``{id, kind, phase, units, attempts: {unit: attempt id}, agents,
+settled}`` while an agent group is out), ``next_id`` (the last action id),
+``issued`` (``{unit: int}``, never reset: attempt ids are
+``f"{unit}-{issued[unit]}"``, so a late report of an older attempt never
+matches), ``flags`` (``build_done``, ``split_done``, ``cleanup_done``,
+``rendered_done``), ``step_counts`` (``refs``, ``check``: numbered raw
+streams), ``checked_rounds`` (``refs``, ``check``: the number of accepted
+assembler rounds when each last ran, so both run again after every round),
+``ready_to_publish``, ``worker_active``, ``worker_restarts``,
+``last_next_at``.
+
+Lock order: the worker lock first, then the state lock. ``ensure_worker``
+takes the state lock itself, so nothing calls it while holding that lock.
+
 Residual, accepted: an agent of a superseded run can still write its output
 file late. The hash in the record then no longer matches, the unit is redone,
 and Publish cannot pass a stale check.
@@ -60,7 +88,29 @@ and Publish cannot pass a stale check.
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import dataclasses
+import json
+import os
+import sys
+import time
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+_HERE = Path(__file__).resolve().parent
+_HOOKS = _HERE.parent.parent.parent / "hooks"
+for _p in (str(_HERE), str(_HOOKS)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import pipeline_briefs as briefs  # noqa: E402
+import pipeline_finish  # noqa: E402
+import pipeline_steps  # noqa: E402
+import pipeline_store  # noqa: E402
+import pipeline_worker  # noqa: E402
+from pipeline_store import PIPELINE_DIR, Store, StoreError, manifest, sha256_file  # noqa: E402
 
 MAX_ATTEMPTS = 2            # per agent unit
 THIN_BIB_ENTRIES = 5        # a domain bib with fewer entries gets one more, broadened, attempt
@@ -292,3 +342,1118 @@ def decide(state: dict, facts: Facts) -> Decision:
     if not facts.summary_done:
         return _run("Deliver", "summary")
     return Decision(kind="publish", phase="Publish")
+
+
+# =============================================================== the review
+#
+# Everything below reads or writes the review folder W. Paths are relative
+# to W unless a name says otherwise.
+
+REQUEST_PATH = f"{PIPELINE_DIR}/request.json"
+STALE_DIR = f"{PIPELINE_DIR}/stale"
+WORKER_LOG = f"{PIPELINE_DIR}/steps/worker.log"
+PLAN_MD = "lit-review-plan.md"
+OUTLINE_MD = "synthesis-outline.md"
+PROGRESS = "task-progress.md"
+NEXT_WAIT = 120.0
+EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
+                    "intermediate_files/pipeline/steps/")
+SUPERSEDED = {"action": "superseded"}
+NOTE_TEXT = {"retry": briefs.RETRY_NOTE, "broaden": briefs.BROADEN_NOTE,
+             "support_lines": briefs.SUPPORT_LINES_NOTE}
+# A new start retries these deterministic steps when their record failed:
+# otherwise a barrier that exited nonzero, or a checker that crashed, would
+# block the review for good although the cause (a key, a tool) was fixed.
+RETRY_ON_START = {"barrier": ("blocked", "crashed"), "refs": ("crashed",),
+                  "check": ("crashed",)}
+
+
+class _Superseded(Exception):
+    """Another run owns the review now: the worker stops without writing."""
+
+
+def _now() -> str:
+    return pipeline_store._utc_now()
+
+
+def _posix(path) -> str:
+    return Path(path).resolve().as_posix()
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    briefs._atomic_write_text(Path(path), text)
+
+
+def _write_json_atomic(path: Path, obj) -> None:
+    _write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+
+
+def _record(ctx, unit: str) -> dict | None:
+    try:
+        rec = ctx.store.read_record(unit)
+    except StoreError:
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _result(rec: dict | None) -> dict:
+    res = (rec or {}).get("result")
+    return res if isinstance(res, dict) else {}
+
+
+def _int(value, default=0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def request(ctx) -> dict:
+    data = _read_json(ctx.workdir / REQUEST_PATH)
+    return data if isinstance(data, dict) else {}
+
+
+def plan_data(ctx) -> dict:
+    data = _read_json(briefs.plan_json_path(ctx.store))
+    return data if isinstance(data, dict) else {}
+
+
+def outline_data(ctx) -> dict:
+    data = _read_json(briefs.outline_json_path(ctx.store))
+    return data if isinstance(data, dict) else {}
+
+
+def _plan_domain(ctx, n: int) -> dict:
+    for d in plan_data(ctx).get("domains") or []:
+        if isinstance(d, dict) and d.get("n") == n:
+            return d
+    raise KeyError(f"plan.json has no domain {n}")
+
+
+def _outline_section(ctx, n: int) -> dict:
+    for s in outline_data(ctx).get("sections") or []:
+        if isinstance(s, dict) and s.get("n") == n:
+            return s
+    raise KeyError(f"outline.json has no section {n}")
+
+
+def _override_lines(ctx) -> list[str]:
+    path = ctx.workdir / pipeline_steps.OVERRIDES_PATH
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return [line for line in text.split("\n") if line.strip()]
+
+
+def _override_keys(lines: list[str]) -> set[str]:
+    keys = set()
+    for line in lines:
+        if line.startswith(pipeline_steps.OVERRIDE_PREFIX):
+            head = line[len(pipeline_steps.OVERRIDE_PREFIX):].partition(" (")[0]
+            keys.update(k.strip() for k in head.split(",") if k.strip())
+    return keys
+
+
+# ----------------------------------------------------------------- units
+
+
+def _report_rel(unit: str) -> str:
+    return f"{briefs.REPORTS_DIR}/{unit}.json"
+
+
+def _brief_rel(unit: str) -> str:
+    return f"{briefs.BRIEF_OUT_DIR}/{unit}.md"
+
+
+def _plan_fields(ctx, n, req):
+    pdfs = []
+    for a in req.get("anchors") or []:
+        res = a.get("result") if isinstance(a, dict) else None
+        slug = res.get("slug") if isinstance(res, dict) and res.get("status") == "ok" else None
+        if slug:
+            pdf = ctx.workdir / pipeline_steps.FULLTEXT_DIR / f"{slug}.pdf"
+            if pdf.is_file():
+                pdfs.append(_posix(pdf))
+    return {"topic": req.get("topic") or "", "anchor_pdfs": ", ".join(pdfs) or "none",
+            "output_path": _posix(ctx.workdir / PLAN_MD),
+            "plan_json_path": _posix(briefs.plan_json_path(ctx.store))}
+
+
+def _research_fields(ctx, n, req):
+    d = _plan_domain(ctx, n)
+    questions = "\n".join(f"- {q}" for q in d.get("key_questions") or []) or "- (none given)"
+    return {"domain_n": str(n), "domain_name": d["name"], "focus": d["focus"],
+            "key_questions": questions, "topic": req.get("topic") or "",
+            "other_domains": briefs.other_domains_text(plan_data(ctx), n),
+            "output_path": _posix(ctx.workdir / f"literature-domain-{n}.bib")}
+
+
+def _domain_bib_names(ctx) -> list[str]:
+    return [f"literature-domain-{d['n']}.bib" for d in plan_data(ctx).get("domains") or []
+            if isinstance(d, dict) and isinstance(d.get("n"), int)]
+
+
+def _outline_fields(ctx, n, req):
+    return {"topic": req.get("topic") or "",
+            "target_length_line": briefs.target_length_line(req.get("target_length")),
+            "bib_files": ", ".join(_domain_bib_names(ctx)),
+            "plan_path": _posix(ctx.workdir / PLAN_MD),
+            "override_lines": briefs.override_block(_override_lines(ctx)),
+            "output_path": _posix(ctx.workdir / OUTLINE_MD),
+            "outline_json_path": _posix(briefs.outline_json_path(ctx.store))}
+
+
+def _writer_bibs(ctx, section: dict, lines: list[str]) -> list[str]:
+    """The section's bib files plus every domain bib that holds an override
+    key (R1), in that order, each once."""
+    bibs = [b for b in section.get("bib_files") or [] if isinstance(b, str)]
+    keys = _override_keys(lines)
+    if keys:
+        for name in _domain_bib_names(ctx):
+            path = ctx.workdir / name
+            if name in bibs or not path.is_file():
+                continue
+            if keys & {e["key"] for e in pipeline_steps.read_bib_entries(path)}:
+                bibs.append(name)
+    return list(dict.fromkeys(bibs))
+
+
+def _writer_fields(ctx, n, req):
+    section = _outline_section(ctx, n)
+    lines = _override_lines(ctx)
+    return {"section_heading": section["heading"].strip(),
+            "outline_path": _posix(ctx.workdir / OUTLINE_MD),
+            "bib_files": ", ".join(_writer_bibs(ctx, section, lines)),
+            "override_lines": briefs.override_block(lines),
+            "output_path": _posix(ctx.workdir / f"synthesis-section-{n}.md")}
+
+
+def _round_note(ctx, r: int) -> str:
+    if r <= 1:
+        return ""
+    prev = accepted_report(ctx, f"assemble-{r - 1}")
+    if prev is None:
+        return ""
+    note = (f"Round {r - 1} reported {len(prev['fixed'])} fix(es) and left "
+            f"{len(prev['left'])} finding(s). The findings file lists what still blocks "
+            f"after that round; a finding you leave again goes in `left` again, with its reason.")
+    if prev["left"]:
+        note += "\n\nLeft in round " + str(r - 1) + ":\n" + "\n".join(
+            f"- {x['finding']} (reason: {x['reason']})" for x in prev["left"])
+    return note
+
+
+def _assembler_fields(ctx, n, req):
+    root = ctx.scripts.parent.parent.parent
+    return {"round": str(n), "round_note": _round_note(ctx, n),
+            "review_path": _posix(ctx.workdir / f"literature-review-{ctx.name}.md"),
+            "bib_path": _posix(ctx.workdir / f"literature-{ctx.name}.bib"),
+            "findings_path": _posix(ctx.workdir / pipeline_steps.FINDINGS_PATH),
+            "conventions_path": _posix(root / "docs" / "conventions.md"),
+            "waivable_kinds": pipeline_steps.WAIVABLE_KINDS}
+
+
+@dataclass(frozen=True)
+class UnitSpec:
+    role: str
+    agent: str
+    phase: str
+    owned: Callable[[int | None], list[str]]        # files the unit writes, rel to W
+    output: Callable[[int | None], str | None]      # its expected output, rel to W
+    inputs: Callable[[int | None], list[str]]       # files its record binds besides its outputs
+    fields: Callable                                # (ctx, n, request) -> brief fields
+    label: Callable                                 # (ctx, n) -> dispatch label
+
+
+def _heading_text(ctx, n):
+    try:
+        return _outline_section(ctx, n)["heading"].strip().lstrip("#").strip()
+    except KeyError:
+        return f"section {n}"
+
+
+def _domain_name(ctx, n):
+    try:
+        return _plan_domain(ctx, n)["name"]
+    except KeyError:
+        return f"domain {n}"
+
+
+UNITS: dict[str, UnitSpec] = {
+    "plan": UnitSpec(
+        role="planner", agent="literature-review-planner", phase="Plan",
+        owned=lambda n: [PLAN_MD, f"{PIPELINE_DIR}/plan.json", _report_rel("plan")],
+        output=lambda n: PLAN_MD,
+        inputs=lambda n: [_brief_rel("plan")],
+        fields=_plan_fields, label=lambda ctx, n: "Plan the review's domains"),
+    "research": UnitSpec(
+        role="researcher", agent="domain-literature-researcher", phase="Research",
+        owned=lambda n: [f"literature-domain-{n}.bib", _report_rel(f"research-{n}")],
+        output=lambda n: f"literature-domain-{n}.bib",
+        inputs=lambda n: [_brief_rel(f"research-{n}"), f"{PIPELINE_DIR}/plan.json"],
+        fields=_research_fields, label=lambda ctx, n: f"Domain {n}: {_domain_name(ctx, n)}"),
+    "outline": UnitSpec(
+        role="synthesis-planner", agent="synthesis-planner", phase="Outline",
+        owned=lambda n: [OUTLINE_MD, f"{PIPELINE_DIR}/outline.json", _report_rel("outline")],
+        output=lambda n: OUTLINE_MD,
+        inputs=lambda n: [_brief_rel("outline")],
+        fields=_outline_fields, label=lambda ctx, n: "Plan synthesis structure"),
+    "write": UnitSpec(
+        role="writer", agent="synthesis-writer", phase="Write",
+        owned=lambda n: [f"synthesis-section-{n}.md", _report_rel(f"write-{n}")],
+        output=lambda n: f"synthesis-section-{n}.md",
+        inputs=lambda n: [_brief_rel(f"write-{n}"), f"{PIPELINE_DIR}/outline.json"],
+        fields=_writer_fields,
+        label=lambda ctx, n: f"Write section {n}: {_heading_text(ctx, n)}"),
+    "assemble": UnitSpec(
+        role="assembler", agent="review-assembler", phase="Check",
+        owned=lambda n: [_report_rel(f"assemble-{n}")],
+        output=lambda n: None,
+        inputs=lambda n: [],
+        fields=_assembler_fields, label=lambda ctx, n: f"Fix round {n}"),
+}
+
+
+def unit_spec(unit: str) -> tuple[UnitSpec, int | None]:
+    prefix, _, num = unit.partition("-")
+    spec = UNITS.get(prefix)
+    if spec is None or (prefix in ("plan", "outline")) != (num == ""):
+        raise ValueError(f"unknown unit: {unit!r}")
+    if num and not num.isdigit():
+        raise ValueError(f"unknown unit: {unit!r}")
+    return spec, (int(num) if num else None)
+
+
+def _expected_output(ctx, spec: UnitSpec, n) -> str | None:
+    rel = spec.output(n)
+    return _posix(ctx.workdir / rel) if rel else None
+
+
+def accepted_report(ctx, unit: str) -> dict | None:
+    """The report of a unit that ``complete_unit`` accepted (it has a record),
+    validated again against the attempt the record names."""
+    rec = _record(ctx, unit)
+    if rec is None:
+        return None
+    spec, n = unit_spec(unit)
+    return briefs.read_report(ctx.store, unit, spec.role,
+                              expected_output=_expected_output(ctx, spec, n),
+                              expected_attempt=_result(rec).get("attempt"))
+
+
+def _move_aside(ctx, unit: str, attempt: str) -> list[str]:
+    """Move every owned file of ``unit`` that exists to
+    ``stale/<attempt>/<rel>``, where ``attempt`` is the attempt about to be
+    issued. Returns the moved paths."""
+    spec, n = unit_spec(unit)
+    moved = []
+    for rel in spec.owned(n):
+        src = ctx.workdir / rel
+        if not src.is_file():
+            continue
+        dst = ctx.workdir / STALE_DIR / attempt / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(src, dst)
+        moved.append(rel)
+    return moved
+
+
+def issue_units(ctx, state: dict, decision: Decision) -> dict:
+    """Issue ``decision.units``: for each, drop its record, move its owned
+    files aside, count the attempt, write its brief; then allocate the next
+    action id. Mutates ``state`` (attempts, issued, broadened, fix_round,
+    next_id) and returns the action, which the caller stores."""
+    notes: dict[str, list[str]] = {}
+    for unit, kind in decision.notes:
+        notes.setdefault(unit, []).append(kind)
+    req = request(ctx)
+    attempts = state.setdefault("attempts", {})
+    issued = state.setdefault("issued", {})
+    broadened = state.setdefault("broadened", [])
+    out_attempts: dict[str, str] = {}
+    agents = []
+    for unit in decision.units:
+        spec, n = unit_spec(unit)
+        attempts[unit] = _int(attempts.get(unit)) + 1
+        issued[unit] = max(_int(issued.get(unit)), 0) + 1
+        attempt = f"{unit}-{issued[unit]}"
+        kinds = notes.get(unit, [])
+        if "broaden" in kinds and unit not in broadened:
+            broadened.append(unit)
+        if spec.role == "assembler":
+            state["fix_round"] = max(_int(state.get("fix_round")), n)
+        ctx.store.drop_record(unit)
+        moved = _move_aside(ctx, unit, attempt)
+        fields = dict(spec.fields(ctx, n, req))
+        fields["attempt"] = attempt
+        note = " ".join(NOTE_TEXT[k] for k in kinds if k in NOTE_TEXT)
+        if spec.role == "assembler":
+            fields["round_note"] = " ".join(x for x in (note, fields.get("round_note", "")) if x)
+        else:
+            fields["attempt_note"] = note
+        brief = briefs.write_brief(ctx.store, unit, spec.role, fields)
+        output = _expected_output(ctx, spec, n)
+        prompt = briefs.dispatch_prompt(spec.role, brief,
+                                        output if spec.role == "researcher" else None)
+        agents.append({"agent": spec.agent, "label": spec.label(ctx, n), "prompt": prompt})
+        out_attempts[unit] = attempt
+        ctx.store.journal("issue", unit=unit, attempt=attempt, notes=kinds, moved=moved)
+    action_id = _int(state.get("next_id")) + 1
+    state["next_id"] = action_id
+    return {"id": action_id, "kind": "agents", "phase": decision.phase,
+            "units": list(decision.units), "attempts": out_attempts, "agents": agents,
+            "settled": False}
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict) -> list[str]:
+    w = ctx.workdir
+    if spec.role == "planner":
+        try:
+            md = (w / PLAN_MD).read_text(encoding="utf-8")
+        except OSError:
+            return [f"{PLAN_MD} is missing"]
+        return briefs.validate_plan(_read_json(briefs.plan_json_path(ctx.store)), md)
+    if spec.role == "synthesis-planner":
+        try:
+            md = (w / OUTLINE_MD).read_text(encoding="utf-8")
+        except OSError:
+            return [f"{OUTLINE_MD} is missing"]
+        return briefs.validate_outline(_read_json(briefs.outline_json_path(ctx.store)), md)
+    if spec.role == "researcher":
+        path = w / spec.output(n)
+        if not path.is_file():
+            return [f"{spec.output(n)} is missing"]
+        from bib_validator import validate_bib  # noqa: PLC0415 (pybtex is heavy)
+        verdict = validate_bib(path)
+        if verdict.get("valid") is not True:
+            return ["the bibliography does not validate: "
+                    + "; ".join(str(e) for e in verdict.get("errors") or ["no reason given"])]
+        entries = len(pipeline_steps.read_bib_entries(path))
+        if entries < 1:
+            return ["the bibliography has no entries"]
+        result["entries"] = entries
+        return []
+    if spec.role == "writer":
+        path = w / spec.output(n)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return [f"{spec.output(n)} is missing"]
+        try:
+            heading = _outline_section(ctx, n)["heading"].strip()
+        except (KeyError, AttributeError):
+            return [f"outline.json has no heading for section {n}"]
+        if _first_line(text) != heading:
+            return [f"{spec.output(n)} does not start with the outline's heading {heading!r}"]
+        from lint_md import extract_citations  # noqa: PLC0415
+        if extract_citations(text) and not data["support_lines"]:
+            return ["the section cites works but the report lists no support line"]
+        result["citations"] = len(extract_citations(text))
+        return []
+    return []
+
+
+def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
+    """Accept an agent unit's attempt (R11): a valid report for this attempt
+    and the expected output, plus the role's semantic checks. Only then is
+    the record written, binding the unit's inputs and outputs by hash. A
+    rejection writes a journal line saying why and nothing else."""
+    def reject(why: str) -> bool:
+        ctx.store.journal("unit_rejected", unit=unit, attempt=attempt, reason=why)
+        return False
+
+    spec, n = unit_spec(unit)
+    if not attempt:
+        return reject("the action names no attempt id for this unit")
+    data, why = briefs.load_report(ctx.store, unit)
+    if data is None:
+        return reject(why or "no report")
+    errors = briefs.validate_report(spec.role, data,
+                                    expected_output=_expected_output(ctx, spec, n),
+                                    expected_attempt=attempt)
+    if errors:
+        return reject("; ".join(errors))
+    result = {"attempt": attempt, "role": spec.role, "step_status": "ok"}
+    errors = _semantic_errors(ctx, unit, spec, n, data, result)
+    if errors:
+        return reject("; ".join(errors))
+    outputs = {} if spec.role == "assembler" else manifest(ctx.workdir, spec.owned(n))
+    ctx.store.write_record(unit, inputs=manifest(ctx.workdir, spec.inputs(n)),
+                           outputs=outputs, result=result)
+    ctx.store.journal("unit_complete", unit=unit, attempt=attempt, status="ok")
+    return True
+
+
+# ----------------------------------------------------------------- facts
+
+
+def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None) -> bool:
+    """The unit has a record and every bound file still has its hash. A
+    domain bib also counts as current at the hash the barrier left it at:
+    the barrier stamps the bibs by design (it runs after Research)."""
+    rec = _record(ctx, unit)
+    if rec is None or not isinstance(rec.get("inputs"), dict) \
+            or not isinstance(rec.get("outputs"), dict):
+        return False
+    for rel, digest in rec["inputs"].items():
+        if sha256_file(ctx.workdir / rel) != digest:
+            return False
+    for rel, digest in rec["outputs"].items():
+        now = sha256_file(ctx.workdir / rel)
+        if now == digest:
+            continue
+        if barrier_outputs and rel.startswith("literature-domain-") \
+                and barrier_outputs.get(rel) == now:
+            continue
+        return False
+    return True
+
+
+def _ok_record(ctx, unit: str) -> bool:
+    return _result(_record(ctx, unit)).get("step_status") == "ok"
+
+
+def assemble_ok_rounds(ctx) -> int:
+    r = 0
+    while _record(ctx, f"assemble-{r + 1}") is not None:
+        r += 1
+    return r
+
+
+def _barrier_fact(ctx, rec: dict | None, domains) -> tuple[str, str | None]:
+    if rec is None:
+        return "none", None
+    res = _result(rec)
+    status = res.get("step_status")
+    if status != "ok":
+        blocking = res.get("blocking") or []
+        return "blocked", (str(blocking[0]) if blocking else f"the evidence barrier {status}")
+    outputs = rec.get("outputs") if isinstance(rec.get("outputs"), dict) else {}
+    for n in domains:
+        rel = f"literature-domain-{n}.bib"
+        if outputs.get(rel) != sha256_file(ctx.workdir / rel):
+            return "none", None    # a domain bib changed after the barrier: run it again
+    return "ok", None
+
+
+def _check_fact(ctx, rounds_ok: bool) -> tuple[str, frozenset]:
+    rec = _record(ctx, "check")
+    if rec is None:
+        return "none", frozenset()
+    res = _result(rec)
+    if (not rounds_ok or res.get("checker_digest") != pipeline_steps.checker_digest(ctx)
+            or rec.get("inputs") != pipeline_steps.check_inputs(ctx)):
+        return "stale", frozenset()
+    status = res.get("step_status")
+    blocking = frozenset(str(b) for b in res.get("blocking") or [])
+    if status == "ok":
+        return ("blocking", blocking) if blocking else ("clean", frozenset())
+    if status == "blocked":
+        return "blocking", blocking
+    return str(status), blocking
+
+
+def gather_facts(ctx, state: dict) -> Facts:
+    """The facts ``decide`` reads, from records, reports, flags and files.
+    Agent units count by currency; gaps and overrides by an "ok" record;
+    Build by its flag (R12); the check by currency and by having run after
+    the last accepted assembler round."""
+    flags = state.get("flags") if isinstance(state.get("flags"), dict) else {}
+    plan_ok = _unit_current(ctx, "plan")
+    domains = tuple(d["n"] for d in plan_data(ctx).get("domains") or []
+                    if isinstance(d, dict) and isinstance(d.get("n"), int)) if plan_ok else ()
+    barrier_rec = _record(ctx, "barrier")
+    barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
+        barrier_rec.get("outputs"), dict) else None
+    research_ok, thin = set(), set()
+    for n in domains:
+        unit = f"research-{n}"
+        if _unit_current(ctx, unit, barrier_out):
+            research_ok.add(n)
+            if _int(_result(_record(ctx, unit)).get("entries"), THIN_BIB_ENTRIES) < THIN_BIB_ENTRIES:
+                thin.add(n)
+    barrier, barrier_reason = _barrier_fact(ctx, barrier_rec, domains)
+    outline_ok = _unit_current(ctx, "outline")
+    sections = tuple(s["n"] for s in outline_data(ctx).get("sections") or []
+                     if isinstance(s, dict) and isinstance(s.get("n"), int)) if outline_ok else ()
+    write_ok = {n for n in sections if _unit_current(ctx, f"write-{n}")}
+    k = assemble_ok_rounds(ctx)
+    checked = state.get("checked_rounds") if isinstance(state.get("checked_rounds"), dict) else {}
+    refs_current = ctx.store.is_current("refs") and _int(checked.get("refs"), -1) >= k
+    check, blocking = _check_fact(ctx, _int(checked.get("check"), -1) >= k)
+    outcome = None
+    workspace = state.get("workspace")
+    if workspace and state.get("name"):
+        outcome = pipeline_finish.read_outcome(Path(workspace), state["name"])
+    return Facts(
+        plan_ok=plan_ok, domains=domains, research_ok=frozenset(research_ok),
+        research_thin=frozenset(thin), gaps_done=_ok_record(ctx, "gaps"),
+        barrier=barrier, barrier_reason=barrier_reason,
+        overrides_done=_ok_record(ctx, "overrides"), outline_ok=outline_ok,
+        sections=sections, write_ok=frozenset(write_ok),
+        build_done=bool(flags.get("build_done")), refs_current=refs_current,
+        check=check, blocking=blocking, assemble_ok_rounds=k,
+        split_done=bool(flags.get("split_done")), cleanup_done=bool(flags.get("cleanup_done")),
+        rendered_done=bool(flags.get("rendered_done")),
+        summary_done=pipeline_finish.summary_is_ready(ctx),
+        published=(outcome or {}).get("status") == "published")
+
+
+# ---------------------------------------------------------------- steps
+
+
+def default_steps() -> dict[str, Callable]:
+    """Step name -> ``(ctx, args) -> StepResult``. Tests replace entries."""
+    st, fin = pipeline_steps, pipeline_finish
+    return {
+        "gaps": lambda ctx, a: st.step_gaps(ctx, a["n_domains"]),
+        "barrier": lambda ctx, a: st.step_barrier(ctx, a["n_domains"]),
+        "overrides": lambda ctx, a: st.step_overrides(ctx),
+        "build": lambda ctx, a: st.step_build(ctx, a["title"]),
+        "refs": lambda ctx, a: st.step_refs(ctx, a["n"]),
+        "check": lambda ctx, a: st.step_check(ctx, a["n"], a["waivers"], a["assembler_reports"]),
+        "split": lambda ctx, a: st.step_split(ctx),
+        "cleanup": lambda ctx, a: st.step_cleanup(ctx),
+        "render": lambda ctx, a: st.step_render(ctx),
+        "summary": lambda ctx, a: fin.step_summary(ctx, outcome="ready", reason=None),
+    }
+
+
+FLAG_OF_STEP = {"build": "build_done", "split": "split_done", "cleanup": "cleanup_done",
+                "render": "rendered_done"}
+# Steps whose failure ``decide`` cannot see: the worker stores it in done.
+_BLOCK_ON_FAILURE = ("build", "refs", "split", "cleanup", "render")
+
+
+def _step_args(ctx, state: dict, facts: Facts, step: str) -> dict:
+    args: dict = {"n_domains": len(facts.domains), "title": request(ctx).get("topic") or ctx.name,
+                  "round": facts.assemble_ok_rounds}
+    if step in ("refs", "check"):
+        counts = state.setdefault("step_counts", {})
+        counts[step] = _int(counts.get(step)) + 1
+        args["n"] = counts[step]
+    if step == "check":
+        reports = [r for r in (accepted_report(ctx, f"assemble-{i}")
+                               for i in range(1, facts.assemble_ok_rounds + 1)) if r]
+        args["assembler_reports"] = reports
+        args["waivers"] = [w for r in reports for w in r.get("waived") or []]
+    return args
+
+
+def _apply_step(state: dict, step: str, res: dict, args: dict) -> None:
+    status = (res or {}).get("status")
+    blocking = [str(b) for b in (res or {}).get("blocking") or []]
+    flags = state.setdefault("flags", {})
+    checked = state.setdefault("checked_rounds", {})
+    if step in ("refs", "check"):
+        checked[step] = args["round"]
+    if step == "check":
+        history = list(state.get("blocking_history") or [])[: args["round"]]
+        history += [None] * (args["round"] - len(history))
+        history.append(sorted(blocking))
+        state["blocking_history"] = history
+    if status == "ok":
+        if step in FLAG_OF_STEP:
+            flags[FLAG_OF_STEP[step]] = True
+    elif step in _BLOCK_ON_FAILURE:
+        why = "; ".join(blocking) or f"{status or 'no status'}"
+        state["done"] = {"status": "blocked", "reason": f"The {step} step failed: {why}",
+                         "phase": state.get("phase")}
+
+
+def _guarded(ctx, run_id: str):
+    """``ctx`` whose ``run`` and ``run_tool`` re-read the owner after every
+    command (R3): a superseded worker stops before its step writes a record."""
+    def owned():
+        try:
+            owner = ctx.store.load_state().get("owner")
+        except StoreError:
+            owner = None
+        if owner != run_id:
+            raise _Superseded()
+
+    def wrap(fn):
+        if fn is None:
+            return None
+
+        def run(step, argv):
+            out = fn(step, argv)
+            owned()
+            return out
+        return run
+    return dataclasses.replace(ctx, run=wrap(ctx.run), run_tool=wrap(ctx.run_tool))
+
+
+def write_progress(ctx, state: dict) -> None:
+    """Rewrite ``task-progress.md`` from the journal: topic, started, last
+    updated, one line per finished unit or step. After the clean-up it lives
+    in ``intermediate_files/`` and is never recreated at the top level."""
+    flags = state.get("flags") if isinstance(state.get("flags"), dict) else {}
+    rel = f"{pipeline_steps.INTERMEDIATE}/{PROGRESS}" if flags.get("cleanup_done") else PROGRESS
+    done = []
+    try:
+        lines = ctx.store.journal_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("event") in ("unit_complete", "stage_end"):
+            what = e.get("unit") or e.get("step")
+            done.append(f"- [x] {e.get('at')} {what}: {e.get('status')}")
+    topic = (request(ctx).get("topic") or ctx.name).replace("\n", " ")
+    current = state.get("phase") or "Plan"
+    if isinstance(state.get("done"), dict):
+        current = f"{current}: blocked: {state['done'].get('reason')}"
+    elif state.get("ready_to_publish"):
+        current = "Publish: ready"
+    text = "\n".join([
+        "# Literature Review Progress Tracker", "",
+        f"**Research Topic**: {topic}",
+        f"**Started**: {state.get('started_at') or ''}",
+        f"**Last Updated**: {_now()}", "",
+        "## Completed Tasks", "", *(done or ["- none yet"]), "",
+        "## Current Task", "", current, ""])
+    _write_text_atomic(ctx.workdir / rel, text)
+
+
+# ---------------------------------------------------------------- worker
+
+
+def run_worker(ctx, run_id: str, *, steps: dict | None = None) -> None:
+    """The body of ``pipeline.py worker``. Takes the worker lock FIRST, then
+    works under short state locks until an agent stage, the ready-to-publish
+    point, a block or the end. Exits without writing when another run owns
+    the review. Never publishes."""
+    table = default_steps()
+    table.update(steps or {})
+    try:
+        with pipeline_worker.hold_worker_lock(ctx.workdir):
+            _worker_loop(ctx, run_id, table)
+    except (pipeline_worker.AlreadyRunning, _Superseded):
+        return
+
+
+def _worker_loop(ctx, run_id: str, steps: dict) -> None:
+    store = ctx.store
+    gctx = _guarded(ctx, run_id)
+    while True:
+        with store.state_lock():
+            state = store.load_state()
+            if state.get("owner") != run_id:
+                return
+            action = state.get("action")
+            if isinstance(action, dict) and action.get("kind") == "agents":
+                if not action.get("settled"):
+                    # The agents of this action are still out: never issue
+                    # them twice (a restart or a stray spawn lands here).
+                    if state.get("worker_active"):
+                        state["worker_active"] = False
+                        store.save_state(state)
+                    return
+                attempts = action.get("attempts") if isinstance(action.get("attempts"), dict) else {}
+                for unit in action.get("units") or []:
+                    complete_unit(ctx, unit, attempts.get(unit))
+                state.pop("action", None)
+            state["worker_active"] = True
+            facts = gather_facts(ctx, state)
+            d = decide(state, facts)
+            if d.phase:
+                state["phase"] = d.phase
+            if d.kind == "agents":
+                state["action"] = issue_units(ctx, state, d)
+                state["worker_active"] = False
+                store.save_state(state)
+                write_progress(ctx, state)
+                return
+            if d.kind == "publish":
+                state["ready_to_publish"] = True
+                state["worker_active"] = False
+                store.journal("ready")
+                store.save_state(state)
+                write_progress(ctx, state)
+                return
+            if d.kind == "blocked":
+                done = state.get("done") if isinstance(state.get("done"), dict) else {}
+                state["done"] = {"status": "blocked", "reason": d.reason,
+                                 "phase": done.get("phase") or d.phase}
+                state["worker_active"] = False
+                store.save_state(state)
+                pipeline_finish.step_summary(ctx, outcome="blocked", reason=d.reason)
+                store.journal("blocked", reason=d.reason)
+                write_progress(ctx, state)
+                return
+            if d.kind != "run":
+                state["worker_active"] = False
+                store.save_state(state)
+                return
+            step = d.step
+            args = _step_args(ctx, state, facts, step)
+            store.journal("stage", step=step, phase=d.phase)
+            store.save_state(state)
+        res = steps[step](gctx, args)
+        with store.state_lock():
+            state = store.load_state()
+            if state.get("owner") != run_id:
+                return
+            _apply_step(state, step, res, args)
+            store.journal("stage_end", step=step, status=(res or {}).get("status"))
+            store.save_state(state)
+            write_progress(ctx, state)
+
+
+# ----------------------------------------------------------------- start
+
+
+def _pointer_path(workdir: Path) -> Path:
+    """Outside W: where ``next`` finds the workspace and name once publish
+    has deleted W."""
+    return pipeline_store.lock_dir() / f"{pipeline_store.lock_key(Path(workdir))}.review.json"
+
+
+def init_run(workdir, workspace, name: str, *, topic: str | None = None,
+             target_length: str | None = None) -> str:
+    """Make a new run the owner of the review and return its id.
+
+    Creates or merges ``request.json``; clears ``done`` (a blocked review can
+    be continued) and the worker's restart count; keeps records, flags and
+    fix rounds. An agent action still out is marked settled, so the new run's
+    worker accepts what finished and re-issues only the rest under new
+    attempt ids. Attempt counts of units without a record start again. A
+    failed barrier or a crashed refs or check record is dropped, so the step
+    runs again. A ``refused`` outcome file is removed; a ``publishing`` one is
+    kept for ``outcome`` to reconcile."""
+    workdir, workspace = Path(workdir), Path(workspace)
+    store = Store(workdir)
+    with store.state_lock():
+        state = store.load_state()
+        req = _read_json(workdir / REQUEST_PATH)
+        req = req if isinstance(req, dict) else {}
+        if topic is not None:
+            req["topic"] = topic
+        if target_length is not None:
+            req["target_length"] = target_length
+        for key, default in (("topic", None), ("target_length", None),
+                             ("named_works", []), ("anchors", [])):
+            req.setdefault(key, default)
+        _write_json_atomic(workdir / REQUEST_PATH, req)
+
+        run = f"{time.time_ns():x}"
+        state.update(owner=run, name=name, workspace=workspace.resolve().as_posix(),
+                     worker_restarts=0, worker_active=False)
+        state.pop("done", None)
+        state.setdefault("started_at", _now())
+        action = state.get("action")
+        if isinstance(action, dict) and action.get("kind") == "agents" and not action.get("settled"):
+            action["settled"] = True
+            store.journal("settled_by_start", id=action.get("id"))
+        ctx = pipeline_steps.Ctx(workdir=workdir, workspace=workspace, name=name, store=store,
+                                 scripts=_HERE, run=None)
+        attempts = state.get("attempts") if isinstance(state.get("attempts"), dict) else {}
+        for unit in list(attempts):
+            if _record(ctx, unit) is None:
+                attempts[unit] = 0
+        for unit, bad in RETRY_ON_START.items():
+            if _result(_record(ctx, unit)).get("step_status") in bad:
+                store.drop_record(unit)
+                store.journal("dropped_on_start", unit=unit)
+        outcome = pipeline_finish.read_outcome(workspace, name)
+        if (outcome or {}).get("status") == "refused":
+            with contextlib.suppress(OSError):
+                pipeline_finish.outcome_path(workspace, name).unlink()
+        _write_json_atomic(_pointer_path(workdir), {
+            "workspace": workspace.resolve().as_posix(), "name": name,
+            "workdir": workdir.resolve().as_posix()})
+        store.journal("start", run=run)
+        store.save_state(state)
+    return run
+
+
+# ----------------------------------------------------------------- next
+
+
+def _dumps(obj) -> str:
+    return json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
+
+
+def _agents_reply(action: dict) -> dict:
+    return {"action": "agents", "id": action.get("id"), "phase": action.get("phase"),
+            "agents": [{"agent": a.get("agent"), "label": a.get("label"), "prompt": a.get("prompt")}
+                       for a in action.get("agents") or []]}
+
+
+def _summary_path(folder: Path) -> str | None:
+    path = Path(folder) / pipeline_finish.RUN_SUMMARY_PATH
+    return path.as_posix() if path.is_file() else None
+
+
+def _done_reply(action_id, status: str, summary_path, reason) -> dict:
+    return {"action": "done", "id": _int(action_id), "status": status,
+            "summary_path": summary_path, "reason": reason}
+
+
+def _from_outcome(workspace: Path, name: str, workdir: Path, action_id) -> dict | None:
+    """A final outcome file (published or refused) as a ``done`` reply."""
+    oc = pipeline_finish.read_outcome(workspace, name)
+    status = (oc or {}).get("status")
+    if status == "published":
+        return _done_reply(action_id, "published",
+                           _summary_path(workspace / "reviews" / name), None)
+    if status == "refused":
+        pub = oc.get("publish") if isinstance(oc.get("publish"), dict) else {}
+        return _done_reply(action_id, "blocked", _summary_path(workdir),
+                           f"workdir.py publish refused: {pub.get('error')}")
+    return None
+
+
+def _gone_reply(workdir: Path) -> dict:
+    """W no longer exists (publish deleted it, or it was removed): answer
+    from the outcome file without recreating anything."""
+    ptr = _read_json(_pointer_path(workdir))
+    if isinstance(ptr, dict) and ptr.get("workspace") and ptr.get("name"):
+        reply = _from_outcome(Path(ptr["workspace"]), ptr["name"], workdir, 0)
+        if reply is not None:
+            return reply
+    return _done_reply(0, "blocked", None, "the review folder no longer exists; "
+                       "pipeline.py outcome reports what is on disk")
+
+
+def _ctx_for(workdir: Path, state: dict):
+    return pipeline_steps.make_ctx(workdir, Path(state.get("workspace") or "."),
+                                   state.get("name") or workdir.name)
+
+
+def _answer(store: Store, workdir: Path, run_id: str, settled: int | None):
+    """One pass under the state lock: (reply, None) or (None, what to do
+    next: "worker" | "publish"), plus the state as read."""
+    with store.state_lock():
+        state = store.load_state()
+        if state.get("owner") != run_id:
+            return SUPERSEDED, None, state
+        last_id = _int(state.get("next_id"))
+        if state.get("workspace") and state.get("name"):
+            reply = _from_outcome(Path(state["workspace"]), state["name"], workdir, last_id)
+            if reply is not None:
+                return reply, None, state     # after publish: write nothing
+        state["last_next_at"] = _now()
+        done = state.get("done")
+        if isinstance(done, dict) and done:
+            store.save_state(state)
+            return (_done_reply(last_id, str(done.get("status") or "blocked"),
+                                _summary_path(workdir), done.get("reason")), None, state)
+        action = state.get("action")
+        if isinstance(action, dict) and action.get("kind") == "agents" and not action.get("settled"):
+            if settled is not None and settled == _int(action.get("id"), -1):
+                action["settled"] = True
+                store.journal("settled", id=action.get("id"))
+                store.save_state(state)
+                return None, "worker", state
+            store.save_state(state)
+            return _agents_reply(action), None, state
+        if state.get("ready_to_publish") and not pipeline_worker.worker_running(workdir):
+            store.save_state(state)
+            return None, "publish", state
+        store.save_state(state)
+        return None, "worker", state
+
+
+def _wait_reply(state: dict) -> dict:
+    return {"action": "wait", "id": _int(state.get("next_id")),
+            "phase": state.get("phase") or PHASES[0]}
+
+
+def _copy_mismatch(ctx) -> bool:
+    oc = pipeline_finish.read_outcome(ctx.workspace, ctx.name) or {}
+    pub = oc.get("publish") if isinstance(oc.get("publish"), dict) else {}
+    return oc.get("status") == "refused" and any(
+        k in pub for k in ("changed_during_copy", "mismatched", "extra"))
+
+
+def _publish(workdir: Path, state: dict, publish: Callable | None) -> dict:
+    """Publish for the owner, under a publish lock so two ``next`` calls
+    cannot both publish. Nothing is written into W afterwards."""
+    ctx = _ctx_for(workdir, state)
+    last_id = _int(state.get("next_id"))
+    lock = pipeline_store.lock_dir() / f"{pipeline_store.lock_key(workdir)}.publish.lock"
+    run = publish or pipeline_finish.step_publish
+    try:
+        with pipeline_store._exclusive_lock(lock, 0):
+            reply = _from_outcome(ctx.workspace, ctx.name, workdir, last_id)
+            if reply is not None:
+                return reply
+            res = run(ctx)
+            if res.get("status") != "ok" and _copy_mismatch(ctx):
+                res = run(ctx)
+    except StoreError:
+        return _wait_reply(state)
+    if res.get("status") == "ok":
+        return _done_reply(last_id, "published",
+                           _summary_path(ctx.workspace / "reviews" / ctx.name), None)
+    reason = "; ".join(str(b) for b in res.get("blocking") or []) or "publish refused"
+    if workdir.is_dir() and pipeline_finish.read_outcome(ctx.workspace, ctx.name) is None:
+        # Refused before workdir.py ran (publish_ready): W is untouched, so
+        # the block is stored and the summary rewritten as blocked.
+        store = Store(workdir)
+        with store.state_lock():
+            s = store.load_state()
+            if s.get("owner") == state.get("owner"):
+                s["done"] = {"status": "blocked", "reason": f"Publish refused: {reason}",
+                             "phase": "Publish"}
+                s["ready_to_publish"] = False
+                store.save_state(s)
+                pipeline_finish.step_summary(ctx, outcome="blocked",
+                                             reason=f"Publish refused: {reason}")
+                reason = f"Publish refused: {reason}"
+    return _done_reply(last_id, "blocked",
+                       _summary_path(workdir) if workdir.is_dir() else None, reason)
+
+
+def _exhausted(store: Store, workdir: Path, run_id: str) -> dict:
+    with store.state_lock():
+        state = store.load_state()
+        if state.get("owner") != run_id:
+            return SUPERSEDED
+        state["done"] = {"status": "blocked", "reason": EXHAUSTED_REASON,
+                         "phase": state.get("phase")}
+        state["worker_active"] = False
+        store.save_state(state)
+        pipeline_finish.step_summary(_ctx_for(workdir, state), outcome="blocked",
+                                     reason=EXHAUSTED_REASON)
+        store.journal("blocked", reason=EXHAUSTED_REASON)
+        return _done_reply(state.get("next_id"), "blocked", _summary_path(workdir),
+                           EXHAUSTED_REASON)
+
+
+def _mark_failed_start(store: Store, run_id: str) -> None:
+    """A worker that died before it could say so: count the next spawn as a
+    restart."""
+    with store.state_lock():
+        state = store.load_state()
+        if state.get("owner") == run_id and not state.get("worker_active"):
+            state["worker_active"] = True
+            store.journal("worker_failed_to_start")
+            store.save_state(state)
+
+
+def worker_argv(workdir: Path, run_id: str) -> list[str]:
+    return [sys.executable, str(Path(__file__).resolve()), "worker", str(workdir),
+            "--run", run_id]
+
+
+def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | None = None,
+             publish: Callable | None = None, timeout: float = NEXT_WAIT,
+             poll: float = 1.0, env: dict | None = None) -> dict:
+    """``pipeline.py next``: the five rules of the spec, R3, R11 and R13.
+
+    ``ensure`` replaces ``pipeline_worker.ensure_worker`` and ``publish``
+    replaces ``pipeline_finish.step_publish`` in tests; ``timeout`` is how
+    long one call waits for the worker to reach the next action or the end."""
+    workdir = Path(workdir)
+    if not workdir.is_dir():
+        return _gone_reply(workdir)
+    store = Store(workdir)
+    ensure = ensure or pipeline_worker.ensure_worker
+
+    reply, todo, state = _answer(store, workdir, run_id, settled)
+    if reply is not None:
+        return reply
+    if todo == "publish":
+        return _publish(workdir, state, publish)
+
+    def start() -> dict | None:
+        cwd = Path(state.get("workspace") or ".")
+        r = ensure(workdir, worker_argv(workdir, run_id), cwd=cwd, store=store, env=env,
+                   log_path=workdir / WORKER_LOG)
+        if r == "exhausted":
+            return _exhausted(store, workdir, run_id)
+        if r == "failed":
+            _mark_failed_start(store, run_id)
+        return None
+
+    out = start()
+    if out is not None:
+        return out
+    before = (_int(state.get("next_id")), bool(state.get("ready_to_publish")))
+
+    def progressed() -> bool:
+        try:
+            s = store.load_state()
+        except StoreError:
+            return False
+        action = s.get("action")
+        if s.get("ready_to_publish") and not pipeline_worker.worker_running(workdir):
+            return True
+        return (s.get("owner") != run_id or bool(s.get("done"))
+                or (_int(s.get("next_id")), bool(s.get("ready_to_publish"))) != before
+                or (isinstance(action, dict) and not action.get("settled")))
+
+    deadline = time.monotonic() + timeout
+    while not progressed() and time.monotonic() < deadline:
+        if not pipeline_worker.worker_running(workdir) and not progressed():
+            out = start()
+            if out is not None:
+                return out
+        time.sleep(max(0.0, min(poll, deadline - time.monotonic())))
+
+    reply, todo, state = _answer(store, workdir, run_id, None)
+    if reply is not None:
+        return reply
+    if todo == "publish":
+        return _publish(workdir, state, publish)
+    return _wait_reply(state)
+
+
+# ------------------------------------------------------------------- CLI
+
+
+def _worker_main(workdir: Path, run_id: str) -> int:
+    store = Store(workdir)
+    try:
+        state = store.load_state()
+    except StoreError:
+        return 2
+    if state.get("owner") != run_id or not state.get("workspace"):
+        return 0
+    run_worker(_ctx_for(workdir, state), run_id)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    from dotenv import find_dotenv, load_dotenv  # noqa: PLC0415
+    load_dotenv(find_dotenv(usecwd=True), override=True)
+    parser = argparse.ArgumentParser(description="The review pipeline's state machine.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("next", help="the workflow script's next action")
+    p.add_argument("workdir")
+    p.add_argument("--run", required=True)
+    p.add_argument("--settled", type=int, default=0)
+    p = sub.add_parser("worker", help="internal: the detached worker")
+    p.add_argument("workdir")
+    p.add_argument("--run", required=True)
+    args = parser.parse_args(argv)
+    workdir = Path(args.workdir)
+    if args.command == "next":
+        print(_dumps(cmd_next(workdir, args.run, args.settled)))
+        return 0
+    return _worker_main(workdir, args.run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

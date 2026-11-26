@@ -1,0 +1,632 @@
+"""Protocol and flow tests for ``pipeline.py next`` and the worker loop.
+
+The worker runs in-process (inline, or in a thread) through an
+``ensure_worker`` substitute, with fake agents and fake deterministic steps
+(``tests/pipeline_harness.py``); a few tests start the REAL detached worker
+to prove the wiring, on stages that run no script.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from pipeline_harness import (  # noqa: E402
+    NAME, PIPE, FakeSteps, default_agents, fake_ctx, inline_ensure, journal, pl, play, ps,
+    pw, fin, pb, state,
+)
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process semantics")
+
+
+@pytest.fixture
+def review(tmp_path):
+    """A local-mode review: W outside the workspace, as workdir.py makes it."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    w = tmp_path / "local" / NAME
+    w.mkdir(parents=True)
+    run = pl.init_run(w, ws, NAME, topic="Cognitive autonomy and AI")
+    return w, ws, run
+
+
+class FakePublish:
+    """Copies W to reviews/<name>/, deletes W and writes the outcome file,
+    as a local-mode publish does."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, ctx):
+        self.calls += 1
+        dest = ctx.workspace / "reviews" / ctx.name
+        shutil.copytree(ctx.workdir, dest)
+        shutil.rmtree(ctx.workdir)
+        fin.write_outcome(ctx.workspace, ctx.name, {"status": "published", "name": ctx.name})
+        return {"status": "ok", "blocking": [], "lines": {}}
+
+
+def nxt(w, run, settled, ensure, publish=None, timeout=2.0):
+    return pl.cmd_next(w, run, settled, ensure=ensure, publish=publish, timeout=timeout,
+                       poll=0.01)
+
+
+def drive(w, run, ensure, agents, publish=None, turns=40):
+    replies, settled = [], 0
+    for _ in range(turns):
+        r = nxt(w, run, settled, ensure, publish)
+        replies.append(r)
+        if r["action"] == "agents":
+            settled = play(w, agents)
+        elif r["action"] in ("done", "superseded"):
+            break
+    return replies
+
+
+def summary_of(replies):
+    return [(r["action"], r.get("phase"), [a["label"] for a in r.get("agents", [])])
+            for r in replies]
+
+
+# ------------------------------------------------------------- happy path
+
+
+def test_happy_path_from_empty_folder_to_published(review):
+    w, ws, run = review
+    steps = FakeSteps()
+    publish = FakePublish()
+    ensure = inline_ensure(w, ws, steps)
+    replies = drive(w, run, ensure, default_agents(), publish)
+
+    assert summary_of(replies) == [
+        ("agents", "Plan", ["Plan the review's domains"]),
+        ("agents", "Research", ["Domain 1: Topic 1", "Domain 2: Topic 2"]),
+        ("agents", "Outline", ["Plan synthesis structure"]),
+        ("agents", "Write", ["Write section 1: Section 1: Theme 1",
+                             "Write section 2: Section 2: Theme 2"]),
+        ("agents", "Check", ["Fix round 1"]),
+        ("done", None, []),
+    ]
+    assert [r["id"] for r in replies] == [1, 2, 3, 4, 5, 5]
+    done = replies[-1]
+    assert done["status"] == "published" and done["reason"] is None
+    assert done["summary_path"] == (ws / "reviews" / NAME / fin.RUN_SUMMARY_PATH).as_posix()
+    assert steps.calls == ["gaps", "barrier", "overrides", "build", "refs", "check",
+                           "refs", "check", "split", "cleanup", "render", "summary"]
+    assert publish.calls == 1
+    # agents were started with the brief and, for researchers, the output line
+    research = replies[1]["agents"]
+    assert [a["agent"] for a in research] == ["domain-literature-researcher"] * 2
+    assert research[0]["prompt"].startswith("Read your brief at `")
+    assert f"Write output to: `{(w / 'literature-domain-1.bib').resolve().as_posix()}`" \
+        in research[0]["prompt"]
+    assert "Write output to" not in replies[0]["agents"][0]["prompt"]
+    # the published copy holds the final state: ready, fix round 1, no block
+    final = json.loads((ws / "reviews" / NAME / PIPE / "state.json").read_text(encoding="utf-8"))
+    assert final["ready_to_publish"] is True and "done" not in final
+    assert final["fix_round"] == 1 and final["blocking_history"] == [[], []]
+    assert final["flags"] == {"build_done": True, "split_done": True,
+                              "cleanup_done": True, "rendered_done": True}
+    assert final["step_counts"] == {"refs": 2, "check": 2}
+
+
+def test_after_publish_nothing_is_written_into_the_workdir(review):
+    w, ws, run = review
+    publish = FakePublish()
+    ensure = inline_ensure(w, ws, FakeSteps())
+    replies = drive(w, run, ensure, default_agents(), publish)
+    assert replies[-1]["status"] == "published" and not w.exists()
+    # a lost reply: the script asks again, twice, and with a stale settled
+    for settled in (5, 5, 0):
+        again = nxt(w, run, settled, ensure, publish)
+        assert again["action"] == "done" and again["status"] == "published"
+        assert not w.exists()
+    assert publish.calls == 1
+
+
+def test_inplace_publish_answers_from_the_outcome_without_writing(tmp_path):
+    """In place, W survives publish: a repeated next writes nothing into it."""
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / NAME
+    w.mkdir(parents=True)
+    run = pl.init_run(w, ws, NAME, topic="t")
+    ensure = inline_ensure(w, ws, FakeSteps())
+
+    def publish(ctx):
+        fin.write_outcome(ctx.workspace, ctx.name, {"status": "published"})
+        return {"status": "ok", "blocking": [], "lines": {}}
+
+    replies = drive(w, run, ensure, default_agents(), publish)
+    assert replies[-1]["status"] == "published"
+    before = {p: p.stat().st_mtime_ns for p in w.rglob("*") if p.is_file()}
+    again = nxt(w, run, 5, ensure, publish)
+    assert again["action"] == "done" and again["status"] == "published"
+    after = {p: p.stat().st_mtime_ns for p in w.rglob("*") if p.is_file()}
+    assert after == before
+
+
+# --------------------------------------------------------- the five rules
+
+
+def _to_research(review):
+    w, ws, run = review
+    ensure = inline_ensure(w, ws, FakeSteps())
+    r1 = nxt(w, run, 0, ensure)
+    play(w, default_agents())
+    r2 = nxt(w, run, r1["id"], ensure)
+    assert r2["action"] == "agents" and r2["phase"] == "Research"
+    return w, ws, run, ensure, r2
+
+
+def test_unsettled_action_is_returned_again_byte_identical(review):
+    w, ws, run, ensure, r2 = _to_research(review)
+    line = pl._dumps(r2)
+    for _ in range(3):
+        assert pl._dumps(nxt(w, run, 1, ensure)) == line     # a lost reply
+    assert state(w)["attempts"] == {"plan": 1, "research-1": 1, "research-2": 1}
+
+
+def test_repeated_settled_returns_the_same_next_action_without_reissuing(review):
+    w, ws, run, ensure, r2 = _to_research(review)
+    play(w, default_agents())
+    r3 = nxt(w, run, r2["id"], ensure)
+    assert r3["action"] == "agents" and r3["phase"] == "Outline"
+    issued = state(w)["issued"]
+    for _ in range(2):
+        again = nxt(w, run, r2["id"], ensure)                 # the same --settled again
+        assert pl._dumps(again) == pl._dumps(r3)
+    assert state(w)["issued"] == issued
+    assert len(ensure.starts) == 3
+
+
+@pytest.mark.parametrize("settled", [1, 0, 99, -4])
+def test_stale_or_invented_settled_changes_nothing(review, settled):
+    w, ws, run, ensure, r2 = _to_research(review)
+    before = state(w)
+    reply = nxt(w, run, settled, ensure)
+    assert pl._dumps(reply) == pl._dumps(r2)
+    after = state(w)
+    before.pop("last_next_at"), after.pop("last_next_at")
+    assert after == before
+    assert len(ensure.starts) == 2
+
+
+def test_two_next_calls_at_once_advance_the_state_once(review):
+    w, ws, run = review
+    steps = FakeSteps()
+    threads = []
+    ensure = inline_ensure(w, ws, steps, background=True, threads=threads)
+    r1 = nxt(w, run, 0, ensure)
+    for t in threads:
+        t.join(10)
+    play(w, default_agents())
+    out = []
+    barrier = threading.Barrier(2)
+
+    def call():
+        barrier.wait()
+        out.append(nxt(w, run, r1["id"], ensure, timeout=10))
+
+    callers = [threading.Thread(target=call) for _ in range(2)]
+    for t in callers:
+        t.start()
+    for t in callers:
+        t.join(20)
+    for t in threads:
+        t.join(10)
+    assert len(out) == 2
+    assert pl._dumps(out[0]) == pl._dumps(out[1])
+    assert out[0]["action"] == "agents" and out[0]["id"] == 2
+    s = state(w)
+    assert s["next_id"] == 2
+    assert s["issued"] == {"plan": 1, "research-1": 1, "research-2": 1}
+    assert [e["unit"] for e in journal(w) if e["event"] == "unit_complete"] == ["plan"]
+
+
+def test_wait_while_the_worker_runs_a_long_step(review):
+    w, ws, run = review
+    gate = threading.Event()
+    steps = FakeSteps()
+    table = steps.table()
+    slow = table["gaps"]
+
+    def gaps(ctx, a):
+        gate.wait(10)
+        return slow(ctx, a)
+
+    class Steps(FakeSteps):
+        def table(self):
+            t = dict(table)
+            t["gaps"] = gaps
+            return t
+
+    threads = []
+    ensure = inline_ensure(w, ws, Steps(), background=True, threads=threads)
+    agents = default_agents()
+    r = nxt(w, run, 0, ensure)
+    for t in threads:
+        t.join(10)
+    play(w, agents)
+    r = nxt(w, run, r["id"], ensure)
+    for t in threads:
+        t.join(10)
+    play(w, agents)
+    waiting = nxt(w, run, r["id"], ensure, timeout=0.3)
+    assert waiting == {"action": "wait", "id": 2, "phase": "Evidence"}
+    assert pw.worker_running(w)
+    again = nxt(w, run, 2, ensure, timeout=0.2)                # settled again while it runs
+    assert again == waiting
+    gate.set()
+    r = nxt(w, run, 2, ensure, timeout=10)
+    assert r["action"] == "agents" and r["phase"] == "Outline" and r["id"] == 3
+    for t in threads:
+        t.join(10)
+
+
+def test_a_second_start_supersedes_the_first_run(review):
+    w, ws, run = review
+    ensure = inline_ensure(w, ws, FakeSteps())
+    r1 = nxt(w, run, 0, ensure)
+    new = pl.init_run(w, ws, NAME)
+    assert new != run
+    assert nxt(w, run, r1["id"], ensure) == {"action": "superseded"}
+    # the old run's call wrote nothing: the action is the new run's to settle
+    assert state(w)["owner"] == new
+    # init_run settled the action that was out: the new worker accepts it
+    play(w, default_agents())
+    r = nxt(w, new, 0, ensure)
+    assert r["action"] == "agents" and r["phase"] == "Research"
+
+
+def test_a_superseded_worker_mid_step_exits_without_writing(review):
+    w, ws, run = review
+    entered, release = threading.Event(), threading.Event()
+    steps = FakeSteps()
+    table = steps.table()
+
+    def gaps(ctx, a):
+        entered.set()
+        release.wait(10)
+        ctx.run("gaps", ["acquire_fulltext.py"])         # the guard re-reads the owner here
+        ctx.store.write_record("gaps", inputs={}, outputs={}, result={"step_status": "ok"})
+        return {"status": "ok", "blocking": [], "lines": {}}
+
+    class Steps(FakeSteps):
+        def table(self):
+            return dict(table, gaps=gaps)
+
+    threads = []
+    ensure = inline_ensure(w, ws, Steps(), background=True, threads=threads)
+    agents = default_agents()
+    r = nxt(w, run, 0, ensure)
+    for t in threads:
+        t.join(10)
+    play(w, agents)
+    r = nxt(w, run, r["id"], ensure)
+    for t in threads:
+        t.join(10)
+    play(w, agents)
+    assert nxt(w, run, r["id"], ensure, timeout=0.2)["action"] == "wait"
+    assert entered.wait(5)
+    new = pl.init_run(w, ws, NAME)
+    s_before = state(w)
+    j_before = len(journal(w))
+    # the new run waits while the old worker still holds the lock
+    assert nxt(w, new, 0, ensure, timeout=0.2)["action"] == "wait"
+    release.set()
+    for t in threads:
+        t.join(10)
+    assert ps.Store(w).read_record("gaps") is None
+    s_after = state(w)
+    for s in (s_before, s_after):
+        s.pop("last_next_at", None)
+    assert s_after == s_before
+    assert not [e for e in journal(w)[j_before:] if e["event"] in ("stage_end", "end")]
+    # the new run continues and runs the step itself
+    r = nxt(w, new, 0, ensure, timeout=10)
+    for t in threads:
+        t.join(10)
+    assert ps.Store(w).read_record("gaps") is not None
+
+
+def test_the_worker_never_publishes(review):
+    w, ws, run = review
+    publish = FakePublish()
+    steps = FakeSteps()
+    ctx = fake_ctx(w, ws)
+    agents = default_agents()
+    for _ in range(10):                                   # drive the worker alone
+        pl.run_worker(ctx, run, steps=steps.table())
+        s = state(w)
+        if s.get("ready_to_publish"):
+            break
+        play(w, agents)
+        with ps.Store(w).state_lock():
+            s = state(w)
+            s["action"]["settled"] = True
+            ps.Store(w).save_state(s)
+    assert state(w)["ready_to_publish"] is True and publish.calls == 0
+    pl.run_worker(ctx, run, steps=steps.table())          # a stray worker run
+    assert publish.calls == 0 and w.exists()
+    done = nxt(w, run, 0, inline_ensure(w, ws, steps), publish)
+    assert done["status"] == "published" and publish.calls == 1
+
+
+# ------------------------------------------------------------- limits
+
+
+def test_a_unit_without_a_report_is_reissued_once_then_blocks(review):
+    w, ws, run = review
+    agents = default_agents(outline=lambda w, u, a: None)      # the synthesis planner dies
+    ensure = inline_ensure(w, ws, FakeSteps())
+    replies = drive(w, run, ensure, agents)
+    assert [r.get("phase") for r in replies] == ["Plan", "Research", "Outline", "Outline", None]
+    brief2 = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
+    assert pb.RETRY_NOTE in brief2
+    done = replies[-1]
+    assert done["action"] == "done" and done["status"] == "blocked"
+    assert "outline" in done["reason"] and "2 attempts" in done["reason"]
+    assert done["summary_path"] == (w / fin.RUN_SUMMARY_PATH).as_posix()
+    md = (w / fin.RUN_SUMMARY_PATH).read_text(encoding="utf-8")
+    assert done["reason"] in md
+    rejected = [e for e in journal(w) if e["event"] == "unit_rejected"]
+    assert [(e["unit"], e["attempt"], e["reason"]) for e in rejected] == [
+        ("outline", "outline-1", "no report file"), ("outline", "outline-2", "no report file")]
+    # a stored block answers done again, and the worker is not started
+    starts = len(ensure.starts)
+    assert nxt(w, run, 99, ensure)["status"] == "blocked"
+    assert len(ensure.starts) == starts
+
+
+def test_a_blocked_review_continues_after_a_new_start(review):
+    w, ws, run = review
+    ensure = inline_ensure(w, ws, FakeSteps())
+    drive(w, run, ensure, default_agents(outline=lambda w, u, a: None))
+    new = pl.init_run(w, ws, NAME)
+    assert "done" not in state(w)
+    r = nxt(w, new, 0, ensure)
+    assert r["action"] == "agents" and r["phase"] == "Outline"
+    assert state(w)["issued"]["outline"] == 3            # a fresh attempt id
+    assert state(w)["attempts"]["outline"] == 1          # the limit starts again
+
+
+def test_a_thin_bib_gets_one_broadened_attempt(review):
+    w, ws, run = review
+    calls = []
+
+    def thin(w, u, a):
+        calls.append(a)
+        from pipeline_harness import researcher
+        researcher(w, u, a, entries=3 if u == "research-2" else 6)
+
+    replies = drive(w, run, inline_ensure(w, ws, FakeSteps()), default_agents(research=thin),
+                    FakePublish())
+    phases = [r.get("phase") for r in replies]
+    assert phases[:4] == ["Plan", "Research", "Research", "Outline"]
+    assert [a["label"] for a in replies[2]["agents"]] == ["Domain 2: Topic 2"]
+    assert calls == ["research-1-1", "research-2-1", "research-2-2"]
+    assert replies[-1]["status"] == "published"
+    assert state_from_published(ws)["broadened"] == ["research-2"]
+    # the first, thin bib was set aside before the broadened attempt
+    stale = (ws / "reviews" / NAME / PIPE / "stale" / "research-2-2")
+    assert sorted(p.relative_to(stale).as_posix() for p in stale.rglob("*") if p.is_file()) == [
+        "intermediate_files/pipeline/reports/research-2.json", "literature-domain-2.bib"]
+    brief = (ws / "reviews" / NAME / "intermediate_files" / "briefs" / "research-2.md")
+    assert pb.BROADEN_NOTE in brief.read_text(encoding="utf-8")
+
+
+def state_from_published(ws):
+    return json.loads((ws / "reviews" / NAME / PIPE / "state.json").read_text(encoding="utf-8"))
+
+
+def test_a_never_fixing_assembler_gets_exactly_two_rounds(review):
+    w, ws, run = review
+    steps = FakeSteps(blocking=["ERROR citation: (Nobody 2020) does not resolve"])
+    replies = drive(w, run, inline_ensure(w, ws, steps), default_agents(), FakePublish())
+    labels = [a["label"] for r in replies for a in r.get("agents", [])]
+    assert [x for x in labels if x.startswith("Fix round")] == ["Fix round 1", "Fix round 2"]
+    done = replies[-1]
+    assert done["status"] == "blocked" and "unchanged by 2 fix rounds" in done["reason"]
+    s = state(w)
+    assert s["fix_round"] == 2
+    f = ["ERROR citation: (Nobody 2020) does not resolve"]
+    assert s["blocking_history"] == [f, f, f]
+    assert steps.calls[-6:] == ["refs", "check", "refs", "check", "refs", "check"]
+    assert "split" not in steps.calls
+    assert (w / fin.RUN_SUMMARY_PATH).is_file()
+
+
+def test_an_assembler_that_fixes_ends_the_loop_clean(review):
+    w, ws, run = review
+    steps = FakeSteps(blocking=["FAIL verbatim: x"])
+
+    def fix(w, u, a):
+        review_md = w / f"literature-review-{NAME}.md"
+        review_md.write_text(review_md.read_text(encoding="utf-8") + "\nFIXED\n", encoding="utf-8")
+        from pipeline_harness import assembler
+        assembler(w, u, a, fixed=["FAIL verbatim: x"])
+
+    replies = drive(w, run, inline_ensure(w, ws, steps), default_agents(assemble=fix),
+                    FakePublish())
+    assert replies[-1]["status"] == "published"
+    assert state_from_published(ws)["blocking_history"] == [["FAIL verbatim: x"], []]
+
+
+def test_task_progress_is_written_by_the_worker_and_moves_with_the_cleanup(review):
+    w, ws, run = review
+    ensure = inline_ensure(w, ws, FakeSteps())
+    r = nxt(w, run, 0, ensure)
+    progress = w / "task-progress.md"
+    assert progress.is_file()
+    assert "Cognitive autonomy and AI" in progress.read_text(encoding="utf-8")
+    play(w, default_agents())
+    nxt(w, run, r["id"], ensure)
+    assert "plan: ok" in progress.read_text(encoding="utf-8")
+    replies = drive(w, run, ensure, default_agents(), FakePublish())
+    dest = ws / "reviews" / NAME
+    assert not (dest / "task-progress.md").exists()
+    text = (dest / "intermediate_files" / "task-progress.md").read_text(encoding="utf-8")
+    assert "cleanup: ok" in text and "render: ok" in text and "Publish: ready" in text
+    assert replies[-1]["status"] == "published"
+
+
+def test_restart_exhaustion_blocks_with_a_summary(review):
+    w, ws, run = review
+    with ps.Store(w).state_lock():
+        s = state(w)
+        s.update(worker_active=True, worker_restarts=pw.MAX_RESTARTS)
+        ps.Store(w).save_state(s)
+    done = pl.cmd_next(w, run, 0, ensure=pw.ensure_worker, timeout=1, poll=0.01)
+    assert done["action"] == "done" and done["status"] == "blocked"
+    assert done["reason"] == pl.EXHAUSTED_REASON
+    assert pl.EXHAUSTED_REASON in (w / fin.RUN_SUMMARY_PATH).read_text(encoding="utf-8")
+    assert state(w)["done"]["reason"] == pl.EXHAUSTED_REASON
+
+
+def test_a_failed_spawn_counts_toward_the_restart_limit(review):
+    w, ws, run = review
+    calls = []
+
+    def ensure(workdir, argv, *, cwd, store, env=None, log_path=None):
+        calls.append(1)
+        return pw.ensure_worker(workdir, [sys.executable, "-c", "raise SystemExit(3)"],
+                                cwd=cwd, store=store)
+
+    done = pl.cmd_next(w, run, 0, ensure=ensure, timeout=10, poll=0.01)
+    assert done["status"] == "blocked" and done["reason"] == pl.EXHAUSTED_REASON
+    assert len(calls) == pw.MAX_RESTARTS + 2           # the first start, 3 restarts, refused
+
+
+def test_a_crashed_build_blocks_and_writes_the_summary(review):
+    w, ws, run = review
+    steps = FakeSteps(fail={"build": {"status": "crashed", "blocking": ["dedupe_bib.py crashed: x"],
+                                      "lines": {}}})
+    replies = drive(w, run, inline_ensure(w, ws, steps), default_agents())
+    done = replies[-1]
+    assert done["status"] == "blocked" and "dedupe_bib.py crashed: x" in done["reason"]
+    assert "build_done" not in state(w).get("flags", {})
+    assert (w / fin.RUN_SUMMARY_PATH).is_file()
+
+
+def test_a_copy_mismatch_refusal_is_retried_once(review):
+    w, ws, run = review
+    tries = []
+
+    def publish(ctx):
+        tries.append(1)
+        if len(tries) == 1:
+            fin.write_outcome(ctx.workspace, ctx.name, {"status": "refused", "publish": {
+                "error": "the copy does not match", "changed_during_copy": ["x"],
+                "mismatched": [], "extra": []}})
+            return {"status": "blocked", "blocking": ["the copy does not match"], "lines": {}}
+        fin.write_outcome(ctx.workspace, ctx.name, {"status": "published"})
+        return {"status": "ok", "blocking": [], "lines": {}}
+
+    replies = drive(w, run, inline_ensure(w, ws, FakeSteps()), default_agents(), publish)
+    assert replies[-1]["status"] == "published" and len(tries) == 2
+
+
+def test_a_second_refusal_is_reported_and_not_retried_again(review):
+    w, ws, run = review
+    tries = []
+
+    def publish(ctx):
+        tries.append(1)
+        fin.write_outcome(ctx.workspace, ctx.name, {"status": "refused", "publish": {
+            "error": "the copy does not match", "changed_during_copy": ["x"]}})
+        return {"status": "blocked", "blocking": ["the copy does not match"], "lines": {}}
+
+    ensure = inline_ensure(w, ws, FakeSteps())
+    replies = drive(w, run, ensure, default_agents(), publish)
+    assert replies[-1]["status"] == "blocked"
+    assert replies[-1]["reason"] == "the copy does not match" and len(tries) == 2
+    again = nxt(w, run, 5, ensure, publish)
+    assert again["status"] == "blocked" and "refused" in again["reason"] and len(tries) == 2
+
+
+def test_a_publish_ready_refusal_stores_the_block_and_a_blocked_summary(review):
+    w, ws, run = review
+    tries = []
+
+    def publish(ctx):                       # refuses before workdir.py runs
+        tries.append(1)
+        return {"status": "blocked", "blocking": ["literature-domain-1.bib changed after the "
+                                                  "clean check"], "lines": {}}
+
+    ensure = inline_ensure(w, ws, FakeSteps())
+    replies = drive(w, run, ensure, default_agents(), publish)
+    done = replies[-1]
+    assert done["status"] == "blocked" and "changed after the clean check" in done["reason"]
+    assert state(w)["done"]["status"] == "blocked"
+    rec = ps.Store(w).read_record("summary")
+    assert rec["result"]["outcome"] == "blocked"
+    again = nxt(w, run, 5, ensure, publish)
+    assert again["status"] == "blocked" and len(tries) == 1
+
+
+def test_a_missing_workdir_is_not_recreated(tmp_path):
+    w = tmp_path / "gone"
+    r = pl.cmd_next(w, "abc", 0, ensure=lambda *a, **k: "started", timeout=0.1, poll=0.01)
+    assert r["action"] == "done" and r["status"] == "blocked"
+    assert not w.exists()
+
+
+# --------------------------------------------------- the real detached worker
+
+
+@pytest.fixture
+def real_home(tmp_path, monkeypatch):
+    """The child cannot see a monkeypatched LOCK_DIR: give it a HOME whose
+    lock folder is the parent's."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(ps, "LOCK_DIR", home / ".cache" / "phillit" / "pipeline-locks")
+    return {**os.environ, "HOME": str(home)}
+
+
+@posix_only
+def test_real_worker_issues_the_plan_then_the_research(review, real_home):
+    w, ws, run = review
+    r1 = pl.cmd_next(w, run, 0, env=real_home, timeout=30, poll=0.05)
+    assert r1["action"] == "agents" and r1["phase"] == "Plan" and r1["id"] == 1
+    assert pw.wait_for(lambda: not pw.worker_running(w), timeout=15, poll=0.05)
+    assert (w / "intermediate_files" / "briefs" / "plan.md").is_file()
+    play(w, default_agents())
+    r2 = pl.cmd_next(w, run, 1, env=real_home, timeout=30, poll=0.05)
+    assert r2["action"] == "agents" and r2["phase"] == "Research"
+    assert pw.wait_for(lambda: not pw.worker_running(w), timeout=15, poll=0.05)
+    assert (w / pl.WORKER_LOG).is_file()
+    assert state(w)["worker_restarts"] == 0
+
+
+@posix_only
+def test_real_worker_of_a_superseded_run_writes_nothing(review, real_home):
+    w, ws, run = review
+    new = pl.init_run(w, ws, NAME)
+    before = state(w)
+    argv = pl.worker_argv(w, run)                         # the OLD run's worker
+    proc = subprocess.run(argv, cwd=str(ws), env=real_home, timeout=60,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.returncode == 0, proc.stderr
+    assert state(w) == before and not (w / "intermediate_files" / "briefs").exists()
+    r = pl.cmd_next(w, new, 0, env=real_home, timeout=30, poll=0.05)
+    assert r["action"] == "agents" and r["phase"] == "Plan"
+    assert pw.wait_for(lambda: not pw.worker_running(w), timeout=15, poll=0.05)
+
+
+@posix_only
+def test_cli_next_prints_one_compact_json_line(review, real_home):
+    w, ws, run = review
+    script = Path(pl.__file__)
+    proc = subprocess.run([sys.executable, str(script), "next", str(w), "--run", "nope",
+                           "--settled", "0"], cwd=str(ws), env=real_home, timeout=60,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == '{"action":"superseded"}\n'
