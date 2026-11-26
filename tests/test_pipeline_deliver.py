@@ -251,7 +251,10 @@ class TestSplit:
         intent = ctx.store.read_record("deliver-intent")
         assert intent["inputs"] == checked
         assert intent["outputs"] == {}
-        assert intent["result"] == {"review": REVIEW, "review_sha256": checked[REVIEW]}
+        assert intent["result"] == {
+            "review": REVIEW, "review_sha256": checked[REVIEW],
+            "checker_digest": st.checker_digest(ctx),
+            "check_sha256": st.check_identity(ctx.store.read_record("check"))}
         assert [c[0] for c in run.calls] == ["split-1"]
         assert run.calls[0][1] == [str(SCRIPTS / "split_delivery.py"), str(w / MERGED),
                                    "--plan", str(w / "lit-review-plan.md")]
@@ -317,6 +320,22 @@ class TestSplit:
         moved = w / "intermediate_files" / "literature-domain-2.bib"
         data = moved.read_bytes()
         moved.write_bytes(data[:-2] + b"!" + data[-1:])
+        n = len(run.calls)
+        res = st.step_split(ctx)
+        assert res["status"] == "blocked"
+        assert "literature-domain-2.bib" in res["blocking"][0]
+        assert len(run.calls) == n
+
+    def test_resumed_split_reads_a_moved_file_only_at_its_new_place(self, ws, w):
+        """The original path still holds the checked bytes, but the relocated
+        copy, the one that is delivered, differs: blocked."""
+        ctx, run = make_ctx(ws)
+        mark_clean(ctx)
+        st.step_split(ctx)
+        st.step_cleanup(ctx)
+        moved = w / "intermediate_files" / "literature-domain-2.bib"
+        (w / "literature-domain-2.bib").write_bytes(moved.read_bytes())
+        moved.write_bytes(moved.read_bytes() + b"% other\n")
         n = len(run.calls)
         res = st.step_split(ctx)
         assert res["status"] == "blocked"

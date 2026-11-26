@@ -69,7 +69,7 @@ from bib_identity import (  # noqa: E402
     title_key,
 )
 from generate_bibliography import clean_bibtex_str  # noqa: E402
-from pipeline_store import PIPELINE_DIR, Store, manifest, sha256_file  # noqa: E402
+from pipeline_store import MISSING, PIPELINE_DIR, Store, manifest, sha256_file  # noqa: E402
 from stamp_evidence import (  # noqa: E402
     TIER_RANK,
     entry_header,
@@ -1215,16 +1215,46 @@ def _intent(ctx: Ctx) -> dict | None:
     return None
 
 
-def _intent_mismatches(ctx: Ctx, intent: dict) -> list[str]:
-    """Entries of the intent manifest whose checked bytes are neither at the
-    original path nor at the relocated one."""
+def check_identity(rec: dict) -> str:
+    """sha256 of a check record's whole content (canonical JSON): the
+    deliver-intent names the one check it was written from."""
+    text = json.dumps(rec, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def write_intent(ctx: Ctx, check: dict) -> None:
+    """The ``deliver-intent`` record from a clean, current check record:
+    inputs = the check's manifest, verbatim; result = the review path and
+    hash, today's ``checker_digest`` and the check record's identity, which
+    Publish verifies again."""
+    review = _review_rel(ctx)
+    ctx.store.write_record(INTENT_UNIT, inputs=dict(check["inputs"]), outputs={}, result={
+        "review": review, "review_sha256": check["inputs"][review],
+        "checker_digest": checker_digest(ctx), "check_sha256": check_identity(check)})
+
+
+def checked_mismatches(ctx: Ctx, inputs: dict, revision: bool = False) -> list[str]:
+    """Entries of a checked manifest whose bytes are not where they must be.
+    One expected location per entry: when a file exists at the ``relocated``
+    path, that file must hold the checked bytes; only when nothing is there
+    may the original path hold them. An entry recorded as missing must be
+    missing at both. ``revision``: nothing was relocated, so only the
+    original path counts (a revised folder still holds the old merged-bib
+    backup, which is not the track record that was checked)."""
     bad = []
-    for rel, digest in sorted(intent["inputs"].items()):
-        where = relocated(ctx, rel)
-        if sha256_file(ctx.workdir / rel) != digest and \
-                sha256_file(ctx.workdir / where) != digest:
-            bad.append(rel if where == rel else f"{rel} (nor {where})")
+    for rel, digest in sorted(inputs.items()):
+        where = rel if revision else relocated(ctx, rel)
+        moved = sha256_file(ctx.workdir / where) if where != rel else MISSING
+        if moved != MISSING:
+            if moved != digest:
+                bad.append(rel)
+        elif sha256_file(ctx.workdir / rel) != digest:
+            bad.append(rel)
     return bad
+
+
+def _intent_mismatches(ctx: Ctx, intent: dict) -> list[str]:
+    return checked_mismatches(ctx, intent["inputs"])
 
 
 def _deliver_finish(ctx: Ctx, unit: str, *, before: str, outputs: dict, result: dict,
@@ -1251,12 +1281,11 @@ def step_split(ctx: Ctx) -> StepResult:
     """``split_delivery.py <merged bib> --plan <plan>``.
 
     Bound to a clean check first. When the check is clean and current now,
-    the record ``deliver-intent`` is (re)written: inputs = the check
-    record's manifest, verbatim; result = the review path and hash. When it
-    is not (a resumed Deliver: files may have moved, so the check cannot be
-    current), an existing intent must still hold: every manifest entry has
-    its checked hash at its original or its ``relocated`` path. Otherwise
-    the step blocks and runs nothing.
+    the record ``deliver-intent`` is (re)written (``write_intent``). When
+    it is not (a resumed Deliver: files may have moved, so the check cannot
+    be current), an existing intent must still hold under
+    ``checked_mismatches``: one expected location per entry. Otherwise the
+    step blocks and runs nothing.
 
     An "already split" refusal (the split ran before) is recovered once:
     the saved merged bib, if it holds the checked bytes, is copied back over
@@ -1277,9 +1306,7 @@ def step_split(ctx: Ctx) -> StepResult:
                                status="blocked", blocking=[reason], lines={})
 
     if check_is_clean_and_current(ctx):
-        check = ctx.store.read_record("check")
-        ctx.store.write_record(INTENT_UNIT, inputs=dict(check["inputs"]), outputs={},
-                               result={"review": review, "review_sha256": check["inputs"][review]})
+        write_intent(ctx, ctx.store.read_record("check"))
         result["intent"] = "written"
     else:
         intent = _intent(ctx)

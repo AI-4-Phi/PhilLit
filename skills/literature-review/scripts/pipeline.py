@@ -1769,11 +1769,7 @@ def cmd_revision_publish(workdir, *, workspace=None, make: Callable | None = Non
         with pipeline_store._exclusive_lock(_publish_lock(w), 0):
             if pipeline_worker.worker_running(w):
                 return _refused("a pipeline worker is running for this review")
-            check = store.read_record("check")
-            review = f"literature-review-{name}.md"
-            store.write_record(pipeline_steps.INTENT_UNIT, inputs=dict(check["inputs"]),
-                               outputs={}, result={"review": review,
-                                                   "review_sha256": check["inputs"][review]})
+            pipeline_steps.write_intent(ctx, store.read_record("check"))
             render = pipeline_steps.step_render(ctx)
             if render["status"] != "ok":
                 return _refused("DOCX/PDF step refused: " + "; ".join(render["blocking"]),

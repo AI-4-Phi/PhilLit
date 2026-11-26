@@ -4,9 +4,11 @@
   ``intermediate_files/run-summary.md`` (atomic) and the record ``summary``.
   It is safe on every exit path and any number of times, and it never
   recreates a review folder that is gone.
-- ``publish_ready`` lists why Publish may not run (R5): the delivered files
-  must still be the checked ones, the DOCX/PDF built from the review, every
-  Deliver flag set, no worker running, and a ready summary on disk.
+- ``publish_ready`` lists why Publish may not run (R5): the check behind
+  the deliver-intent must still be clean and the same check, the delivered
+  files must still be the checked ones, the DOCX/PDF built from the review
+  and unchanged, every Deliver flag set, no worker running, and a ready
+  summary on disk.
 - ``step_publish`` writes the outcome file ``{"status": "publishing"}``,
   runs ``workdir.py publish``, and rewrites the outcome file with the result.
   After ``workdir.py publish`` has started it writes nothing inside the review
@@ -140,16 +142,22 @@ def read_outcome(workspace: Path, name: str) -> dict | None:
 # -------------------------------------------------------------------- publish
 
 
-def _relocated(ctx, rel: str) -> str:
-    return pipeline_summary.relocated_rel(ctx, rel)
-
-
 def publish_ready(ctx) -> list[str]:
     """[] when Publish may run; else every reason it may not.
+
+    The check is re-validated here, not trusted from Deliver: a ``check``
+    record must exist, be ok with no blocking finding, be the very record the
+    deliver-intent was written from (its identity), and today's checker code
+    must be the code the intent recorded. Every checked file must hold its
+    checked bytes at its one expected location (``checked_mismatches``).
+    The ``render`` record must be ok, built from the current review, and
+    every DOCX/PDF it lists must still have its recorded hash.
 
     A revision (``state["revision"]`` set, R8) has no split and no clean-up:
     those two flags are not asked for, and a checked file counts only at the
     path the revision's check read (nothing was relocated)."""
+    import pipeline_steps  # noqa: PLC0415 (lazy: it imports the heavy bib modules)
+
     reasons: list[str] = []
     try:
         state = ctx.store.load_state()
@@ -164,21 +172,38 @@ def publish_ready(ctx) -> list[str]:
         reasons.append("no deliver-intent record: Deliver has not started from a clean check")
     else:
         checked = intent.get("inputs") if isinstance(intent.get("inputs"), dict) else {}
-        for rel, digest in sorted(checked.items()):
-            here = {sha256_file(ctx.workdir / rel)}
-            if not revision:
-                here.add(sha256_file(ctx.workdir / _relocated(ctx, rel)))
-            if digest not in here:
-                reasons.append(f"{rel} changed after the clean check")
+        for bad in pipeline_steps.checked_mismatches(ctx, checked, revision):
+            reasons.append(f"{bad} changed after the clean check")
         res = intent.get("result") if isinstance(intent.get("result"), dict) else {}
         if res.get("review_sha256") != review_hash:
             reasons.append(f"{_review_rel(ctx)} differs from the text the clean check read")
+        check = _rec(ctx, "check")
+        cres = check.get("result") if isinstance((check or {}).get("result"), dict) else {}
+        if check is None:
+            reasons.append("no check record: nothing shows the delivered text was checked")
+        elif cres.get("step_status") != "ok" or cres.get("blocking"):
+            reasons.append("the check record is not clean")
+        elif pipeline_steps.check_identity(check) != res.get("check_sha256"):
+            reasons.append("the check record is not the clean check Deliver started from")
+        if pipeline_steps.checker_digest(ctx) != res.get("checker_digest"):
+            reasons.append("the checker code changed after the clean check")
 
     render = _rec(ctx, "render")
-    if render is not None:
-        res = render.get("result") if isinstance(render.get("result"), dict) else {}
-        if res.get("built_from") != review_hash:
+    rres = render.get("result") if isinstance((render or {}).get("result"), dict) else {}
+    if render is None:
+        reasons.append("no render record: the DOCX/PDF step has not run")
+    elif rres.get("step_status") != "ok":
+        reasons.append("the DOCX/PDF step did not end ok")
+    else:
+        if rres.get("built_from") != review_hash:
             reasons.append("the DOCX/PDF were not built from the current review")
+        outputs = render.get("outputs") if isinstance(render.get("outputs"), dict) else None
+        if outputs is None:
+            reasons.append("the render record lists no outputs")
+        else:
+            for rel, digest in sorted(outputs.items()):
+                if sha256_file(ctx.workdir / rel) != digest:
+                    reasons.append(f"{rel} changed after it was built")
 
     flags = state.get("flags") if isinstance(state.get("flags"), dict) else {}
     for flag in DELIVER_FLAGS:

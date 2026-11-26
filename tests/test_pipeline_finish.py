@@ -12,6 +12,7 @@ ROOT = Path(__file__).parent.parent
 SCRIPTS = ROOT / "skills" / "literature-review" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import pipeline_finish as fin  # noqa: E402
+import pipeline_steps as st  # noqa: E402
 import pipeline_worker  # noqa: E402
 import workdir as wd  # noqa: E402
 from pipeline_store import sha256_file  # noqa: E402
@@ -32,10 +33,16 @@ def ready(tmp_path):
                                ("literature-domain-1.bib", "intermediate_files/literature-domain-1.bib"),
                                (f"literature-{NAME}.bib", f"intermediate_files/literature-{NAME}-merged.bib"))}
     review_hash = sha256_file(ctx.workdir / review)
+    check = ctx.store.read_record("check")
+    assert check["result"]["step_status"] == "ok" and check["result"]["blocking"] == []
     ctx.store.write_record("deliver-intent", inputs=checked, outputs={},
-                           result={"review": review, "review_sha256": review_hash})
-    ctx.store.write_record("render", inputs={}, outputs={},
-                           result={"built_from": review_hash, "lines": {}})
+                           result={"review": review, "review_sha256": review_hash,
+                                   "checker_digest": st.checker_digest(ctx),
+                                   "check_sha256": st.check_identity(check)})
+    docx = write(ctx, f"literature-review-{NAME}.docx", "docx bytes")
+    ctx.store.write_record("render", inputs={},
+                           outputs={docx.name: sha256_file(docx)},
+                           result={"step_status": "ok", "built_from": review_hash, "lines": {}})
     assert fin.step_summary(ctx, outcome="ready", reason=None)["status"] == "ok"
     return ctx
 
@@ -102,6 +109,100 @@ def test_publish_ready_original_path_still_accepted(tmp_path):
     assert fin.publish_ready(ctx) == []
 
 
+def test_publish_ready_one_expected_location_per_checked_file(tmp_path):
+    """The relocated copy differs while the original still holds the checked
+    bytes: the file at the relocated path is the one delivered, so refused."""
+    ctx = ready(tmp_path)
+    moved = ctx.workdir / "intermediate_files" / "literature-domain-1.bib"
+    (ctx.workdir / "literature-domain-1.bib").write_bytes(moved.read_bytes())
+    moved.write_text(moved.read_text(encoding="utf-8") + "% other\n", encoding="utf-8")
+    assert fin.publish_ready(ctx) == ["literature-domain-1.bib changed after the clean check"]
+
+
+def _add_checked(ctx, rel, digest):
+    rec = ctx.store.read_record("deliver-intent")
+    ctx.store.write_record("deliver-intent", inputs=dict(rec["inputs"], **{rel: digest}),
+                           outputs={}, result=rec["result"])
+
+
+def test_publish_ready_recorded_missing_must_be_missing_at_both_paths(tmp_path):
+    ctx = ready(tmp_path)
+    _add_checked(ctx, "literature-domain-3.bib", "missing")
+    assert fin.publish_ready(ctx) == []
+    write(ctx, "intermediate_files/literature-domain-3.bib", "@book{late, title={L}}\n")
+    assert fin.publish_ready(ctx) == ["literature-domain-3.bib changed after the clean check"]
+    (ctx.workdir / "intermediate_files" / "literature-domain-3.bib").unlink()
+    write(ctx, "literature-domain-3.bib", "@book{late, title={L}}\n")
+    assert fin.publish_ready(ctx) == ["literature-domain-3.bib changed after the clean check"]
+
+
+def test_publish_ready_needs_a_check_record(tmp_path):
+    ctx = ready(tmp_path)
+    ctx.store.drop_record("check")
+    assert fin.publish_ready(ctx) == [
+        "no check record: nothing shows the delivered text was checked"]
+
+
+@pytest.mark.parametrize("result", [
+    {"step_status": "blocked", "blocking": ["FAIL q"]},
+    {"step_status": "ok", "blocking": ["FAIL q"]},
+    {"step_status": "crashed", "blocking": []},
+])
+def test_publish_ready_needs_a_clean_check(tmp_path, result):
+    ctx = ready(tmp_path)
+    rec = ctx.store.read_record("check")
+    ctx.store.write_record("check", inputs=rec["inputs"], outputs={},
+                           result=dict(rec["result"], **result))
+    assert fin.publish_ready(ctx) == ["the check record is not clean"]
+
+
+def test_publish_ready_needs_the_same_check(tmp_path):
+    """A clean check that is not the one the deliver-intent was written
+    from (here: a later round) is refused."""
+    ctx = ready(tmp_path)
+    rec = ctx.store.read_record("check")
+    ctx.store.write_record("check", inputs=rec["inputs"], outputs={},
+                           result=dict(rec["result"], round=rec["result"]["round"] + 1))
+    assert fin.publish_ready(ctx) == [
+        "the check record is not the clean check Deliver started from"]
+
+
+def test_publish_ready_refuses_when_the_checker_code_changed(tmp_path):
+    ctx = ready(tmp_path)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in st.CHECKER_FILES:
+        (scripts / name).write_bytes((SCRIPTS / name).read_bytes())
+    ctx.scripts = scripts
+    assert fin.publish_ready(ctx) == []
+    lint = scripts / "lint_md.py"
+    lint.write_text(lint.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    assert fin.publish_ready(ctx) == ["the checker code changed after the clean check"]
+
+
+def test_publish_ready_needs_an_ok_render_record(tmp_path):
+    ctx = ready(tmp_path)
+    rec = ctx.store.read_record("render")
+    ctx.store.write_record("render", inputs={}, outputs=rec["outputs"],
+                           result=dict(rec["result"], step_status="blocked"))
+    assert fin.publish_ready(ctx) == ["the DOCX/PDF step did not end ok"]
+    ctx.store.drop_record("render")
+    assert fin.publish_ready(ctx) == ["no render record: the DOCX/PDF step has not run"]
+
+
+@pytest.mark.parametrize("how", ["replaced", "truncated", "deleted"])
+def test_publish_ready_refuses_a_changed_rendered_file(tmp_path, how):
+    ctx = ready(tmp_path)
+    docx = ctx.workdir / f"literature-review-{NAME}.docx"
+    if how == "replaced":
+        docx.write_text("other docx", encoding="utf-8")
+    elif how == "truncated":
+        docx.write_bytes(docx.read_bytes()[:3])
+    else:
+        docx.unlink()
+    assert fin.publish_ready(ctx) == [f"{docx.name} changed after it was built"]
+
+
 def test_publish_ready_review_changed(tmp_path):
     ctx = ready(tmp_path)
     review = ctx.workdir / f"literature-review-{NAME}.md"
@@ -114,7 +215,8 @@ def test_publish_ready_review_changed(tmp_path):
 
 def test_publish_ready_render_from_other_text(tmp_path):
     ctx = ready(tmp_path)
-    ctx.store.write_record("render", inputs={}, outputs={}, result={"built_from": "0" * 64})
+    ctx.store.write_record("render", inputs={}, outputs={},
+                           result={"step_status": "ok", "built_from": "0" * 64})
     assert fin.publish_ready(ctx) == ["the DOCX/PDF were not built from the current review"]
 
 
@@ -208,6 +310,8 @@ def test_publish_real_runner_writes_nothing_into_the_folder(tmp_path):
     ctx = local_ctx(tmp_path)
     scripts = tmp_path / "scripts"
     scripts.mkdir()
+    for name in st.CHECKER_FILES:           # the same checker code: the same digest
+        (scripts / name).write_bytes((SCRIPTS / name).read_bytes())
     (scripts / "workdir.py").write_text(
         "import json, shutil, sys, os\n"
         f"shutil.rmtree({str(ctx.workdir)!r})\n"
