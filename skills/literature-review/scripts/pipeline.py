@@ -66,7 +66,9 @@ Around ``decide`` sit the parts that touch the disk:
 - ``issue_units`` and ``complete_unit`` are the two ends of an agent unit.
 - The commands the front-door skill runs in the main session: ``anchor``
   (one named work's PDF, recorded in ``request.json``), ``start`` (prints the
-  workflow's args), ``outcome`` (what is on disk) and ``abandon``.
+  workflow's args), ``outcome`` (what is on disk), ``abandon``, and the
+  synchronous revision mode, ``revision-check`` and ``revision-publish``,
+  which never involve a worker or the workflow.
 
 State keys beyond those ``decide`` reads (all in ``state.json``): ``owner``
 (the run id), ``name``, ``workspace``, ``started_at``, ``phase``,
@@ -1433,12 +1435,13 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
 # -------------------------------------------------------------- commands
 #
 # The commands the front-door skill runs in the main session: anchor, start,
-# outcome and abandon. Each returns one
+# outcome, abandon, revision-check and revision-publish. Each returns one
 # dict, which main() prints as one JSON line; a refusal is
 # {"status": "refused", "error": ...}.
 
 PLUGIN_ROOT = _HERE.parent.parent.parent
 ABANDON_WAIT = 120.0
+REVISION_MARK = f"{pipeline_steps.INTERMEDIATE}/.phillit-revision"
 
 
 def _refused(error: str, **extra) -> dict:
@@ -1663,6 +1666,124 @@ def cmd_abandon(workdir, *, workspace=None, wait: float = ABANDON_WAIT, poll: fl
     return parsed
 
 
+def _revision_source(w: Path) -> str | None:
+    data = _read_json(w / REVISION_MARK)
+    of = data.get("revised_from") if isinstance(data, dict) else None
+    return of if isinstance(of, str) and of.strip() else None
+
+
+def cmd_revision_check(workdir, *, note: str, workspace=None,
+                       make: Callable | None = None) -> dict:
+    """``pipeline.py revision-check`` (R8, R12): References and the check of
+    a revised review, synchronously, in revision mode (the track-record bib,
+    ``intermediate_files/tier-overrides.md``, the domain bibs under
+    ``intermediate_files/``). Stores ``state["revision"]``.
+
+    ``workdir.py revise`` copies the delivered review's whole
+    ``intermediate_files/pipeline/``, so the state starts as the old run's:
+    its owner, flags, ``done`` and ``ready_to_publish`` are reset here, and
+    the old deliver-intent, render and summary records are dropped. The old
+    run's accepted assembler reports still count, so a year conflict or a
+    waiver the old review settled stays settled. ``make`` replaces
+    ``pipeline_steps.make_ctx`` in tests."""
+    w = Path(workdir)
+    if not w.is_dir():
+        return _refused(f"the review folder does not exist: {w.as_posix()}")
+    if not isinstance(note, str) or not note.strip():
+        return _refused("--note is empty: say what the revision changes and why")
+    w = w.resolve()
+    name = w.name
+    ws = (Path(workspace) if workspace is not None else Path.cwd()).resolve()
+    if pipeline_worker.worker_running(w):
+        return _refused("a pipeline worker is running for this review")
+    store = Store(w)
+    try:
+        with store.state_lock():
+            state = store.load_state()
+            state.update(owner=f"revision-{time.time_ns():x}", name=name,
+                         workspace=ws.as_posix(), worker_active=False, flags={},
+                         revision={"of": _revision_source(w), "note": note})
+            for key in ("done", "ready_to_publish", "action"):
+                state.pop(key, None)
+            counts = state.setdefault("step_counts", {})
+            for step in ("refs", "check"):
+                counts[step] = _int(counts.get(step)) + 1
+            for unit in (pipeline_steps.INTENT_UNIT, "render", "summary"):
+                store.drop_record(unit)
+            store.journal("revision_check", of=state["revision"]["of"])
+            store.save_state(state)
+    except StoreError as exc:
+        return _refused(f"the pipeline state is unreadable or locked: {exc}")
+    ctx = (make or pipeline_steps.make_ctx)(w, ws, name)
+    k = assemble_ok_rounds(ctx)
+    reports = [r for r in (accepted_report(ctx, f"assemble-{i}") for i in range(1, k + 1)) if r]
+    waivers = [x for r in reports for x in r.get("waived") or []]
+    refs = pipeline_steps.step_refs(ctx, counts["refs"], revision=True)
+    check = pipeline_steps.step_check(ctx, counts["check"], waivers, reports, revision=True)
+    status = {"ok": "clean", "blocked": "needs_fix"}.get(check["status"], "crashed")
+    if refs["status"] != "ok":
+        status = "crashed"
+    return {"status": status, "findings_path": _posix(w / pipeline_steps.FINDINGS_PATH),
+            "blocking": list(check["blocking"])}
+
+
+def cmd_revision_publish(workdir, *, workspace=None, make: Callable | None = None,
+                         publish_run: Callable | None = None) -> dict:
+    """``pipeline.py revision-publish`` (R8, R13): refuses unless the
+    revision's check is clean and current; then, under the publish lock,
+    the ``deliver-intent`` record from that check (no split: nothing moves),
+    DOCX/PDF, the ready summary (with its ``Revision of`` line), the
+    ``rendered_done`` flag, and the gated ``step_publish``. Nothing is written
+    after the publish starts. Returns ``reconcile_outcome``'s answer, or a
+    refusal. ``publish_run`` replaces the ``workdir.py publish`` runner in
+    tests."""
+    w = Path(workdir)
+    if not w.is_dir():
+        return _refused(f"the review folder does not exist: {w.as_posix()}")
+    w = w.resolve()
+    name = w.name
+    store = Store(w)
+    try:
+        state = store.load_state()
+    except StoreError as exc:
+        return _refused(f"the pipeline state is unreadable: {exc}")
+    if not isinstance(state.get("revision"), dict):
+        return _refused("no revision check has run: run revision-check first")
+    ws = (Path(workspace) if workspace is not None
+          else Path(state.get("workspace") or Path.cwd())).resolve()
+    ctx = (make or pipeline_steps.make_ctx)(w, ws, name)
+    if not pipeline_steps.check_is_clean_and_current(ctx, revision=True):
+        return _refused("the revision's check is not clean and current: fix what "
+                        "revision-check reported and run it again")
+    try:
+        with pipeline_store._exclusive_lock(_publish_lock(w), 0):
+            if pipeline_worker.worker_running(w):
+                return _refused("a pipeline worker is running for this review")
+            check = store.read_record("check")
+            review = f"literature-review-{name}.md"
+            store.write_record(pipeline_steps.INTENT_UNIT, inputs=dict(check["inputs"]),
+                               outputs={}, result={"review": review,
+                                                   "review_sha256": check["inputs"][review]})
+            render = pipeline_steps.step_render(ctx)
+            if render["status"] != "ok":
+                return _refused("DOCX/PDF step refused: " + "; ".join(render["blocking"]),
+                                blocking=list(render["blocking"]))
+            with store.state_lock():
+                s = store.load_state()
+                s.setdefault("flags", {})["rendered_done"] = True
+                store.journal("revision_ready")
+                store.save_state(s)
+            pipeline_finish.step_summary(ctx, outcome="ready", reason=None)
+            res = pipeline_finish.step_publish(ctx, run=publish_run)
+    except StoreError:
+        return _refused("a publish of this review is in progress")
+    if res.get("status") == "ok":
+        return pipeline_finish.reconcile_outcome(ws, name, w)
+    blocking = [str(b) for b in res.get("blocking") or []]
+    return _refused("Publish refused: " + ("; ".join(blocking) or "no reason given"),
+                    blocking=blocking)
+
+
 # ------------------------------------------------------------------- CLI
 
 
@@ -1722,6 +1843,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--wait", type=float, default=ABANDON_WAIT,
                    help="seconds to wait for the worker to end (default 120)")
 
+    p = sub.add_parser("revision-check", help="References and checks of a revised review")
+    p.add_argument("workdir")
+    p.add_argument("--note", required=True, help="what the revision changes and why")
+    p.add_argument("--workspace", default=None, help="default: the current directory")
+
+    p = sub.add_parser("revision-publish", help="DOCX/PDF, summary and publish of a revision")
+    p.add_argument("workdir")
+    p.add_argument("--workspace", default=None)
     return parser
 
 
@@ -1745,8 +1874,12 @@ def main(argv: list[str] | None = None) -> int:
                                skill_name=args.skill_name, workspace=args.workspace)
         elif args.command == "outcome":
             result = cmd_outcome(args.name, args.workspace)
-        else:
+        elif args.command == "abandon":
             result = cmd_abandon(args.workdir, wait=args.wait)
+        elif args.command == "revision-check":
+            result = cmd_revision_check(args.workdir, note=args.note, workspace=args.workspace)
+        else:
+            result = cmd_revision_publish(args.workdir, workspace=args.workspace)
     except Exception as exc:  # still one JSON line; exit 1 reads as a crash
         print(_dumps({"status": "crashed",
                       "error": f"pipeline.py crashed: {type(exc).__name__}: {exc}"}))

@@ -425,6 +425,14 @@ def test_abandon_cli_refuses_a_missing_folder(ws, home):
     assert data["status"] == "refused"
 
 
+@pytest.mark.parametrize("args", [["revision-check", "NOPE", "--note", "n"],
+                                  ["revision-publish", "NOPE"]])
+def test_revision_commands_print_one_line(ws, home, args):
+    args = [ws / "nope" if a == "NOPE" else a for a in args]
+    data = one_line(cli(ws, home, *args))
+    assert data["status"] == "refused" and "does not exist" in data["error"]
+
+
 def test_outcome_replaces_a_ready_summary_when_the_run_stopped(ws, home):
     w = ws / "reviews" / NAME
     pl.init_run(w, ws, NAME, topic="t")

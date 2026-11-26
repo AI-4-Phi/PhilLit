@@ -446,10 +446,13 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     split = _result(ctx, "split")
     render = _result(ctx, "render")
 
+    revision = state.get("revision") if isinstance(state.get("revision"), dict) else None
     report = {
         "name": ctx.name,
         "outcome": outcome,
         "reason": reason,
+        "revision": None if revision is None else {"of": revision.get("of"),
+                                                   "note": revision.get("note")},
         "named_works": _named_works(ctx, remaps),
         "anchors": _anchors(ctx, barrier),
         "gaps": None if gaps is None else {
@@ -817,6 +820,10 @@ def _md_agents(data: dict) -> list[str]:
 def render_markdown(data: dict) -> str:
     outcome, reason = data["outcome"], data["reason"]
     blocks = [f"# Run summary: {data['name']}"]
+    rev = data.get("revision")
+    if rev:
+        source = rev.get("of") or "a delivered review (its name was not recorded)"
+        blocks.append(f"Revision of {source}: {rev.get('note') or ''}".rstrip())
     if outcome in ("blocked", "stopped"):
         word = "Blocked" if outcome == "blocked" else "Stopped"
         blocks.append(f"{word}: {reason or 'no reason was recorded'}\n\n{CONTINUE_SENTENCE}")

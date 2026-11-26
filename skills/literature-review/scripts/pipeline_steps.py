@@ -709,19 +709,32 @@ def _merged_rel(ctx: Ctx) -> str:
     return f"literature-{ctx.name}.bib"
 
 
-def _domain_bib_rels(workdir: Path) -> list[str]:
-    """Every top-level ``literature-domain-*.bib``: a plain glob, so an oddly
-    named new bib still enters the check's manifest."""
-    return sorted(p.name for p in Path(workdir).glob(_DOMAIN_GLOB) if p.is_file())
+def _domain_bib_rels(workdir: Path, revision: bool = False) -> list[str]:
+    """Every ``literature-domain-*.bib`` at the top level (in a revision:
+    under ``intermediate_files/``, where Deliver put them), relative to the
+    folder: a plain glob, so an oddly named new bib still enters the check's
+    manifest."""
+    base = Path(workdir) / INTERMEDIATE if revision else Path(workdir)
+    prefix = f"{INTERMEDIATE}/" if revision else ""
+    return sorted(prefix + p.name for p in base.glob(_DOMAIN_GLOB) if p.is_file())
 
 
-def check_inputs(ctx: Ctx) -> dict[str, str]:
+def _overrides_rel(revision: bool = False) -> str:
+    return f"{INTERMEDIATE}/{OVERRIDES_PATH}" if revision else OVERRIDES_PATH
+
+
+def check_inputs(ctx: Ctx, revision: bool = False) -> dict[str, str]:
     """Path -> sha256 of every file a check reads (R5): the review, the merged
     bib, every domain bib, the override file, the evidence report and every
     full-text ``.txt``. Compared as a whole dict, so a new, deleted or
-    changed file all make a check stale."""
-    rels = [_review_rel(ctx), _merged_rel(ctx), *_domain_bib_rels(ctx.workdir),
-            OVERRIDES_PATH, EVIDENCE_REPORT_PATH,
+    changed file all make a check stale.
+
+    ``revision``: the check of a revised, delivered review (R8, R12). The bib
+    at ``literature-<name>.bib`` is then the track record, and the domain
+    bibs and ``tier-overrides.md`` are read under ``intermediate_files/``;
+    nothing else changes."""
+    rels = [_review_rel(ctx), _merged_rel(ctx), *_domain_bib_rels(ctx.workdir, revision),
+            _overrides_rel(revision), EVIDENCE_REPORT_PATH,
             *_rel_glob(ctx.workdir, FULLTEXT_DIR, ("*.txt",))]
     return manifest(ctx.workdir, rels)
 
@@ -878,10 +891,12 @@ def step_build(ctx: Ctx, title: str) -> StepResult:
 # ----------------------------------------------------------------------- refs
 
 
-def step_refs(ctx: Ctx, n: int) -> StepResult:
+def step_refs(ctx: Ctx, n: int, revision: bool = False) -> StepResult:
     """``generate_bibliography.py`` on the review and the merged bib (round
     ``n``; raw streams under ``refs-<n>``). Collisions are findings for
-    Check, not a failure of this step; a crash or a refusal is ``crashed``."""
+    Check, not a failure of this step; a crash or a refusal is ``crashed``.
+    In a revision the bib at the same path is the track record, which the
+    script reads as well (interfaces.md 8.17): only the record says so."""
     unit = "refs"
     ctx.store.journal("begin", unit=unit, round=n)
     review, merged = _review_rel(ctx), _merged_rel(ctx)
@@ -890,7 +905,7 @@ def step_refs(ctx: Ctx, n: int) -> StepResult:
                                          str(ctx.workdir / review), str(ctx.workdir / merged)])
     parsed = pipeline_parse.parse_bibliography(rc, out, err)
     result = dict(parsed)
-    result.update(returncode=rc, round=n, step_name=f"refs-{n}")
+    result.update(returncode=rc, round=n, step_name=f"refs-{n}", revision=revision)
     if parsed["status"] in ("ok", "needs_fix"):
         step = StepResult(status="ok", blocking=[], lines=dict(parsed["lines"]))
     else:
@@ -1045,24 +1060,25 @@ def _record_result(ctx: Ctx, unit: str) -> dict | None:
 
 
 def step_check(ctx: Ctx, n: int, waivers: list[dict],
-               assembler_reports: list[dict]) -> StepResult:
+               assembler_reports: list[dict], revision: bool = False) -> StepResult:
     """Lint, the telemetry checker and the quotation gate on the review and
     the merged bib (round ``n``: raw streams ``lint-<n>``, ``evidence-<n>``,
     ``quotes-<n>``). The record's ``inputs`` is ``check_inputs`` taken before
     the checkers ran; an input that changes while they run is a crash. Writes
-    ``findings.json``, the assembler's work list."""
+    ``findings.json``, the assembler's work list. ``revision``: the paths of
+    ``check_inputs(ctx, revision=True)``."""
     unit = "check"
     ctx.store.journal("begin", unit=unit, round=n)
     w = ctx.workdir
     review, merged = _review_rel(ctx), _merged_rel(ctx)
-    inputs = check_inputs(ctx)
+    inputs = check_inputs(ctx, revision)
     digest = checker_digest(ctx)
     result: dict = {"round": n, "checker_digest": digest, "lint": None, "evidence": None,
-                    "quotes": None, "advisory": [], "waivers_applied": []}
+                    "quotes": None, "advisory": [], "waivers_applied": [], "revision": revision}
 
     missing = [rel for rel in (review, merged, EVIDENCE_REPORT_PATH) if inputs[rel] == "missing"]
-    if not _domain_bib_rels(w):
-        missing.append(_DOMAIN_GLOB)
+    if not _domain_bib_rels(w, revision):
+        missing.append(f"{INTERMEDIATE}/{_DOMAIN_GLOB}" if revision else _DOMAIN_GLOB)
     if missing:
         blocking = [{"source": "checker", "finding": f"required input missing: {rel}",
                      "remedy": _R_CHECKER} for rel in missing]
@@ -1072,7 +1088,7 @@ def step_check(ctx: Ctx, n: int, waivers: list[dict],
     lint = {**pipeline_parse.parse_lint(rc, out, err), "returncode": rc}
     rc, out, err = ctx.run(f"evidence-{n}", [
         str(ctx.scripts / "check_evidence.py"), str(w / review), str(w / merged),
-        "--overrides", str(w / OVERRIDES_PATH)])
+        "--overrides", str(w / _overrides_rel(revision))])
     evidence = {**pipeline_parse.parse_check_evidence(rc, out, err), "returncode": rc}
     rc, out, err = ctx.run(f"quotes-{n}", [
         str(ctx.scripts / "check_quotes.py"), str(w / review), str(w / merged),
@@ -1086,7 +1102,7 @@ def step_check(ctx: Ctx, n: int, waivers: list[dict],
         waivers=waivers, assembler_reports=assembler_reports)
     result["waivers_applied"] = applied
     crashed = any(p["status"] == "crashed" for p in (lint, evidence, quotes))
-    if check_inputs(ctx) != inputs:
+    if check_inputs(ctx, revision) != inputs:
         crashed = True
         blocking.append({"source": "checker", "finding": "an input of the check changed "
                          "while the checkers ran", "remedy": _R_CHECKER})
@@ -1110,10 +1126,10 @@ def _close_check(ctx: Ctx, n: int, inputs: dict, result: dict, blocking: list[di
                       lines={"blocking": texts, "advisory": result["advisory"]})
 
 
-def check_is_clean_and_current(ctx: Ctx) -> bool:
+def check_is_clean_and_current(ctx: Ctx, revision: bool = False) -> bool:
     """The check record exists, ran clean with no blocking finding, was judged
     by today's checker code, and ``check_inputs`` recomputed now equals its
-    manifest exactly (R5)."""
+    manifest exactly (R5). ``revision``: with the revision's paths."""
     try:
         rec = ctx.store.read_record("check")
     except Exception:
@@ -1125,7 +1141,7 @@ def check_is_clean_and_current(ctx: Ctx) -> bool:
         return False
     if res.get("checker_digest") != checker_digest(ctx):
         return False
-    return rec.get("inputs") == check_inputs(ctx)
+    return rec.get("inputs") == check_inputs(ctx, revision)
 
 
 # ==================================================================== deliver

@@ -145,13 +145,18 @@ def _relocated(ctx, rel: str) -> str:
 
 
 def publish_ready(ctx) -> list[str]:
-    """[] when Publish may run; else every reason it may not."""
+    """[] when Publish may run; else every reason it may not.
+
+    A revision (``state["revision"]`` set, R8) has no split and no clean-up:
+    those two flags are not asked for, and a checked file counts only at the
+    path the revision's check read (nothing was relocated)."""
     reasons: list[str] = []
     try:
         state = ctx.store.load_state()
     except StoreError as exc:
         state = {}
         reasons.append(f"the state file is unreadable: {exc}")
+    revision = isinstance(state.get("revision"), dict)
     review_hash = sha256_file(ctx.workdir / _review_rel(ctx))
 
     intent = _rec(ctx, "deliver-intent")
@@ -160,7 +165,9 @@ def publish_ready(ctx) -> list[str]:
     else:
         checked = intent.get("inputs") if isinstance(intent.get("inputs"), dict) else {}
         for rel, digest in sorted(checked.items()):
-            here = {sha256_file(ctx.workdir / rel), sha256_file(ctx.workdir / _relocated(ctx, rel))}
+            here = {sha256_file(ctx.workdir / rel)}
+            if not revision:
+                here.add(sha256_file(ctx.workdir / _relocated(ctx, rel)))
             if digest not in here:
                 reasons.append(f"{rel} changed after the clean check")
         res = intent.get("result") if isinstance(intent.get("result"), dict) else {}
@@ -175,6 +182,8 @@ def publish_ready(ctx) -> list[str]:
 
     flags = state.get("flags") if isinstance(state.get("flags"), dict) else {}
     for flag in DELIVER_FLAGS:
+        if revision and flag in ("split_done", "cleanup_done"):
+            continue
         if not flags.get(flag):
             reasons.append(f"Deliver is not finished: {flag} is not set")
 
