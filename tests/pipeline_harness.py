@@ -270,12 +270,15 @@ class FakeSteps:
 # ------------------------------------------------------- inline worker
 
 
-def inline_ensure(w: Path, ws: Path, steps: FakeSteps, *, background=False, threads=None):
+def inline_ensure(w: Path, ws: Path, steps: FakeSteps, *, background=False, threads=None,
+                  ctx_factory=None):
     """An ``ensure_worker`` substitute that runs the worker in-process:
     inline (synchronously) or in a thread. It follows the real protocol: it
     checks the worker lock under the state lock, and in the thread case
-    waits until the worker holds its lock before it releases the state lock."""
+    waits until the worker holds its lock before it releases the state lock.
+    ``ctx_factory()`` gives the worker's context (default ``fake_ctx``)."""
     starts = []
+    make = ctx_factory or (lambda: fake_ctx(w, ws))
 
     def ensure(workdir, argv, *, cwd, store, env=None, log_path=None):
         run_id = argv[argv.index("--run") + 1]
@@ -287,7 +290,7 @@ def inline_ensure(w: Path, ws: Path, steps: FakeSteps, *, background=False, thre
                 pass
             else:
                 t = threading.Thread(target=pl.run_worker,
-                                     args=(fake_ctx(w, ws), run_id),
+                                     args=(make(), run_id),
                                      kwargs={"steps": steps.table()}, daemon=True)
                 t.start()
                 if threads is not None:
@@ -295,8 +298,202 @@ def inline_ensure(w: Path, ws: Path, steps: FakeSteps, *, background=False, thre
                 pw.wait_for(lambda: pw.worker_running(workdir) or not t.is_alive(),
                             timeout=10, poll=0.01)
                 return "started"
-        pl.run_worker(fake_ctx(w, ws), run_id, steps=steps.table())
+        pl.run_worker(make(), run_id, steps=steps.table())
         return "started"
 
     ensure.starts = starts
     return ensure
+
+
+# ------------------------------------------- real steps, simulated scripts
+
+FIX = Path(__file__).parent / "fixtures" / "pipeline"
+
+
+def fixture(case: str) -> tuple[str, str]:
+    """(stdout, stderr) of a captured fixture pair; a missing half is ""."""
+    out_p, err_p = FIX / f"{case}.out.txt", FIX / f"{case}.err.txt"
+    assert out_p.exists() or err_p.exists(), case
+    return (out_p.read_text(encoding="utf-8") if out_p.exists() else "",
+            err_p.read_text(encoding="utf-8") if err_p.exists() else "")
+
+
+def answer(case: str, rc: int = 0):
+    """A ScriptSim answer: ``text -> (rc, out, err)`` from a fixture."""
+    out, err = fixture(case)
+    return lambda text: (rc, out, err)
+
+
+class ScriptSim:
+    """An injected ``ctx.run`` / ``ctx.run_tool`` for the REAL step
+    functions: each wrapped script answers with captured output (the Task 2
+    fixtures or the same shapes) and does to the folder what the script
+    does: the gap pass writes its report, the barrier the evidence report,
+    assemble the review, dedupe the merged bib, the References step its
+    section, the split its files (backup first, the track record last).
+    Lint, the evidence checker and the quotation gate answer from the
+    review's current text (``lint``, ``evidence``, ``quotes``:
+    ``text -> (rc, out, err)``), so an assembler's edit can change them.
+    Raw streams are saved as the real runner saves them."""
+
+    def __init__(self, w: Path, name: str = NAME):
+        self.w, self.name = w, name
+        self.calls: list[tuple[str, str]] = []
+        self.argvs: list[list[str]] = []
+        self.lint = lambda text: (0, "", "")
+        self.evidence = answer("check_evidence_clean")
+        self.quotes = answer("quotes_clean")
+        self.dedupe_answer = None          # (out, err) instead of "No duplicates found"
+        self.verify = answer("verify_found")
+        self.before = {}                   # script name -> callable(argv), run first
+
+    def review_text(self) -> str:
+        try:
+            return (self.w / f"literature-review-{self.name}.md").read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    def __call__(self, step, argv):
+        argv = [str(a) for a in argv]
+        script = Path(argv[0]).name
+        self.calls.append((step, script))
+        self.argvs.append(argv)
+        if script in self.before:
+            self.before[script](argv)
+        handler = {
+            "acquire_fulltext.py": self._gaps, "evidence_barrier.py": self._barrier,
+            "assemble_review.py": self._assemble, "normalize_headings.py": self._headings,
+            "dedupe_bib.py": self._dedupe, "verify_paper.py": lambda a: self.verify(""),
+            "generate_bibliography.py": self._refs,
+            "lint_md.py": lambda a: self.lint(self.review_text()),
+            "check_evidence.py": lambda a: self.evidence(self.review_text()),
+            "check_quotes.py": lambda a: self.quotes(self.review_text()),
+            "split_delivery.py": self._split,
+        }.get(script)
+        assert handler is not None, f"unexpected command {step}: {argv}"
+        rc, out, err = handler(argv)
+        steps = self.w / PIPE / "steps"
+        steps.mkdir(parents=True, exist_ok=True)
+        for suffix, text in ((".out", out), (".err", err)):
+            with open(steps / f"{step}{suffix}", "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        return rc, out, err
+
+    def count(self, script: str) -> int:
+        return sum(1 for _, s in self.calls if s == script)
+
+    # --- the scripts
+
+    def _gaps(self, argv):
+        assert "--gaps" in argv
+        write_json(self.w / st.GAP_REPORT_PATH, {"entries": []})
+        return (0, *fixture("gaps_done"))
+
+    def _barrier(self, argv):
+        write_json(self.w / st.EVIDENCE_REPORT_PATH,
+                   {"status": "complete", "fulltext": {"status": "complete",
+                                                       "unbound_records": []}})
+        return (0, *fixture("barrier_complete"))
+
+    def _assemble(self, argv):
+        out_path, title = Path(argv[1]), argv[argv.index("--title") + 1]
+        sections = [Path(a) for a in argv[argv.index("--title") + 2:]]
+        body = "\n".join(p.read_text(encoding="utf-8") for p in sections)
+        write(out_path, f"---\ntitle: \"{title}\"\n---\n\n{body}")
+        rows = [f"Assembled {len(sections)} sections into {out_path.name}"]
+        sizes = [p.stat().st_size for p in sections]
+        rows += [f"  - {p.name} ({n:,} bytes)" for p, n in zip(sections, sizes)]
+        rows.append(f"Total: {sum(sizes):,} bytes")
+        return 0, "\n".join(rows) + "\n", ""
+
+    def _headings(self, argv):
+        return 0, "", "No heading changes needed.\n"
+
+    def _dedupe(self, argv):
+        merged = Path(argv[1])
+        bibs = [Path(a) for a in argv[argv.index("--evidence-report") + 2:]]
+        write(merged, "\n".join(b.read_text(encoding="utf-8") for b in bibs))
+        if self.dedupe_answer is not None:
+            return (0, *self.dedupe_answer)
+        return 0, "  No duplicates found\n", ""
+
+    def _refs(self, argv):
+        review = Path(argv[1])
+        text = review.read_text(encoding="utf-8").split("\n## References\n")[0].rstrip("\n")
+        review.write_text(text + "\n\n## References\n\nAuthor1x1, Ann. 2020. *Work 1 of domain "
+                          "1*. Press.\n", encoding="utf-8")
+        return 0, "", (f"Matched 1/12 BibTeX entries as cited\n  + author1x12020\n"
+                       f"Wrote ## References (1 entries) to {review}\n")
+
+    def _split(self, argv):
+        bib = Path(argv[1])
+        stem = bib.stem
+        backup = bib.parent / "intermediate_files" / f"{stem}-merged.bib"
+        annotated = bib.with_name(f"{stem}-annotated.bib")
+        notes = bib.with_name(f"research-notes-{self.name}.md")
+        data = bib.read_bytes()
+        if backup.exists() and annotated.exists():
+            return 2, (f"SPLIT-ERROR: {bib.name} was already split. Restore "
+                       f"intermediate_files/{backup.name} over it, then split again\n"), ""
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup.write_bytes(data)
+        annotated.write_bytes(data)
+        notes.write_text("# Research notes\n", encoding="utf-8")
+        bib.write_bytes(data)
+        summary = {"written": [bib.name, annotated.name, notes.name], "errors": [],
+                   "notices": [], "entries": 12, "research_blocks": 0, "domains": 2,
+                   "withheld_domains": 0, "backup": backup.name}
+        return 0, json.dumps(summary) + "\n", ""
+
+
+def real_ctx(w: Path, ws: Path, sim: ScriptSim, name: str = NAME):
+    """The context the real steps get: the simulator in place of every
+    subprocess."""
+    return st.Ctx(workdir=w, workspace=ws, name=name, store=ps.Store(w), scripts=SCRIPTS,
+                  run=sim, run_tool=sim)
+
+
+class RealSteps:
+    """The worker's REAL step table (``pipeline.default_steps``), logged.
+    ``wrap`` maps a step name to ``(real_step, ctx, args) -> StepResult``
+    for a test that interferes with one step."""
+
+    def __init__(self, wrap=None):
+        self.calls: list[str] = []
+        self.wrap = dict(wrap or {})
+
+    def table(self) -> dict:
+        out = {}
+        for name, fn in pl.default_steps().items():
+            def step(ctx, a, name=name, fn=fn):
+                self.calls.append(name)
+                if name in self.wrap:
+                    return self.wrap[name](fn, ctx, a)
+                return fn(ctx, a)
+            out[name] = step
+        return out
+
+
+class RealPublish:
+    """``pipeline_finish.step_publish`` with its real ``publish_ready`` gate;
+    only ``workdir.py publish`` is replaced, by a local-mode stand-in that
+    copies W to ``reviews/<name>/``, deletes W and prints publish's JSON."""
+
+    def __init__(self):
+        self.calls = 0        # Publish attempts (the gate ran)
+        self.runs = 0         # workdir.py publish calls (the gate passed)
+
+    def __call__(self, ctx):
+        self.calls += 1
+        return fin.step_publish(ctx, run=self._run)
+
+    def _run(self, ctx):
+        import shutil
+        self.runs += 1
+        dest = ctx.workspace / "reviews" / ctx.name
+        shutil.copytree(ctx.workdir, dest)
+        files = sum(1 for p in dest.rglob("*") if p.is_file())
+        shutil.rmtree(ctx.workdir)
+        return 0, json.dumps({"mode": "local", "state": "published",
+                              "published_to": f"reviews/{ctx.name}/", "files": files,
+                              "bytes": 0}, indent=2) + "\n", ""
