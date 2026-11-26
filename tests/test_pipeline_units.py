@@ -413,8 +413,33 @@ def test_init_run_keeps_records_and_flags_and_retries_failed_steps(rv):
     assert s["attempts"] == {"plan": 1, "outline": 0}
     assert store.read_record("plan") is not None
     assert store.read_record("barrier") is None and store.read_record("refs") is None
-    assert store.read_record("check") is not None          # a blocking check is no crash
+    assert store.read_record("check") is None      # any check that is not ok runs again
     assert fin.read_outcome(ws, NAME) is None
+
+
+def test_init_run_keeps_ok_refs_and_check_records(rv):
+    w, ws, run, ctx = rv
+    store = ps.Store(w)
+    store.write_record("check", inputs={}, outputs={}, result={"step_status": "ok"})
+    store.write_record("refs", inputs={}, outputs={}, result={"step_status": "ok"})
+    pl.init_run(w, ws, NAME)
+    assert store.read_record("check") is not None and store.read_record("refs") is not None
+
+
+def test_a_refs_record_that_is_not_ok_is_never_current(rv):
+    w, ws, run, ctx = rv
+    write(w / f"literature-review-{NAME}.md", "# R\n")
+    write(w / f"literature-{NAME}.bib", "")
+    FakeSteps().table()["refs"](ctx, {"n": 1})
+    with ps.Store(w).state_lock():
+        s = state(w)
+        s["checked_rounds"] = {"refs": 0}
+        ps.Store(w).save_state(s)
+    assert pl.gather_facts(ctx, state(w)).refs_current
+    rec = ps.Store(w).read_record("refs")
+    ps.Store(w).write_record("refs", inputs=rec["inputs"], outputs=rec["outputs"],
+                             result=dict(rec["result"], step_status="crashed"))
+    assert not pl.gather_facts(ctx, state(w)).refs_current
 
 
 def test_init_run_keeps_a_publishing_outcome(rv):

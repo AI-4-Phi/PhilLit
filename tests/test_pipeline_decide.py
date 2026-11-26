@@ -414,6 +414,17 @@ def test_missing_history_is_not_stuck():
     assert decide(st(fix_round=2, blocking_history=[]), f) == agents("Check", ["assemble-3"])
 
 
+@pytest.mark.parametrize("r", [0, 1, 3])
+def test_a_blocking_check_without_findings_never_reaches_deliver(r):
+    """Only a clean check leaves the Check loop: "blocking" with an empty
+    finding set is a terminal block, at every round."""
+    s = st(fix_round=r, attempts={f"assemble-{i}": 1 for i in range(1, r + 1)},
+           blocking_history=[[]] * (r + 1))
+    d = decide(s, checked(check="blocking", blocking=frozenset(), assemble_ok_rounds=r))
+    assert d == Decision(kind="blocked", phase="Check",
+                         reason="The check failed without reporting a finding.")
+
+
 def test_fix_round_above_limit_blocks():
     f = checked(check="blocking", blocking=frozenset({"a"}), assemble_ok_rounds=5)
     assert decide(st(fix_round=5), f).kind == "blocked"

@@ -239,6 +239,10 @@ def _check_loop(state, facts):
         return _blocked("Check", "A checker crashed, so the review cannot be shown to pass its checks.")
     if facts.check not in ("clean", "blocking"):
         return _blocked("Check", f"The check reported an unknown status {facts.check!r}.")
+    if facts.check == "blocking" and not facts.blocking:
+        # Only a clean check leaves the loop: a failed check with nothing to
+        # fix is no pass, and no assembler round can make it one.
+        return _blocked("Check", "The check failed without reporting a finding.")
 
     blocking = frozenset(facts.blocking) if facts.check == "blocking" else frozenset()
     try:
@@ -255,7 +259,7 @@ def _check_loop(state, facts):
             return _blocked("Check", f"The {unit} agent gave no valid report after {n} attempts.")
         return _agents("Check", [unit], [(unit, "retry")] if n >= 1 else [])
 
-    if not blocking:
+    if facts.check == "clean":
         return None
     count = len(blocking)
     if r >= MAX_FIX_ROUNDS:
@@ -372,8 +376,9 @@ NOTE_TEXT = {"retry": briefs.RETRY_NOTE, "broaden": briefs.BROADEN_NOTE,
 # A new start retries these deterministic steps when their record failed:
 # otherwise a barrier that exited nonzero, or a checker that crashed, would
 # block the review for good although the cause (a key, a tool) was fixed.
-RETRY_ON_START = {"barrier": ("blocked", "crashed"), "refs": ("crashed",),
-                  "check": ("crashed",)}
+# References and the check are retried after any result that is not "ok".
+RETRY_ON_START = {"barrier": ("blocked", "crashed")}
+RETRY_UNLESS_OK = ("refs", "check")
 
 
 class _Superseded(Exception):
@@ -902,7 +907,8 @@ def gather_facts(ctx, state: dict) -> Facts:
     write_ok = {n for n in sections if _unit_current(ctx, f"write-{n}")}
     k = assemble_ok_rounds(ctx)
     checked = state.get("checked_rounds") if isinstance(state.get("checked_rounds"), dict) else {}
-    refs_current = ctx.store.is_current("refs") and _int(checked.get("refs"), -1) >= k
+    refs_current = (_ok_record(ctx, "refs") and ctx.store.is_current("refs")
+                    and _int(checked.get("refs"), -1) >= k)
     check, blocking = _check_fact(ctx, _int(checked.get("check"), -1) >= k)
     outcome = None
     workspace = state.get("workspace")
@@ -1145,7 +1151,7 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
     fix rounds. An agent action still out is marked settled, so the new run's
     worker accepts what finished and re-issues only the rest under new
     attempt ids. Attempt counts of units without a record start again. A
-    failed barrier or a crashed refs or check record is dropped, so the step
+    failed barrier, or a refs or check record that is not ok, is dropped, so the step
     runs again. A ``refused`` outcome file is removed; a ``publishing`` one is
     kept for ``outcome`` to reconcile. ``launch`` (``{wrapper, agent_prefix,
     skill_name}``, from ``start``) is stored, so a later ``start`` can
@@ -1184,6 +1190,10 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
                 attempts[unit] = 0
         for unit, bad in RETRY_ON_START.items():
             if _result(_record(ctx, unit)).get("step_status") in bad:
+                store.drop_record(unit)
+                store.journal("dropped_on_start", unit=unit)
+        for unit in RETRY_UNLESS_OK:
+            if _record(ctx, unit) is not None and not _ok_record(ctx, unit):
                 store.drop_record(unit)
                 store.journal("dropped_on_start", unit=unit)
         outcome = pipeline_finish.read_outcome(workspace, name)
