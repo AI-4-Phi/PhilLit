@@ -178,3 +178,42 @@ def test_revision_check_refuses_an_empty_note(revised):
     res = pl.cmd_revision_check(w2, note="  ", workspace=ws, make=maker(sim_for(w2)))
     assert res["status"] == "refused"
     assert "revision" not in state(w2)
+
+
+def test_revision_commands_refuse_while_a_publish_holds_the_lock(revised):
+    ws, w2 = revised
+    sim = sim_for(w2)
+    before = state(w2)
+    with ps._exclusive_lock(pl._publish_lock(w2), 0):
+        out = pl.cmd_revision_check(w2, note=NOTE, workspace=ws, make=maker(sim))
+        assert out == {"status": "refused", "error": pl.PUBLISH_BUSY}
+        assert state(w2) == before and sim.calls == []
+    assert pl.cmd_revision_check(w2, note=NOTE, workspace=ws, make=maker(sim))["status"] == "clean"
+    with ps._exclusive_lock(pl._publish_lock(w2), 0):
+        res = pl.cmd_revision_publish(w2, workspace=ws, make=maker(sim))
+    assert res["status"] == "refused" and res["error"] == pl.PUBLISH_BUSY
+    assert ps.Store(w2).read_record("deliver-intent") is None
+
+
+def test_revision_publish_checks_again_under_the_lock(revised, monkeypatch):
+    """An edit that lands after the last check but before the publish lock
+    is taken is caught: the check is validated while the lock is held,
+    immediately before the intent is written."""
+    ws, w2 = revised
+    sim = sim_for(w2)
+    assert pl.cmd_revision_check(w2, note=NOTE, workspace=ws, make=maker(sim))["status"] == "clean"
+    real = pl._publish_lock_held
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def late_edit(workdir, timeout=0.0):
+        with real(workdir, timeout):
+            edit_prose(w2, "An edit that raced the publish.")
+            yield
+
+    monkeypatch.setattr(pl, "_publish_lock_held", late_edit)
+    res = pl.cmd_revision_publish(w2, workspace=ws, make=maker(sim))
+    assert res["status"] == "refused" and "not clean and current" in res["error"]
+    assert ps.Store(w2).read_record("deliver-intent") is None
+    assert fin.read_outcome(ws, NEW) is None

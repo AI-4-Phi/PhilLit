@@ -420,6 +420,41 @@ def test_abandon_reports_a_refusal_verbatim(started):
     assert w.is_dir()
 
 
+def test_abandon_refuses_while_a_publish_holds_the_lock(started):
+    w, ws, run = started
+    before = state(w)
+    stub = AbandonStub(w)
+    with ps._exclusive_lock(pl._publish_lock(w), 0):
+        out = pl.cmd_abandon(w, wait=1, poll=0.01, runner=stub)
+    assert out["status"] == "refused" and out["error"] == pl.PUBLISH_BUSY
+    assert stub.calls == [] and state(w) == before      # nothing written, still owned
+
+
+def test_abandon_refuses_a_review_that_was_published(started):
+    w, ws, run = started
+    import workdir as wd
+    dest = ws / "reviews" / NAME
+    (dest / wd.META_REL).parent.mkdir(parents=True)
+    (dest / wd.META_REL).write_text(json.dumps({"format": 1, "review_id": "r", "name": NAME,
+                                                "state": "published"}), encoding="utf-8")
+    fin.write_outcome(ws, NAME, {"status": "publishing", "name": NAME})
+    stub = AbandonStub(w)
+    out = pl.cmd_abandon(w, wait=1, poll=0.01, runner=stub)
+    assert out["status"] == "refused" and "published" in out["error"]
+    assert stub.calls == []
+    assert fin.read_outcome(ws, NAME)["status"] == "published"
+
+
+def test_start_refuses_while_a_publish_holds_the_lock(ws, home, monkeypatch):
+    monkeypatch.setattr(pl, "START_PUBLISH_WAIT", 0.05)
+    w = ws / "reviews" / NAME
+    with ps._exclusive_lock(pl._publish_lock(w), 0):
+        out = pl.cmd_start(w, topic="t", wrapper="run", agent_prefix="", skill_name="s",
+                           workspace=ws)
+    assert out["status"] == "refused" and out["error"].startswith(pl.PUBLISH_BUSY)
+    assert state(w) == {}
+
+
 def test_abandon_cli_refuses_a_missing_folder(ws, home):
     data = one_line(cli(ws, home, "abandon", ws / "nope"))
     assert data["status"] == "refused"

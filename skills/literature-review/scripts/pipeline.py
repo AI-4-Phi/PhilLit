@@ -86,12 +86,29 @@ assembler rounds when each last ran, so both run again after every round),
 ``ready_to_publish``, ``worker_active``, ``worker_restarts``,
 ``last_next_at``.
 
-Lock order: the worker lock first, then the state lock. ``ensure_worker``
-takes the state lock itself, so nothing calls it while holding that lock.
+Lock order: the worker lock first, then the state lock; the publish lock
+first, then the state lock. ``ensure_worker`` takes the state lock itself, so
+nothing calls it while holding that lock. Publish, ``start``, ``abandon``
+and the two revision commands all hold the publish lock, so none of them
+writes into the review while a publish runs.
 
-Residual, accepted: an agent of a superseded run can still write its output
-file late. The hash in the record then no longer matches, the unit is redone,
-and Publish cannot pass a stale check.
+Residuals, accepted:
+
+- Agent outputs have no attempt-scoped staging folder: the hooks locate a
+  researcher's bib by its final path. An agent of a superseded run that is
+  still alive can therefore write its output late. Records are hash-bound,
+  so the unit is redone and Publish cannot pass a stale check, and
+  ``workdir.py publish`` refuses when a file changes during its copy; but
+  in in-place mode a write by such an agent AFTER publish is possible and
+  is not prevented.
+- A superseded worker finishes the step it is in before it notices; a new
+  worker cannot start until the old one releases the worker lock.
+- The workflow script accepts a ``done`` it did not get from Python (a
+  fabricated one); ``pipeline.py outcome`` reports from disk.
+- ``workdir.py publish`` can go on after the ``next`` that started it was
+  killed. That is covered by reconciling the ``publishing`` outcome file
+  (``pipeline_finish.settle_publishing``) before any reply or retry, not by
+  moving the publish lock into ``workdir.py``.
 """
 
 from __future__ import annotations
@@ -1198,6 +1215,35 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
 # ----------------------------------------------------------------- start
 
 
+class PublishInProgress(StoreError):
+    """Another process holds this review's publish lock: a publish (or an
+    abandon, or a revision's check or publish) is in progress."""
+
+
+PUBLISH_BUSY = "a publish of this review is in progress"
+START_PUBLISH_WAIT = 2.0
+
+
+def _publish_lock(workdir: Path) -> Path:
+    return pipeline_store.lock_dir() / f"{pipeline_store.lock_key(Path(workdir))}.publish.lock"
+
+
+@contextlib.contextmanager
+def _publish_lock_held(workdir: Path, timeout: float = 0.0):
+    """Hold the review's publish lock for the block; PublishInProgress if
+    another process holds it after ``timeout`` seconds. Lock order: the
+    publish lock first, then the state lock, everywhere."""
+    entered = False
+    try:
+        with pipeline_store._exclusive_lock(_publish_lock(workdir), timeout):
+            entered = True
+            yield
+    except StoreError as exc:
+        if entered:
+            raise
+        raise PublishInProgress(PUBLISH_BUSY) from exc
+
+
 def _pointer_path(workdir: Path) -> Path:
     """Outside W: where ``next`` finds the workspace and name once publish
     has deleted W."""
@@ -1217,12 +1263,26 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
     dropped (not once Deliver has started: the clean-up moves the units'
     files by design, and the summary still reads their records). A
     failed barrier, or a refs or check record that is not ok, is dropped, so the step
-    runs again. A ``refused`` outcome file is removed; a ``publishing`` one is
-    kept for ``outcome`` to reconcile. ``launch`` (``{wrapper, agent_prefix,
-    skill_name}``, from ``start``) is stored, so a later ``start`` can
-    rebuild the step-runner's command without them."""
+    runs again. ``ready_to_publish`` is cleared: the new run's worker
+    recomputes it. A ``publishing`` outcome file is reconciled first
+    (``settle_publishing``: published when delivered, else interrupted); a
+    ``refused`` one is then removed, so the publish is tried again.
+    ``launch`` (``{wrapper, agent_prefix, skill_name}``, from ``start``) is
+    stored, so a later ``start`` can rebuild the step-runner's command
+    without them.
+
+    Everything happens under the publish lock, taken before the first
+    write: ``PublishInProgress`` when a publish holds it."""
     workdir, workspace = Path(workdir), Path(workspace)
+    with _publish_lock_held(workdir, START_PUBLISH_WAIT):
+        return _init_run_locked(workdir, workspace, name, topic=topic,
+                                target_length=target_length, launch=launch)
+
+
+def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target_length,
+                     launch) -> str:
     store = Store(workdir)
+    pipeline_finish.settle_publishing(workspace, name, lock_held=True)
     with store.state_lock():
         state = store.load_state()
         req = _read_json(workdir / REQUEST_PATH)
@@ -1240,6 +1300,7 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
         state.update(owner=run, name=name, workspace=workspace.resolve().as_posix(),
                      worker_restarts=0, worker_active=False)
         state.pop("done", None)
+        state.pop("ready_to_publish", None)
         if launch is not None:
             state["launch"] = dict(launch)
         state.setdefault("started_at", _now())
@@ -1307,14 +1368,32 @@ def _done_reply(action_id, status: str, summary_path, reason) -> dict:
             "summary_path": summary_path, "reason": reason}
 
 
-def _from_outcome(workspace: Path, name: str, workdir: Path, action_id) -> dict | None:
-    """A final outcome file (published or refused) as a ``done`` reply."""
+def _from_outcome(workspace: Path, name: str, workdir: Path, action_id, *,
+                  lock_held: bool = False) -> dict | None:
+    """A final outcome file (published or refused) as a ``done`` reply.
+
+    An outcome left at ``publishing`` is reconciled first
+    (``pipeline_finish.settle_publishing``): delivered means published. Not
+    delivered: under the publish lock (``lock_held``, or taken here without
+    waiting) the publish did not complete, which blocks until a new start;
+    while another process holds the lock a publish is in flight, and the
+    reply is ``wait``. Writes only the outcome file, outside W."""
+    settled = pipeline_finish.settle_publishing(workspace, name, lock_held=lock_held)
+    if settled == "busy":
+        try:
+            with _publish_lock_held(workdir):
+                settled = pipeline_finish.settle_publishing(workspace, name, lock_held=True)
+        except PublishInProgress:
+            return {"action": "wait", "id": _int(action_id), "phase": "Publish"}
     oc = pipeline_finish.read_outcome(workspace, name)
     status = (oc or {}).get("status")
     if status == "published":
         return _done_reply(action_id, "published",
                            _summary_path(workspace / "reviews" / name), None)
     if status == "refused":
+        if oc.get("interrupted"):
+            return _done_reply(action_id, "blocked", _summary_path(workdir),
+                               pipeline_finish.INTERRUPTED_REASON)
         pub = oc.get("publish") if isinstance(oc.get("publish"), dict) else {}
         return _done_reply(action_id, "blocked", _summary_path(workdir),
                            f"workdir.py publish refused: {pub.get('error')}")
@@ -1384,18 +1463,33 @@ def _copy_mismatch(ctx) -> bool:
         k in pub for k in ("changed_during_copy", "mismatched", "extra"))
 
 
-def _publish(workdir: Path, state: dict, publish: Callable | None) -> dict:
-    """Publish for the owner, under a publish lock so two ``next`` calls
-    cannot both publish. Nothing is written into W afterwards."""
+def _publish(workdir: Path, state: dict, publish: Callable | None, run_id: str) -> dict:
+    """Publish for the owner, under the publish lock, so two ``next`` calls
+    cannot both publish and no ``start``, ``abandon`` or revision command
+    runs meanwhile. Under that lock the outcome file is reconciled and the
+    state re-read under the state lock: only the current owner, ready to
+    publish, not done and with no worker running, goes on (else
+    ``superseded`` or the current answer). Nothing is written into W
+    afterwards."""
     ctx = _ctx_for(workdir, state)
     last_id = _int(state.get("next_id"))
-    lock = pipeline_store.lock_dir() / f"{pipeline_store.lock_key(workdir)}.publish.lock"
     run = publish or pipeline_finish.step_publish
+    store = Store(workdir)
     try:
-        with pipeline_store._exclusive_lock(lock, 0):
-            reply = _from_outcome(ctx.workspace, ctx.name, workdir, last_id)
+        with _publish_lock_held(workdir):
+            reply = _from_outcome(ctx.workspace, ctx.name, workdir, last_id, lock_held=True)
             if reply is not None:
                 return reply
+            with store.state_lock():
+                s = store.load_state()
+                if s.get("owner") != run_id:
+                    return SUPERSEDED
+                done = s.get("done")
+                if isinstance(done, dict) and done:
+                    return _done_reply(s.get("next_id"), str(done.get("status") or "blocked"),
+                                       _summary_path(workdir), done.get("reason"))
+                if not s.get("ready_to_publish") or pipeline_worker.worker_running(workdir):
+                    return _wait_reply(s)
             res = run(ctx)
             if res.get("status") != "ok" and _copy_mismatch(ctx):
                 res = run(ctx)
@@ -1408,7 +1502,6 @@ def _publish(workdir: Path, state: dict, publish: Callable | None) -> dict:
     if workdir.is_dir() and pipeline_finish.read_outcome(ctx.workspace, ctx.name) is None:
         # Refused before workdir.py ran (publish_ready): W is untouched, so
         # the block is stored and the summary rewritten as blocked.
-        store = Store(workdir)
         with store.state_lock():
             s = store.load_state()
             if s.get("owner") == state.get("owner"):
@@ -1473,20 +1566,31 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
     if reply is not None:
         return reply
     if todo == "publish":
-        return _publish(workdir, state, publish)
+        return _publish(workdir, state, publish, run_id)
 
-    def start() -> dict | None:
+    def may_spawn(s: dict) -> bool:
+        """Asked by ensure_worker under the state lock, before it spawns or
+        opens the worker log: still this run's, with work for a worker, and
+        no publish has begun."""
+        if s.get("owner") != run_id or s.get("ready_to_publish") or s.get("done"):
+            return False
+        if not workdir.is_dir():
+            return False
+        oc = pipeline_finish.read_outcome(Path(s.get("workspace") or "."), s.get("name") or "")
+        return (oc or {}).get("status") != "publishing"
+
+    def start():
         cwd = Path(state.get("workspace") or ".")
         r = ensure(workdir, worker_argv(workdir, run_id), cwd=cwd, store=store, env=env,
-                   log_path=workdir / WORKER_LOG)
+                   log_path=workdir / WORKER_LOG, may_spawn=may_spawn)
         if r == "exhausted":
             return _exhausted(store, workdir, run_id)
         if r == "failed":
             _mark_failed_start(store, run_id)
-        return None
+        return r if r == "refused" else None
 
     out = start()
-    if out is not None:
+    if isinstance(out, dict):
         return out
     before = (_int(state.get("next_id")), bool(state.get("ready_to_publish")))
 
@@ -1503,18 +1607,22 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
                 or (isinstance(action, dict) and not action.get("settled")))
 
     deadline = time.monotonic() + timeout
-    while not progressed() and time.monotonic() < deadline:
+    while out != "refused" and not progressed() and time.monotonic() < deadline:
         if not pipeline_worker.worker_running(workdir) and not progressed():
             out = start()
-            if out is not None:
+            if isinstance(out, dict):
                 return out
+            if out == "refused":
+                break
         time.sleep(max(0.0, min(poll, deadline - time.monotonic())))
 
+    if not workdir.is_dir():
+        return _gone_reply(workdir)
     reply, todo, state = _answer(store, workdir, run_id, None)
     if reply is not None:
         return reply
     if todo == "publish":
-        return _publish(workdir, state, publish)
+        return _publish(workdir, state, publish, run_id)
     return _wait_reply(state)
 
 
@@ -1543,10 +1651,6 @@ def run_script(argv: list, cwd) -> tuple[int, str, str]:
                           stderr=subprocess.PIPE)
     return (proc.returncode, proc.stdout.decode("utf-8", errors="replace"),
             proc.stderr.decode("utf-8", errors="replace"))
-
-
-def _publish_lock(workdir: Path) -> Path:
-    return pipeline_store.lock_dir() / f"{pipeline_store.lock_key(Path(workdir))}.publish.lock"
 
 
 def _work_key(item: dict) -> tuple:
@@ -1663,7 +1767,10 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     if topic is None and not (isinstance(stored_topic, str) and stored_topic.strip()):
         return _refused("a new review needs --topic")
 
-    run = init_run(w, ws, w.name, topic=topic, target_length=target_length, launch=launch)
+    try:
+        run = init_run(w, ws, w.name, topic=topic, target_length=target_length, launch=launch)
+    except PublishInProgress:
+        return _refused(f"{PUBLISH_BUSY}; run pipeline.py outcome to see how it ended")
     script = Path(__file__).resolve().relative_to(PLUGIN_ROOT).as_posix()
     next_command = " ".join([launch["wrapper"], shlex.quote(script), "next",
                              shlex.quote(w.as_posix()), "--run", shlex.quote(run),
@@ -1711,41 +1818,52 @@ def cmd_outcome(name: str, workspace=None, *, now: float | None = None) -> dict:
 def cmd_abandon(workdir, *, workspace=None, wait: float = ABANDON_WAIT, poll: float = 1.0,
                 runner: Callable | None = None) -> dict:
     """``pipeline.py abandon``: set the review aside with ``workdir.py
-    publish --abandon``. First the run is superseded (a new owner id), so the
-    workflow still driving it gets ``superseded`` and cannot start another
-    worker, and a running worker stops at its next owner check; then up to
-    ``wait`` seconds for the worker to end (refused if it does not), the
-    publish lock, and the call. Nothing is written into the folder after
-    it."""
+    publish --abandon``. The publish lock is taken first and held to the end
+    (refused while a publish holds it; a ``publishing`` outcome is
+    reconciled, and a review that was published is not abandoned). Then the
+    run is superseded (a new owner id), so the workflow still driving it
+    gets ``superseded`` and cannot start another worker, and a running
+    worker stops at its next owner check; then up to ``wait`` seconds for
+    the worker to end (refused if it does not), and the call. Nothing is
+    written into the folder after it."""
     w = Path(workdir)
     if not w.is_dir():
         return _refused(f"the review folder does not exist: {w.as_posix()}")
     store = Store(w)
-    ws = Path(workspace) if workspace is not None else None
     try:
-        with store.state_lock():
-            state = store.load_state()
-            if ws is None and state.get("workspace"):
-                ws = Path(state["workspace"])
-            if state:
-                previous = state.get("owner")
-                state["owner"] = f"abandon-{time.time_ns():x}"
-                state["worker_active"] = False
-                store.journal("abandon", previous_owner=previous)
-                store.save_state(state)
+        with _publish_lock_held(w):
+            return _abandon_locked(w, store, workspace, wait, poll, runner)
+    except PublishInProgress:
+        return _refused(PUBLISH_BUSY)
     except StoreError as exc:
         return _refused(f"the pipeline state is unreadable or locked: {exc}")
+
+
+def _abandon_locked(w: Path, store: Store, workspace, wait: float, poll: float,
+                    runner: Callable | None) -> dict:
+    ws = Path(workspace) if workspace is not None else None
+    state = store.load_state()
+    if ws is None and state.get("workspace"):
+        ws = Path(state["workspace"])
     ws = (ws or Path.cwd()).resolve()
+    name = state.get("name") or w.name
+    if pipeline_finish.settle_publishing(ws, name, lock_held=True) == "published" or (
+            pipeline_finish.read_outcome(ws, name) or {}).get("status") == "published":
+        return _refused("the review was published; there is nothing to abandon")
+    with store.state_lock():
+        state = store.load_state()
+        if state:
+            previous = state.get("owner")
+            state["owner"] = f"abandon-{time.time_ns():x}"
+            state["worker_active"] = False
+            store.journal("abandon", previous_owner=previous)
+            store.save_state(state)
     if not pipeline_worker.wait_for(lambda: not pipeline_worker.worker_running(w),
                                     timeout=wait, poll=poll):
         return _refused("a pipeline worker is still running for this review; it stops at its "
                         "next step, so run abandon again in a minute")
-    try:
-        with pipeline_store._exclusive_lock(_publish_lock(w), 0):
-            rc, out, err = (runner or run_script)(
-                [str(_HERE / "workdir.py"), "publish", "--abandon"], ws)
-    except StoreError:
-        return _refused("a publish of this review is in progress")
+    rc, out, err = (runner or run_script)(
+        [str(_HERE / "workdir.py"), "publish", "--abandon"], ws)
     parsed = pipeline_parse.parse_workdir(rc, out, err)
     if parsed.get("status") == "crashed":
         parsed = {**parsed, "returncode": rc, "stdout": out, "stderr": err}
@@ -1771,17 +1889,29 @@ def cmd_revision_check(workdir, *, note: str, workspace=None,
     the old deliver-intent, render and summary records are dropped. The old
     run's accepted assembler reports still count, so a year conflict or a
     waiver the old review settled stays settled. ``make`` replaces
-    ``pipeline_steps.make_ctx`` in tests."""
+    ``pipeline_steps.make_ctx`` in tests.
+
+    The whole command holds the publish lock, taken before its first write:
+    refused while a publish holds it."""
     w = Path(workdir)
     if not w.is_dir():
         return _refused(f"the review folder does not exist: {w.as_posix()}")
     if not isinstance(note, str) or not note.strip():
         return _refused("--note is empty: say what the revision changes and why")
     w = w.resolve()
-    name = w.name
     ws = (Path(workspace) if workspace is not None else Path.cwd()).resolve()
+    try:
+        with _publish_lock_held(w):
+            return _revision_check_locked(w, ws, note, make)
+    except PublishInProgress:
+        return _refused(PUBLISH_BUSY)
+
+
+def _revision_check_locked(w: Path, ws: Path, note: str, make: Callable | None) -> dict:
+    name = w.name
     if pipeline_worker.worker_running(w):
         return _refused("a pipeline worker is running for this review")
+    pipeline_finish.settle_publishing(ws, name, lock_held=True)
     store = Store(w)
     try:
         with store.state_lock():
@@ -1815,9 +1945,11 @@ def cmd_revision_check(workdir, *, note: str, workspace=None,
 
 def cmd_revision_publish(workdir, *, workspace=None, make: Callable | None = None,
                          publish_run: Callable | None = None) -> dict:
-    """``pipeline.py revision-publish`` (R8, R13): refuses unless the
-    revision's check is clean and current; then, under the publish lock,
-    the ``deliver-intent`` record from that check (no split: nothing moves),
+    """``pipeline.py revision-publish`` (R8, R13): under the publish lock,
+    taken before anything is written (refused while a publish holds it),
+    refuses unless the revision's check is clean and current, checked again
+    immediately before the ``deliver-intent`` record is written from that
+    check (no split: nothing moves); then
     DOCX/PDF, the ready summary (with its ``Revision of`` line), the
     ``rendered_done`` flag, and the gated ``step_publish``. Nothing is written
     after the publish starts. Returns ``reconcile_outcome``'s answer, or a
@@ -1838,13 +1970,15 @@ def cmd_revision_publish(workdir, *, workspace=None, make: Callable | None = Non
     ws = (Path(workspace) if workspace is not None
           else Path(state.get("workspace") or Path.cwd())).resolve()
     ctx = (make or pipeline_steps.make_ctx)(w, ws, name)
-    if not pipeline_steps.check_is_clean_and_current(ctx, revision=True):
-        return _refused("the revision's check is not clean and current: fix what "
-                        "revision-check reported and run it again")
     try:
-        with pipeline_store._exclusive_lock(_publish_lock(w), 0):
+        with _publish_lock_held(w):
             if pipeline_worker.worker_running(w):
                 return _refused("a pipeline worker is running for this review")
+            if pipeline_finish.settle_publishing(ws, name, lock_held=True) == "published":
+                return pipeline_finish.reconcile_outcome(ws, name, w)
+            if not pipeline_steps.check_is_clean_and_current(ctx, revision=True):
+                return _refused("the revision's check is not clean and current: fix what "
+                                "revision-check reported and run it again")
             pipeline_steps.write_intent(ctx, store.read_record("check"))
             render = pipeline_steps.step_render(ctx)
             if render["status"] != "ok":
@@ -1858,7 +1992,7 @@ def cmd_revision_publish(workdir, *, workspace=None, make: Callable | None = Non
             pipeline_finish.step_summary(ctx, outcome="ready", reason=None)
             res = pipeline_finish.step_publish(ctx, run=publish_run)
     except StoreError:
-        return _refused("a publish of this review is in progress")
+        return _refused(PUBLISH_BUSY)
     if res.get("status") == "ok":
         return pipeline_finish.reconcile_outcome(ws, name, w)
     blocking = [str(b) for b in res.get("blocking") or []]

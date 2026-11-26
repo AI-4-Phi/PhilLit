@@ -527,11 +527,50 @@ def test_init_run_keeps_stale_unit_records_once_deliver_has_started(rv):
     assert state(w)["attempts"]["plan"] == 1
 
 
-def test_init_run_keeps_a_publishing_outcome(rv):
+def _mark_delivered(dest):
+    import workdir as wd
+    (dest / wd.META_REL).parent.mkdir(parents=True, exist_ok=True)
+    (dest / wd.META_REL).write_text(json.dumps({"format": 1, "review_id": "r", "name": NAME,
+                                                "state": "published"}), encoding="utf-8")
+
+
+def test_init_run_reconciles_a_publishing_outcome_of_a_delivered_review(rv):
+    w, ws, run, ctx = rv
+    fin.write_outcome(ws, NAME, {"status": "publishing"})
+    _mark_delivered(ws / "reviews" / NAME)             # in place: W is the destination
+    pl.init_run(w, ws, NAME)
+    assert fin.read_outcome(ws, NAME)["status"] == "published"
+
+
+def test_init_run_clears_a_publishing_outcome_that_never_completed(rv):
+    """Nothing was delivered and no publish holds the lock: the publish did
+    not complete, and the new run tries it again."""
     w, ws, run, ctx = rv
     fin.write_outcome(ws, NAME, {"status": "publishing"})
     pl.init_run(w, ws, NAME)
-    assert fin.read_outcome(ws, NAME) == {"status": "publishing"}
+    assert fin.read_outcome(ws, NAME) is None
+
+
+def test_init_run_clears_ready_to_publish(rv):
+    w, ws, run, ctx = rv
+    with ps.Store(w).state_lock():
+        s = state(w)
+        s["ready_to_publish"] = True
+        ps.Store(w).save_state(s)
+    pl.init_run(w, ws, NAME)
+    assert "ready_to_publish" not in state(w)
+
+
+def test_init_run_refuses_while_a_publish_holds_the_lock(rv, monkeypatch):
+    w, ws, run, ctx = rv
+    monkeypatch.setattr(pl, "START_PUBLISH_WAIT", 0.05)
+    before = state(w)
+    request_before = (w / PIPE / "request.json").read_bytes()
+    with ps._exclusive_lock(pl._publish_lock(w), 0):
+        with pytest.raises(pl.PublishInProgress):
+            pl.init_run(w, ws, NAME, topic="another topic")
+    assert state(w) == before
+    assert (w / PIPE / "request.json").read_bytes() == request_before
 
 
 def test_init_run_settles_an_action_that_was_out(rv):

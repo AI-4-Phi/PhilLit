@@ -165,15 +165,18 @@ def _spawn(argv: list[str], *, cwd: Path, env: dict | None,
 
 
 def ensure_worker(workdir: Path, argv: list[str], *, cwd: Path, store,
-                  env: dict | None = None, log_path: Path | None = None) -> str:
+                  env: dict | None = None, log_path: Path | None = None,
+                  may_spawn: Callable[[dict], bool] | None = None) -> str:
     """Make sure one worker runs for workdir.
 
     Returns "running" (one already holds the lock), "started" (spawned and
     seen holding the lock, or exited with status 0 before it was seen: a
     worker with nothing to do finishes within one poll), "failed" (the child
-    exited nonzero, or did not take the lock within SPAWN_WAIT seconds) or
+    exited nonzero, or did not take the lock within SPAWN_WAIT seconds),
     "exhausted" (a restart is due and MAX_RESTARTS were already used; nothing
-    is spawned and the state is not changed).
+    is spawned and the state is not changed) or "refused" (``may_spawn``,
+    asked with the state read under the state lock, said no; nothing is
+    spawned, no log is opened and the state is not changed).
 
     The restart count is saved before the spawn, so a crash between the two
     cannot lose a restart.
@@ -183,6 +186,8 @@ def ensure_worker(workdir: Path, argv: list[str], *, cwd: Path, store,
         if worker_running(workdir):
             return "running"
         state = store.load_state()
+        if may_spawn is not None and not may_spawn(state):
+            return "refused"
         if state.get("worker_active") is True:
             restarts = int(state.get("worker_restarts", 0) or 0) + 1
             if restarts > MAX_RESTARTS:

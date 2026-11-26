@@ -495,10 +495,10 @@ def test_a_failed_spawn_counts_toward_the_restart_limit(review):
     w, ws, run = review
     calls = []
 
-    def ensure(workdir, argv, *, cwd, store, env=None, log_path=None):
+    def ensure(workdir, argv, *, cwd, store, env=None, log_path=None, may_spawn=None):
         calls.append(1)
         return pw.ensure_worker(workdir, [sys.executable, "-c", "raise SystemExit(3)"],
-                                cwd=cwd, store=store)
+                                cwd=cwd, store=store, may_spawn=may_spawn)
 
     done = pl.cmd_next(w, run, 0, ensure=ensure, timeout=10, poll=0.01)
     assert done["status"] == "blocked" and done["reason"] == pl.EXHAUSTED_REASON
@@ -649,6 +649,168 @@ def test_a_publish_ready_refusal_stores_the_block_and_a_blocked_summary(review):
     assert rec["result"]["outcome"] == "blocked"
     again = nxt(w, run, 5, ensure, publish)
     assert again["status"] == "blocked" and len(tries) == 1
+
+
+# --------------------------------------------- publish and ownership (F)
+
+
+def _to_ready(review):
+    """Drive the review to ready_to_publish without publishing it."""
+    w, ws, run = review
+    steps = FakeSteps()
+    for _ in range(12):                                 # the worker alone, settling by hand
+        pl.run_worker(fake_ctx(w, ws), run, steps=steps.table())
+        if state(w).get("ready_to_publish"):
+            break
+        play(w, default_agents())
+        with ps.Store(w).state_lock():
+            s = state(w)
+            s["action"]["settled"] = True
+            ps.Store(w).save_state(s)
+    assert state(w).get("ready_to_publish") and not pw.worker_running(w)
+    return inline_ensure(w, ws, steps)
+
+
+@pytest.mark.parametrize("change, expected", [
+    ({"owner": "someone-else"}, {"action": "superseded"}),
+    ({"ready_to_publish": False}, "wait"),
+    ({"done": {"status": "blocked", "reason": "Stopped by hand."}}, "done"),
+])
+def test_publish_rechecks_ownership_under_the_publish_lock(review, monkeypatch, change,
+                                                           expected):
+    """Between the answer that said "publish" and the publish lock, the run
+    lost its claim: nothing is published."""
+    w, ws, run = review
+    ensure = _to_ready(review)
+    real = fin.settle_publishing
+
+    def meanwhile(workspace, name, *, lock_held):
+        if lock_held:                                  # inside the publish lock
+            with ps.Store(w).state_lock():
+                s = state(w)
+                s.update(change)
+                ps.Store(w).save_state(s)
+        return real(workspace, name, lock_held=lock_held)
+
+    monkeypatch.setattr(fin, "settle_publishing", meanwhile)
+    publish = FakePublish()
+    r = nxt(w, run, 0, ensure, publish)
+    assert publish.calls == 0 and w.exists()
+    if isinstance(expected, dict):
+        assert r == expected
+    else:
+        assert r["action"] == expected
+
+
+def test_no_worker_is_spawned_for_a_run_that_lost_ownership(review):
+    """The owner changes between the answer and the spawn: ensure_worker
+    asks may_spawn under the state lock, spawns nothing and opens no log."""
+    w, ws, run = review
+    spawned = []
+
+    def ensure(workdir, argv, *, cwd, store, env=None, log_path=None, may_spawn=None):
+        with store.state_lock():
+            s = store.load_state()
+            s["owner"] = "a-newer-start"
+            store.save_state(s)
+        return pw.ensure_worker(workdir, argv, cwd=cwd, store=store, env=env,
+                                log_path=log_path, may_spawn=may_spawn)
+
+    import pipeline_worker
+    real_spawn = pipeline_worker._spawn
+    pipeline_worker._spawn = lambda *a, **k: spawned.append(a) or real_spawn(*a, **k)
+    try:
+        r = pl.cmd_next(w, run, 0, ensure=ensure, timeout=1, poll=0.01)
+    finally:
+        pipeline_worker._spawn = real_spawn
+    assert r == {"action": "superseded"}
+    assert spawned == [] and not (w / pl.WORKER_LOG).exists()
+
+
+def test_no_worker_is_spawned_into_a_folder_that_is_gone(review):
+    w, ws, run = review
+    import shutil
+
+    def ensure(workdir, argv, *, cwd, store, env=None, log_path=None, may_spawn=None):
+        shutil.rmtree(w)                               # publish deleted it meanwhile
+        return pw.ensure_worker(workdir, argv, cwd=cwd, store=store, env=env,
+                                log_path=log_path, may_spawn=may_spawn)
+
+    r = pl.cmd_next(w, run, 0, ensure=ensure, timeout=1, poll=0.01)
+    assert r["action"] == "done" and not w.exists()
+
+
+def test_no_worker_is_spawned_while_the_outcome_says_publishing(review):
+    w, ws, run = review
+    fin.write_outcome(ws, NAME, {"status": "publishing", "name": NAME})
+    spawned = []
+
+    def ensure(workdir, argv, *, cwd, store, env=None, log_path=None, may_spawn=None):
+        with store.state_lock():
+            ok = may_spawn(store.load_state())
+        spawned.append(ok)
+        return "refused" if not ok else "started"
+
+    with ps._exclusive_lock(pl._publish_lock(w), 0):      # a publish is in flight
+        r = pl.cmd_next(w, run, 0, ensure=ensure, timeout=0.2, poll=0.01)
+    assert r["action"] == "wait" and r["phase"] == "Publish"
+    assert spawned == [] or spawned == [False]
+    assert fin.read_outcome(ws, NAME) == {"status": "publishing", "name": NAME}
+
+
+def _mark_delivered(dest):
+    import workdir as wd
+    (dest / wd.META_REL).parent.mkdir(parents=True, exist_ok=True)
+    (dest / wd.META_REL).write_text(json.dumps({"format": 1, "review_id": "r", "name": NAME,
+                                                "state": "published"}), encoding="utf-8")
+
+
+def test_a_kill_right_after_a_local_publish_reads_published(review):
+    """workdir.py publish delivered the review and deleted W; the parent
+    next was killed before it rewrote the outcome file."""
+    w, ws, run = review
+    ensure = _to_ready(review)
+    import shutil
+    shutil.copytree(w, ws / "reviews" / NAME)
+    _mark_delivered(ws / "reviews" / NAME)
+    shutil.rmtree(w)
+    fin.write_outcome(ws, NAME, {"status": "publishing", "name": NAME})
+    publish = FakePublish()
+    r = nxt(w, run, 5, ensure, publish)
+    assert r["action"] == "done" and r["status"] == "published", r
+    assert publish.calls == 0 and not w.exists()
+    assert fin.read_outcome(ws, NAME)["status"] == "published"
+
+
+def test_a_publishing_outcome_with_the_review_delivered_is_published_not_retried(tmp_path):
+    """In place, W survives: next must not start a second workdir.py publish."""
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / NAME
+    w.mkdir(parents=True)
+    run = pl.init_run(w, ws, NAME, topic="t")
+    ensure = _to_ready((w, ws, run))
+    fin.write_outcome(ws, NAME, {"status": "publishing", "name": NAME})
+    _mark_delivered(w)
+    publish = FakePublish()
+    r = nxt(w, run, 0, ensure, publish)
+    assert r["action"] == "done" and r["status"] == "published"
+    assert publish.calls == 0
+    assert fin.read_outcome(ws, NAME)["status"] == "published"
+
+
+def test_an_interrupted_publish_blocks_until_a_new_start_retries_it(review):
+    w, ws, run = review
+    ensure = _to_ready(review)
+    fin.write_outcome(ws, NAME, {"status": "publishing", "name": NAME})
+    publish = FakePublish()
+    r = nxt(w, run, 0, ensure, publish)
+    assert r["action"] == "done" and r["status"] == "blocked"
+    assert r["reason"] == fin.INTERRUPTED_REASON and publish.calls == 0
+    assert fin.reconcile_outcome(ws, NAME, w)["status"] == "not_published"
+    new = pl.init_run(w, ws, NAME)
+    assert fin.read_outcome(ws, NAME) is None
+    r = nxt(w, new, 0, ensure, publish)
+    assert r["action"] == "done" and r["status"] == "published" and publish.calls == 1
 
 
 def test_a_missing_workdir_is_not_recreated(tmp_path):

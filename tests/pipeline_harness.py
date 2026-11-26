@@ -280,11 +280,13 @@ def inline_ensure(w: Path, ws: Path, steps: FakeSteps, *, background=False, thre
     starts = []
     make = ctx_factory or (lambda: fake_ctx(w, ws))
 
-    def ensure(workdir, argv, *, cwd, store, env=None, log_path=None):
+    def ensure(workdir, argv, *, cwd, store, env=None, log_path=None, may_spawn=None):
         run_id = argv[argv.index("--run") + 1]
         with store.state_lock():
             if pw.worker_running(workdir):
                 return "running"
+            if may_spawn is not None and not may_spawn(store.load_state()):
+                return "refused"
             starts.append(run_id)
             if not background:
                 pass

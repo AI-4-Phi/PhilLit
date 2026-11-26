@@ -20,6 +20,10 @@
   state, the journal or a record afterwards either.
 - ``reconcile_outcome`` is what ``pipeline.py outcome`` prints: what is on
   disk, read only, also when the review folder no longer exists.
+- ``settle_publishing`` rewrites an outcome file left at ``publishing``
+  (published when the destination holds the delivered review, else, under
+  the publish lock, an interrupted refusal), so no command replies from, or
+  retries over, an unreconciled publish.
 
 The outcome file lives outside the review folder, at
 ``<workspace>/.phillit/outcomes/<name>.json``.
@@ -290,6 +294,38 @@ def _delivered(dest: Path) -> bool:
     return workdir._delivered(dest)
 
 
+INTERRUPTED_REASON = "publish did not complete; starting the review again continues it"
+
+
+def settle_publishing(workspace: Path, name: str, *, lock_held: bool) -> str:
+    """Reconcile an outcome file left at ``publishing`` (a kill during or
+    right after ``workdir.py publish``) before anything replies or retries.
+    Returns "none" (the file is not at publishing), "published" (the
+    destination holds the delivered review: the file is rewritten as
+    published, so no second publish ever starts), "interrupted" (not
+    delivered, and the caller holds the publish lock, so no publish is in
+    flight: the file is rewritten as a refusal marked ``interrupted``, which
+    a new start clears), or "busy" (not delivered and the caller does not
+    hold the lock: a publish may be running; nothing is written). Writes
+    only the outcome file, which lives outside the review folder."""
+    workspace = Path(workspace)
+    outcome = read_outcome(workspace, name)
+    if (outcome or {}).get("status") != "publishing":
+        return "none"
+    dest = workspace / "reviews" / name
+    if dest.is_dir() and _delivered(dest):
+        write_outcome(workspace, name, {
+            **outcome, "status": "published", "destination": _destination(name),
+            "summary": f"reviews/{name}/{RUN_SUMMARY_PATH}",
+            "reconciled": "publish completed; its result was not recorded"})
+        return "published"
+    if not lock_held:
+        return "busy"
+    write_outcome(workspace, name, {**outcome, "status": "refused", "interrupted": True,
+                                    "publish": {"error": INTERRUPTED_REASON}})
+    return "interrupted"
+
+
 def _parse_time(value) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
@@ -341,6 +377,8 @@ def reconcile_outcome(workspace: Path, name: str, workdir: Path | None, *,
         if status == "refused":
             if dest.is_dir() and _delivered(dest):
                 return out("published", "the review was already delivered", publish=publish)
+            if outcome.get("interrupted"):
+                return out("not_published", INTERRUPTED_REASON)
             error = (publish or {}).get("error") if isinstance(publish, dict) else None
             return out("blocked", f"workdir.py publish refused: {error}", publish=publish)
 
