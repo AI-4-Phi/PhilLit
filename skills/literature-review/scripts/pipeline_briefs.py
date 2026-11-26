@@ -225,7 +225,9 @@ def _retracted_ok(v) -> str | None:
     return None
 
 
-# role -> (key -> checker); every key is required.
+# role -> (key -> checker); every key is required. Every role's report also
+# carries "attempt", the attempt id its brief gave (R11): a late report from
+# an older attempt of the same unit is never accepted.
 _SCHEMAS: dict[str, dict[str, Callable]] = {
     "researcher": {"bib_path": _str_ok, "sources": _count_ok,
                    "source_issues": _str_list_ok},
@@ -238,6 +240,8 @@ _SCHEMAS: dict[str, dict[str, Callable]] = {
                   "waived": _reason_list_ok, "bib_edits": _str_list_ok,
                   "retracted_status": _retracted_ok},
 }
+for _schema in _SCHEMAS.values():
+    _schema["attempt"] = _str_ok
 
 # role -> the report field naming the file the unit was asked to write.
 _PATH_FIELD = {"researcher": "bib_path", "planner": "plan_path",
@@ -262,12 +266,14 @@ def _same_file(a: str, b: str) -> bool:
 
 
 def validate_report(role: str, data: object, *,
-                    expected_output: str | None = None) -> list[str]:
+                    expected_output: str | None = None,
+                    expected_attempt: str | None = None) -> list[str]:
     """Errors in an agent's report; an empty list means it is valid.
 
     With ``expected_output``, the report's path field must name that same
     file: a schema-valid report that points at another unit's file is invalid.
-    The assembler's report has no path field. Extra keys are ignored.
+    The assembler's report has no path field. With ``expected_attempt``, the
+    report's ``attempt`` must equal it exactly. Extra keys are ignored.
     """
     if role not in _SCHEMAS:
         raise ValueError(f"unknown role: {role!r}")
@@ -296,18 +302,32 @@ def validate_report(role: str, data: object, *,
         if not _same_file(data[field], expected_output):
             errors.append(f"{field} names {data[field]!r}, not the file this "
                           f"unit was asked to write ({expected_output})")
+    if expected_attempt is not None and data["attempt"] != expected_attempt:
+        errors.append(f"attempt is {data['attempt']!r}, not this attempt's id "
+                      f"({expected_attempt}): the report is from another attempt")
     return errors
 
 
-def read_report(store, unit: str, role: str, *,
-                expected_output: str | None = None) -> dict | None:
-    """The unit's report when it exists, parses and is valid; otherwise None."""
+def load_report(store, unit: str) -> tuple[object, str | None]:
+    """(parsed JSON, None), or (None, why) when the file is missing or unparsable."""
     path = report_path(store, unit)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return json.loads(path.read_text(encoding="utf-8")), None
+    except FileNotFoundError:
+        return None, "no report file"
+    except (OSError, ValueError) as exc:
+        return None, f"the report file is unreadable: {exc}"
+
+
+def read_report(store, unit: str, role: str, *,
+                expected_output: str | None = None,
+                expected_attempt: str | None = None) -> dict | None:
+    """The unit's report when it exists, parses and is valid; otherwise None."""
+    data, _why = load_report(store, unit)
+    if data is None:
         return None
-    if validate_report(role, data, expected_output=expected_output):
+    if validate_report(role, data, expected_output=expected_output,
+                       expected_attempt=expected_attempt):
         return None
     return data
 

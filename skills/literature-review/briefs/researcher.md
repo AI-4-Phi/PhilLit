@@ -35,10 +35,10 @@ Write output to: `{output_path}`
 2. Your report, last, to `{report_path}`, in exactly this JSON shape:
 
 ```json
-{{"bib_path": "{output_path}", "sources": <the number of entries in your bibliography>, "source_issues": ["<source>: <what went wrong>"]}}
+{{"attempt": "{attempt}", "bib_path": "{output_path}", "sources": <the number of entries in your bibliography>, "source_issues": ["<source>: <what went wrong>"]}}
 ```
 
-In `source_issues` name each search source that failed or answered only in part, one string per source, for example `arXiv: partial (rate limited)`. Use an empty list when every source answered. The user sees these lines in the summary of the review, so say which source and what happened.
+Copy the attempt id `{attempt}` into `attempt` unchanged: it tells the pipeline that the report comes from this attempt and not from an earlier one. In `source_issues` name each search source that failed or answered only in part, one string per source, for example `arXiv: partial (rate limited)`. Use an empty list when every source answered. The user sees these lines in the summary of the review, so say which source and what happened.
 
 Write the report only after the bibliography is saved. It is how the pipeline learns that you finished: without a valid report the whole task counts as failed and is run again, whatever else is on disk. Your final message is not read.
 

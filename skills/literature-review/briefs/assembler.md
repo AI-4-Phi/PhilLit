@@ -65,6 +65,7 @@ Edit the review and the bibliography in place with the Edit tool, then write you
 
 ```json
 {{
+  "attempt": "{attempt}",
   "fixed": ["<one line for each fix>"],
   "left": [{{"finding": "<the finding line, verbatim>", "reason": "<why you left it>"}}],
   "waived": [{{"finding": "<the lint line, verbatim>", "reason": "<why it is a false positive>"}}],
@@ -73,7 +74,7 @@ Edit the review and the bibliography in place with the Edit tool, then write you
 }}
 ```
 
-Use an empty list where there is nothing to report. The user sees these lists in the summary of the review, so be exact. Write the report only after your edits are saved: without a valid report the whole task counts as failed and is run again, whatever else is on disk. Your final message is not read.
+Copy the attempt id `{attempt}` into `attempt` unchanged: it tells the pipeline that the report comes from this attempt and not from an earlier one. Use an empty list where there is nothing to report. The user sees these lists in the summary of the review, so be exact. Write the report only after your edits are saved: without a valid report the whole task counts as failed and is run again, whatever else is on disk. Your final message is not read.
 
 ## Boundaries
 

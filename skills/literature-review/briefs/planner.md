@@ -37,8 +37,10 @@ Number the domains 1, 2, 3 without gaps, in the order of the plan. The pipeline 
 3. Your report, last, to `{report_path}`, in exactly this JSON shape:
 
 ```json
-{{"plan_path": "{output_path}", "domains": <the number of domains>}}
+{{"attempt": "{attempt}", "plan_path": "{output_path}", "domains": <the number of domains>}}
 ```
+
+Copy the attempt id `{attempt}` into `attempt` unchanged: it tells the pipeline that the report comes from this attempt and not from an earlier one.
 
 Write the report only after the other two files are saved. It is how the pipeline learns that you finished: without a valid report the whole task counts as failed and is run again, whatever else is on disk. Your final message is not read.
 

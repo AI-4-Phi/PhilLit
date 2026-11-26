@@ -30,6 +30,7 @@ Write two files with the Write tool, in this order.
 
 ```json
 {{
+  "attempt": "{attempt}",
   "section_path": "{output_path}",
   "claims_checked": <the number of support lines>,
   "support_lines": ["<citekey> | <licensed field> | \"<the words in that field that support the claim>\""],
@@ -38,7 +39,7 @@ Write two files with the Write tool, in this order.
 }}
 ```
 
-Run your source check before you write the report. For every claim in the section that rests on a cited work, write one support line. The licensed field is one of `fulltext_file`, `abstract`, `sep_context`, `iep_context`, `note`, `title` or `user's description`, and the words are copied from that field. `claims_checked` equals the number of support lines. A claim you cannot support is cut from the section and listed in `unsupported_cut`; a claim you can support only in part is narrowed to what remains and listed in `narrowed`. Use an empty list when there is nothing to list. A count without its lines is not a source check: the pipeline treats the check as not run and runs the task again.
+Copy the attempt id `{attempt}` into `attempt` unchanged: it tells the pipeline that the report comes from this attempt and not from an earlier one. Run your source check before you write the report. For every claim in the section that rests on a cited work, write one support line. The licensed field is one of `fulltext_file`, `abstract`, `sep_context`, `iep_context`, `note`, `title` or `user's description`, and the words are copied from that field. `claims_checked` equals the number of support lines. A claim you cannot support is cut from the section and listed in `unsupported_cut`; a claim you can support only in part is narrowed to what remains and listed in `narrowed`. Use an empty list when there is nothing to list. A count without its lines is not a source check: the pipeline treats the check as not run and runs the task again.
 
 Write the report only after the section is saved. It is how the pipeline learns that you finished: without a valid report the whole task counts as failed and is run again, whatever else is on disk. Your final message is not read.
 

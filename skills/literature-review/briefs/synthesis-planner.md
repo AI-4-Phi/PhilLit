@@ -43,8 +43,10 @@ List every section of the review, the introduction and the conclusion included, 
 3. Your report, last, to `{report_path}`, in exactly this JSON shape:
 
 ```json
-{{"outline_path": "{output_path}", "sections": <the number of sections>}}
+{{"attempt": "{attempt}", "outline_path": "{output_path}", "sections": <the number of sections>}}
 ```
+
+Copy the attempt id `{attempt}` into `attempt` unchanged: it tells the pipeline that the report comes from this attempt and not from an earlier one.
 
 Write the report only after the other two files are saved. It is how the pipeline learns that you finished: without a valid report the whole task counts as failed and is run again, whatever else is on disk. Your final message is not read.
 

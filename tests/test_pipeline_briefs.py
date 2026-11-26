@@ -25,20 +25,20 @@ FORBIDDEN = ("phillit:", "phillit-run", "PHILLIT_ROOT", "hooks.json",
 # The exact placeholders each template expects (Task 8 builds these fields).
 PLACEHOLDERS = {
     "planner": {"workdir", "topic", "anchor_pdfs", "output_path",
-                "plan_json_path", "report_path", "attempt_note"},
+                "plan_json_path", "report_path", "attempt_note", "attempt"},
     "researcher": {"workdir", "domain_n", "domain_name", "focus",
                    "key_questions", "topic", "other_domains", "output_path",
-                   "report_path", "attempt_note"},
+                   "report_path", "attempt_note", "attempt"},
     "synthesis-planner": {"workdir", "topic", "target_length_line",
                           "bib_files", "plan_path", "override_lines",
                           "output_path", "outline_json_path", "report_path",
-                          "attempt_note"},
+                          "attempt_note", "attempt"},
     "writer": {"workdir", "section_heading", "outline_path", "bib_files",
                "override_lines", "output_path", "report_path",
-               "attempt_note"},
+               "attempt_note", "attempt"},
     "assembler": {"workdir", "round", "round_note", "review_path", "bib_path",
                   "findings_path", "conventions_path", "waivable_kinds",
-                  "report_path"},
+                  "report_path", "attempt"},
 }
 OPTIONAL = {"attempt_note", "round_note"}
 
@@ -244,15 +244,16 @@ def test_dispatch_prompt_researcher_needs_an_output_path():
 # --- report schemas -------------------------------------------------------------
 
 REPORTS = {
-    "researcher": {"bib_path": "/w/literature-domain-1.bib", "sources": 12,
+    "researcher": {"attempt": "research-1-1", "bib_path": "/w/literature-domain-1.bib", "sources": 12,
                    "source_issues": ["arXiv: partial (rate limited)"]},
-    "planner": {"plan_path": "/w/lit-review-plan.md", "domains": 4},
-    "synthesis-planner": {"outline_path": "/w/synthesis-outline.md", "sections": 5},
-    "writer": {"section_path": "/w/synthesis-section-2.md", "claims_checked": 2,
+    "planner": {"attempt": "plan-1", "plan_path": "/w/lit-review-plan.md", "domains": 4},
+    "synthesis-planner": {"attempt": "outline-1", "outline_path": "/w/synthesis-outline.md",
+                          "sections": 5},
+    "writer": {"attempt": "write-2-1", "section_path": "/w/synthesis-section-2.md", "claims_checked": 2,
                "support_lines": ['a | abstract | "words one"',
                                  'b | title | "words | two"'],
                "unsupported_cut": ["c - a claim"], "narrowed": []},
-    "assembler": {"fixed": ["year of x"],
+    "assembler": {"attempt": "assemble-1-1", "fixed": ["year of x"],
                   "left": [{"finding": "f", "reason": "r"}],
                   "waived": [{"finding": "g", "reason": "r"}],
                   "bib_edits": ["x: year 2017 -> 2018"],
@@ -269,7 +270,7 @@ def test_valid_report_has_no_errors(role):
 def test_empty_lists_are_valid(role):
     data = copy.deepcopy(REPORTS[role])
     for k, v in data.items():
-        if isinstance(v, list) and role != "writer":
+        if isinstance(v, list) and role != "writer" and k != "attempt":
             data[k] = []
     if role == "writer":
         data.update(claims_checked=0, support_lines=[], unsupported_cut=[], narrowed=[])
@@ -314,8 +315,38 @@ def test_wrong_types_are_reported():
 
 
 def test_planner_and_outline_reports_need_at_least_one():
-    assert pb.validate_report("planner", {"plan_path": "/p", "domains": 0})
-    assert pb.validate_report("synthesis-planner", {"outline_path": "/p", "sections": 0})
+    assert pb.validate_report("planner", {"attempt": "plan-1", "plan_path": "/p", "domains": 0})
+    assert pb.validate_report("synthesis-planner",
+                              {"attempt": "outline-1", "outline_path": "/p", "sections": 0})
+
+
+@pytest.mark.parametrize("role", pb.ROLES)
+def test_attempt_is_required_and_must_be_a_non_empty_string(role):
+    data = copy.deepcopy(REPORTS[role])
+    del data["attempt"]
+    assert any("attempt" in e for e in pb.validate_report(role, data))
+    for bad in ("", "  ", 3, None, ["x"]):
+        data["attempt"] = bad
+        assert any("attempt" in e for e in pb.validate_report(role, data)), bad
+
+
+@pytest.mark.parametrize("role", pb.ROLES)
+def test_expected_attempt_rejects_another_attempts_report(role):
+    data = REPORTS[role]
+    assert pb.validate_report(role, data, expected_attempt=data["attempt"]) == []
+    errors = pb.validate_report(role, data, expected_attempt=data["attempt"] + "0")
+    assert errors and any("attempt" in e for e in errors)
+    # an older attempt of the same unit
+    older = dict(data, attempt="x-1")
+    assert pb.validate_report(role, older, expected_attempt="x-2")
+
+
+@pytest.mark.parametrize("role", pb.ROLES)
+def test_template_report_shape_carries_the_attempt_and_says_to_copy_it(role):
+    text = (BRIEFS / f"{role}.md").read_text(encoding="utf-8")
+    out = text.split("## Output")[1].split("## Boundaries")[0]
+    assert '"attempt": "{attempt}"' in out
+    assert "Copy the attempt id `{attempt}` into `attempt` unchanged" in out
 
 
 def test_assembler_nested_shapes():
@@ -388,6 +419,21 @@ def test_read_report(store, workdir):
                           expected_output="/w/literature-domain-9.bib") is None
     assert pb.read_report(store, unit, "researcher",
                           expected_output=good["bib_path"]) == good
+    # expected attempt given: a late report of an older attempt is invalid
+    assert pb.read_report(store, unit, "researcher",
+                          expected_attempt="research-1-2") is None
+    assert pb.read_report(store, unit, "researcher",
+                          expected_attempt=good["attempt"]) == good
+
+
+def test_load_report_says_why(store):
+    data, why = pb.load_report(store, "plan")
+    assert data is None and why == "no report file"
+    path = pb.report_path(store, "plan")
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+    data, why = pb.load_report(store, "plan")
+    assert data is None and "unreadable" in why
 
 
 # --- side files -------------------------------------------------------------------
