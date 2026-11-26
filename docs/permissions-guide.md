@@ -65,10 +65,13 @@ therefore still load-bearing on their own.
   "Bash",            // All Bash commands (see safety layers below)
   "Edit(reviews/**)",   // Create and edit files in reviews/ and subdirectories
   "Edit(~/.local/state/phillit/reviews/**)",  // The local work folder: reviews run here, then publish into reviews/
-  "Skill(phillit:literature-review)",   // Main orchestration skill
-  "Skill(phillit:philosophy-research)"  // Academic search skill
+  "Skill(phillit:literature-review)",   // Front-door skill of the review
+  "Skill(phillit:philosophy-research)", // Academic search skill
+  "Workflow(phillit:review-pipeline)"   // The one workflow the review runs as
 ]
 ```
+
+**Why a `Workflow` rule?** The review runs as the plugin workflow `phillit:review-pipeline`. Without an allow rule the `Workflow` call goes through normal permission evaluation, and an interactive session is asked "Review dynamic workflow before running". A skill's `allowed-tools` cannot grant the rule, because the skill's turn ends when the workflow starts.
 
 **Why `Edit(reviews/**)` and no `Write(reviews/**)`?** Claude Code matches file permission checks against `Edit(path)` rules only — an `Edit` rule covers all file-editing tools (Write, Edit, NotebookEdit). A `Write(path)` rule is never consulted and triggers a startup warning in every session (verified in Claude Code 2.1.210). Earlier PhilLit versions shipped `Write(reviews/**)` alongside; `/phillit:setup` now removes it on re-run (`OBSOLETE_RULES` in `setup_workspace.py`).
 
@@ -98,7 +101,7 @@ With `Bash` in the allow list, safety comes from four layers:
 1. **Deny rules**: `sudo`, `dd`, `mkfs` are blocked unconditionally, as are file-tool writes to the evidence-tier ledgers
 2. **Ask rules**: `rm`, `rmdir` still require approval
 3. **Scoped writes**: file-editing tools are only auto-approved in `reviews/` and in the local work folder `~/.local/state/phillit/reviews/` (via `Edit(reviews/**)` and `Edit(~/.local/state/phillit/reviews/**)`)
-4. **Hook gates**: the PreToolUse/PostToolUse gates in the table below, which ship with the plugin and so apply even where no permission rules were merged — `.bib` validation and ledger write-protection
+4. **Hook gates**: the PreToolUse/PostToolUse gates in the table below, which ship with the plugin and so apply even where no permission rules were merged — `.bib` validation and write-protection for the ledgers and the pipeline's records
 
 Note what none of these reach: `Bash` is deliberately unenumerated, so anything a shell command does is outside all four layers. That is a considered trade (see "Why `Bash`" above), not an oversight, and it is why the ledger controls are described as incidence reduction rather than as a boundary.
 
@@ -111,25 +114,28 @@ Beyond permissions, `hooks/hooks.json` configures hooks that run automatically (
 | SessionStart (all events) | Session begins, resumes, clears, compacts | `setup-environment.sh` | Thin bootstrap: bridge `$PHILLIT_ROOT`/`$PHILLIT_UV` (and `$PHILLIT_ACTIVE` inside a workspace) into `$CLAUDE_ENV_FILE` |
 | PreToolUse (`Write`) | Before any Write tool call | `validate_bib_write.py` (via `fast_gate.sh`, needle `.bib`, then `phillit-run`) | Validate BibTeX before writing `.bib` files (deny with reasons) |
 | PreToolUse (`Bash`) | Before any Bash tool call | `block_background_bash.py` (via `fast_gate.sh`, needle `run_in_background`, then `phillit-run`) | Block `run_in_background` in subagents |
-| PreToolUse (`Agent`) | Before any Agent dispatch | `block_subagent_background_dispatch.py` (via `fast_gate.sh`, needle `subagent_type`, then `phillit-run`) | Set `run_in_background: false` on every dispatch of the four review agents (an omitted flag means background); no-op when `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` is set. Needs a CLI that accepts the added key (2.1.233, 2.1.267, 2.1.307 and 2.1.309 do; older ones are untested) |
-| PreToolUse (`Task`) | Before any Task dispatch | `block_subagent_background_dispatch.py` (same wiring) | Same guard for the Task-tool spelling of dispatch |
 | PreToolUse (`Write`) | Before any Write tool call | `block_ledger_write.py` (via `fast_gate.sh`, needle `_ledger-`, then `phillit-run`) | Refuse tool-writes to `enrichment_ledger-*.json` / `cleaning_ledger-*.json` — the evidence-tier attestation authority |
-| PreToolUse (`Edit`) | Before any Edit tool call | `block_ledger_write.py` (same wiring) | Same guard for the Edit-tool spelling; blocking needs PreToolUse, so this cannot live in the PostToolUse `Edit` row below |
-| PreToolUse (`NotebookEdit`) | Before any NotebookEdit tool call | `block_ledger_write.py` (same wiring) | Same guard for the third file-editing tool — the deny rules are written `Edit(...)`, which Claude Code applies to the whole Write/Edit/NotebookEdit family, but a hook matcher names one tool and so needs its own row |
+| PreToolUse (`Write`) | Before any Write tool call | `block_ledger_write.py` (same script; `fast_gate.sh` needle `pipeline`) | Refuse tool-writes to the pipeline's `records/`, `state.json` and `journal.jsonl` under `intermediate_files/pipeline/` — a record is what marks a unit as finished. Agents write only `reports/`, `plan.json` and `outline.json` there, which stay allowed |
+| PreToolUse (`Edit`) | Before any Edit tool call | `block_ledger_write.py` (same wiring) | Same two guards (each with its own `hooks.json` entry and needle) for the Edit-tool spelling; blocking needs PreToolUse, so this cannot live in the PostToolUse `Edit` row below |
+| PreToolUse (`NotebookEdit`) | Before any NotebookEdit tool call | `block_ledger_write.py` (same wiring) | Same two guards for the third file-editing tool — the deny rules are written `Edit(...)`, which Claude Code applies to the whole Write/Edit/NotebookEdit family, but a hook matcher names one tool and so needs its own row |
 | PostToolUse (`Edit`) | After any Edit tool call | `validate_bib_write.py` (via `fast_gate.sh`, needle `.bib`, then `phillit-run`) | Validate `.bib` files after edits (block with reasons) |
 | SubagentStop (no matcher) | After any subagent finishes | `subagent_stop_bib.sh` | Validate BibTeX, clean metadata: the stopping researcher's OWN bibs (named by `researcher_bibs.py` from its transcript: the dispatch prompt's `literature-domain-*.bib` plus every `.bib` it wrote with a file tool), in the review folder or as a stray in the workspace root (`literature-domain-*.bib` only, PhilLit's namespace; any other root `.bib` is treated as the user's own and never touched). Siblings still writing are left alone; when the owner cannot be told, every bib is processed and a `systemMessage` says so, and an own bib that is not on disk is reported the same way. Self-scopes via `.phillit` + `agent_type`, and additionally requires `jq` (absent → emits a `systemMessage` and SKIPS validation for the run), and an active review that `workdir.py resolve` locates (a resolver crash blocks; a resolver error, or a resolved folder that does not exist, emits a `systemMessage` and SKIPS validation for that researcher). The cleaning report goes out as `additionalContext` on the first pass only, since Claude Code continues the subagent's turn for it. A resumed pass (`stop_hook_active` true) still validates and cleans, but never blocks again and sends no report (a cleaner failure becomes a `systemMessage`) |
 
 ## Agent-Specific Configuration
 
-Agents specify `model` and `tools` in their frontmatter (see `agents/`):
+Agents specify `model`, `effort` and `tools` in their frontmatter (see `agents/`); none inherits a model. All are internal to the review workflow, which starts them by qualified name.
 
 | Agent | Model | Tools |
 |-------|-------|-------|
-| `domain-literature-researcher` | `sonnet` | Bash, Edit, Glob, Grep, Read, Write, WebFetch, WebSearch |
-| `synthesis-planner` | `inherit` | Glob, Grep, Read, Write |
-| `synthesis-writer` | `sonnet` | Glob, Grep, Read, Write |
 | `literature-review-planner` | `sonnet` | Read, Write |
+| `domain-literature-researcher` | `sonnet` | Bash, Edit, Glob, Grep, Read, Write, WebFetch, WebSearch |
+| `synthesis-planner` | `opus` | Glob, Grep, Read, Write |
+| `synthesis-writer` | `sonnet` | Glob, Grep, Read, Write |
+| `review-assembler` | `opus` | Read, Edit, Write, Grep, Glob |
+| `step-runner` | `sonnet` | Bash |
 
-**`permissionMode` does not apply in the plugin.** Each agent's frontmatter sets `permissionMode: acceptEdits`, but Claude Code ignores `permissionMode` (and `hooks` and `mcpServers`) in plugin subagents. In the plugin, every agent runs in the session's permission mode. Where that mode lets edits through at all (plan mode does not), the `Edit` rules that `/phillit:setup` merges approve an agent's file edits without a prompt (`Edit(reviews/**)`, `Edit(~/.local/state/phillit/reviews/**)`). The frontmatter stays because phillit-service vendors the agents as project agents (`engine/.claude/agents/`), where Claude Code honours it.
+The assembler has no shell, so a bib edit it makes goes through the `.bib` Write/Edit gates. The step-runner runs one `pipeline.py next` per turn; the broad `Bash` allow rule covers it, and its command may never be moved to the background.
+
+**`permissionMode` does not apply in the plugin.** Claude Code ignores `permissionMode` (and `hooks` and `mcpServers`) in plugin subagents, so no agent sets it. Every agent runs in the session's permission mode. Where that mode lets edits through at all (plan mode does not), the `Edit` rules that `/phillit:setup` merges approve an agent's file edits without a prompt (`Edit(reviews/**)`, `Edit(~/.local/state/phillit/reviews/**)`).
 
 Agents inherit the project-level `allow`/`deny`/`ask` rules from the workspace settings. The `Bash` allow rule is inherited by all subagents, so the `domain-literature-researcher` can run multi-line Bash scripts without prompts. The `deny` and `ask` rules are also inherited, maintaining safety.

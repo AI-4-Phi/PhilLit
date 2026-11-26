@@ -27,7 +27,7 @@ PhilLit is a multi-agent system that generates academic literature reviews for p
    ```
    /phillit:setup
    ```
-   `/phillit:setup` scaffolds the workspace (a `.phillit` marker, a `.env`, and merged permission rules). Add your API keys to the scratch `.env` (see `.env.example`), then request a review with `/phillit:literature-review`. Output lands in `reviews/<name>/` for you to inspect. Confirm the plugin loaded by typing `/` and checking that the `/phillit:*` commands appear. After editing plugin code, **restart the `claude` session** to reload it — the plugin is loaded at startup (a script or hook change also rebuilds the per-install venv on the next call if `pyproject.toml`/`uv.lock` changed).
+   `/phillit:setup` scaffolds the workspace (a `.phillit` marker, a `.env`, and merged permission rules). Add your API keys to the scratch `.env` (see `.env.example`), then request a review with `/phillit:literature-review`. It starts the `review-pipeline` workflow, so Claude Code 2.1.332 or later is required. Progress shows in `/workflows`; output lands in `reviews/<name>/` for you to inspect, and `intermediate_files/run-summary.md` there lists everything the run wants you to know. Confirm the plugin loaded by typing `/` and checking that the `/phillit:*` commands appear. After editing plugin code, **restart the `claude` session** to reload it — the plugin is loaded at startup (a script or hook change also rebuilds the per-install venv on the next call if `pyproject.toml`/`uv.lock` changed).
 
 ## What to Contribute
 
@@ -72,7 +72,7 @@ PRs are reviewed by the maintainers (Johannes Himmelreich and Marco Meyer). We a
 
 ## Architecture
 
-The phase-by-phase workflow procedure lives in `skills/literature-review/SKILL.md`; agent design patterns and rationale in `docs/ARCHITECTURE.md`. Read both before modifying agents or skills.
+The orchestration (a front-door skill, a thin workflow script and the Python pipeline behind it) and its rationale live in `docs/ARCHITECTURE.md`; the stage logic in the docstring of `skills/literature-review/scripts/pipeline.py`; the front-door procedure in `skills/literature-review/SKILL.md`. Read them before modifying agents, skills or the workflow. A change to a stage, a gate or a brief belongs in `pipeline*.py` or `skills/literature-review/briefs/` with a test, not in prose that a model is asked to follow.
 
 ## License
 

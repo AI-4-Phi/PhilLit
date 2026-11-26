@@ -53,10 +53,10 @@ evidence.
   across the review.** The per-work total bounds copyright exposure; the
   numbers are a judgment, not a measurement. Rejected: a per-quotation cap
   alone (no bound on many quotes from one paper); no cap.
-- **The Phase 6 quotation check is an accuracy gate on verbatim accuracy
+- **The quotation check is an accuracy gate on verbatim accuracy
   only.** A quotation attributed to a FULLTEXT work that is not in its text
   (after normalizing hyphenation, ligatures and quote marks) fails closed:
-  the orchestrator corrects or cuts it and reruns the check. Page numbers and
+  the assembler corrects or cuts it and reruns the check. Page numbers and
   caps are pragmatic, not gates: a quotation without a page number is fine
   when the page is unconfirmed (a page that is shown must be a confirmed
   one, and the fix is to drop it, never to cut the quote), and a cap overrun
@@ -64,10 +64,10 @@ evidence.
   three (pages and caps would cut accurate quotes); telemetry only (a
   misquotation is a fabrication).
   An uncited quotation is advisory too. When a licensed full text holds its
-  words, the gate names the work and page, and the orchestrator cites the
+  words, the gate names the work and page, and the assembler cites the
   work the words quote (none, if the match is by chance), so the quotation
   is checked; any other uncited span (mostly
-  quoted questions and scare quotes) is left to the orchestrator's
+  quoted questions and scare quotes) is left to the assembler's
   judgment. Rejected: blocking on every uncited span of 4+ words (70 lines
   in 27 of 43 delivered reviews, about half of them quoted questions; extra
   turns on most reviews). Accepted residual: an uncited misquotation of a
@@ -127,7 +127,7 @@ evidence.
   (each lost more right PDFs than wrong ones it removed).
 - **Paywalled copies: the user's own copies only, never a proxy or shadow
   library.** Routes: Zotero, a local PDF folder, open access, and a file
-  the user hands over (`--pdf PATH`; Human-in-the-Loop asks for a named
+  the user hands over (`--pdf PATH`; the review asks for a named
   work's PDF). `/phillit:setup` asks whether the user uses Zotero and
   whether they keep academic PDFs in a folder PhilLit may read; on consent
   it helps set each up (Zotero: enable the local API, check it answers) and

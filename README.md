@@ -39,7 +39,7 @@ PhilLit itself is free. Running it requires [Claude Code](https://docs.anthropic
 
 **What you need:**
 
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) — the AI coding tool that runs PhilLit
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), version 2.1.332 or later — the AI coding tool that runs PhilLit
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`jq`](https://jqlang.github.io/jq/download/) on your PATH — PhilLit runs its Python through `uv` and parses JSON with `jq`
 - A [Brave Search API key](https://brave.com/search/api/) (free tier) and, optionally, a [Semantic Scholar key](https://www.semanticscholar.org/product/api#api-key) for better search results
 
@@ -116,7 +116,8 @@ Prefer not to auto-merge settings? Add this to your own `.claude/settings.json` 
       "Read", "Grep", "Glob", "WebSearch", "WebFetch", "Bash",
       "Edit(reviews/**)",
       "Edit(~/.local/state/phillit/reviews/**)",
-      "Skill(phillit:literature-review)", "Skill(phillit:philosophy-research)"
+      "Skill(phillit:literature-review)", "Skill(phillit:philosophy-research)",
+      "Workflow(phillit:review-pipeline)"
     ],
     "ask": ["Bash(rm *)", "Bash(rmdir *)"]
   }
@@ -148,6 +149,7 @@ reviews/[topic]/
     ├── literature-domain-*.bib       # Per-domain BibTeX files
     ├── synthesis-outline.md          # Review structure
     ├── synthesis-section-*.md        # Individual sections
+    ├── run-summary.md                # What the run wants you to know: caveats, unverified works, checks
     └── task-progress.md              # Progress tracker
 ```
 

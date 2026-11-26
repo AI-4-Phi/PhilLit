@@ -2,37 +2,52 @@
 
 ## Plugin Packaging
 
-PhilLit ships as a Claude Code plugin, and this repository *is* the plugin: `.claude-plugin/` holds the manifest (`plugin.json`); `skills/`, `agents/`, and `hooks/` at the repo root are what Claude Code loads. When installed, everything is namespaced `phillit:` — skills are invoked as `/phillit:literature-review`, and subagents are spawned with `subagent_type: phillit:domain-literature-researcher` (the bare name fails).
+PhilLit ships as a Claude Code plugin, and this repository *is* the plugin: `.claude-plugin/` holds the manifest (`plugin.json`, which declares `engines.claude-code >= 2.1.332`, the version that runs plugin workflows); `skills/`, `agents/`, `hooks/` and `workflows/` at the repo root are what Claude Code loads. When installed, everything is namespaced `phillit:` — skills are invoked as `/phillit:literature-review`, the workflow is `phillit:review-pipeline`, and the workflow starts agents by qualified name (`agentType: phillit:domain-literature-researcher`; the bare name fails). phillit-service vendors the engine without the namespace, so the workflow script contains no `phillit:` literal: the agent prefix, the wrapper command and the plugin root reach it as `args`.
 
 All bundled Python runs through `bin/phillit-run`, which execs `uv run --locked` against the repo's `pyproject.toml`/`uv.lock` in a per-install venv. Hooks are wired in `hooks/hooks.json` and marker-gated: the intrusive ones no-op unless the working directory is a PhilLit workspace (a `.phillit/` directory created by `/phillit:setup`). See `CLAUDE.md` ("Hooks and Python") for the wrapper and hook conventions.
 
-## Orchestration: Skill-Based Design
+## Orchestration: a front-door skill and a workflow
 
-The literature review workflow is coordinated by the `literature-review` skill (`skills/literature-review/SKILL.md`), which runs in the main conversation context.
-
-**Why a skill, not a subagent?**
-- Subagents cannot spawn other subagents (Claude Code constraint)
-- The orchestrator needs to invoke multiple specialized subagents via the Agent tool
-- Skills run in main conversation context, which has Agent tool access
-- This enables: skill → Agent tool → specialized subagents
-
-**Architecture**:
 ```
 User request
     ↓
-/phillit:literature-review skill (main conversation, has Agent access)
-    ↓ Agent tool
-    ├── literature-review-planner (subagent)
-    ├── domain-literature-researcher ×N (subagents)
-    ├── synthesis-planner (subagent)
-    └── synthesis-writer ×N (subagents)
+/phillit:literature-review   skill, main conversation
+    checks, review folder, named works, its few questions (before the workflow starts)
+    ↓ Workflow tool
+workflows/review-pipeline.js   thin script: loop on `pipeline.py next`
+    ↓ step-runner agent: one `pipeline.py next` per turn, returns its JSON line
+    ↓ the agents the answer names, in parallel
+    ├── literature-review-planner
+    ├── domain-literature-researcher ×N
+    ├── synthesis-planner
+    ├── synthesis-writer ×M
+    └── review-assembler (fix rounds)
+
+pipeline.py worker   detached, one per review folder
+    gap texts, evidence barrier, tier overrides, build, references,
+    checks, deliver, summary, publish
 ```
 
-Specialized subagents (in `agents/`) are invoked via the Agent tool and cannot themselves invoke other subagents.
+The stages, as the workflow's phases: Plan, Research, Evidence, Outline, Write, Build, Check, Deliver, Publish. Older names in code and conventions map onto them: "Phase 3-to-4" is the boundary between Research and Outline, where the Evidence stage runs; "Phase 6" is Build through Publish.
 
-## Design Pattern: Multi-File-Then-Assemble
+**Why a workflow.** Fan-out, waiting, retry limits and resume are code, not prose a model has to follow. The model keeps the parts that need judgment: planning, searching, annotating, writing, fixing prose. Subagents cannot spawn subagents, so the fan-out belongs to the workflow.
 
-This workflow uses a consistent architectural pattern for computationally intensive phases: **multiple agents write to separate files, then the orchestrating skill assembles the final output**.
+**Why the script is thin.** The script has no shell, no filesystem and no `import`, so anything it branches on reaches it through a model's relay. It therefore decides nothing that matters for accuracy. `pipeline.py` owns the stage order, resume, retries, loop limits, every command line, every brief, every gate, the summary and the publish, all under pytest. The script's one job is to ask `next`, do what the answer says and ask again.
+
+**Why a skill in front.** A workflow cannot ask the user anything once it runs. The skill asks its few questions (PDFs for named works that could not be fetched; resuming an abandoned review or a concurrent active one, when they apply) before the workflow starts. A review asks nothing afterwards.
+
+**Records, not file existence.** `pipeline.py` keeps `intermediate_files/pipeline/` (`state.json`, `journal.jsonl`, `records/`, `reports/`, `steps/` with every wrapped command's raw output). A record holds the hashes of its inputs and outputs, and a unit counts as done only while those bytes still match. An agent's valid report file, which its brief tells it to write last, is its completion marker: no valid report, no completed attempt, whatever else is on disk. A check counts only for the bytes it read, so an edit after a clean check makes it stale. The gates sit where the harm would happen: Deliver and Publish are functions of `pipeline.py` that re-read the records and refuse unless the check record is clean and current; no relayed status can make them run. A hook denies file-tool writes to the records, the state and the journal.
+
+**One worker, one lock.** Long stages (the barrier takes minutes) must not run inside a Bash call that could be moved to the background or time out. A detached worker holds an operating-system file lock for its lifetime, so "a worker is running" means "someone holds the lock": no pid file, no heartbeat, no takeover logic. `next` starts the worker when none runs, waits up to two minutes for it to reach the next agent stage or the end, and otherwise answers `wait`. A crashed worker is restarted at most three times, then the run is blocked with a summary. The worker never publishes by itself: Publish runs inside a `next` call from the review's current owner.
+
+**What makes `next` safe to repeat.**
+1. `next` answers only about the current action; a stale, repeated or invented `--settled` value changes nothing.
+2. Action ids count upward; an action issued but not settled is returned again with the same id and payload, and the script never starts one id's agents twice.
+3. State is read and written under a short exclusive lock, atomically, so two calls at once cannot both advance it.
+4. The latest `start` wins; a workflow from an earlier start is answered `superseded`.
+5. `done` in the script is a hint only: `pipeline.py outcome`, run by the main session, reports what is on disk (published, blocked, still running, or stopped without an owner).
+
+Every way a run can end writes `run-summary.md`, built by rule from records and report files; no model composes it. A review cut short is continued by starting the skill again, which finds the active review and lets `next` continue from the records. A revision of a delivered review does not use the workflow: the skill runs `pipeline.py revision-check` and `revision-publish` in the main session (`skills/literature-review/references/revising.md`).
 
 ## Philosophy-Research Skill
 
@@ -67,11 +82,11 @@ The `domain-literature-researcher` subagent uses the `philosophy-research` skill
 | `citation_context.py` | Shared SEP/IEP citation-context utilities | — |
 | `check_setup.py` | Environment verification | — |
 
-**Key benefit**: papers found via structured APIs are grounded at search time; the Phase 3-to-4 evidence barrier (`evidence_barrier.py`) then validates every domain bib and stamps each entry's `EVIDENCE-*` citability tier. The top tier, `EVIDENCE-FULLTEXT`, rests on a PDF that `acquire_fulltext.py` stored (for works the request names, in Phase 1, and for entries left without an abstract, before the barrier) and that the barrier checked against the entry; Phase 6's `check_quotes.py` checks every quotation from such a work against its text.
+**Key benefit**: papers found via structured APIs are grounded at search time; the evidence barrier (`evidence_barrier.py`) then validates every domain bib and stamps each entry's `EVIDENCE-*` citability tier. The top tier, `EVIDENCE-FULLTEXT`, rests on a PDF that `acquire_fulltext.py` stored (for works the request names, before the workflow starts, and for entries left without an abstract, before the barrier) and that the barrier checked against the entry; the Check stage's `check_quotes.py` checks every quotation from such a work against its text.
 
 ## Pattern Implementation
 
-### Phase 3: Parallel Domain Literature Search
+### Research: parallel domain literature search
 
 **Pattern**: Multiple researchers → Individual BibTeX files → Used by synthesis-planner
 
@@ -94,14 +109,14 @@ Each agent:
 - Papers verified at search time via APIs
 - Independent of other researchers
 
-Orchestrator:
-- Tracks completion in task-progress.md
+Pipeline:
+- A domain counts as done when its bib parses with entries and its report file is valid; one missing or invalid domain is re-run once, and a bib with fewer than five entries gets one broader run
 - All files used together by synthesis-planner
 - No explicit assembly needed (planner reads all)
-- Runs `acquire_fulltext.py --gaps`, then `evidence_barrier.py` once, after every domain has finished; Phase 4 starts only on a `complete` or `degraded` evidence report
+- Runs `acquire_fulltext.py --gaps`, then `evidence_barrier.py` once, after every domain has finished; the Outline stage starts only on a `complete` or `degraded` evidence report
 ```
 
-### Phase 4 & 5: Synthesis Planning and Section-by-Section Writing
+### Outline and Write: synthesis planning and section-by-section writing
 
 **Pattern**: Planner creates outline → Multiple writers → Individual section files → Assembled into draft
 
@@ -121,14 +136,14 @@ Each invocation:
 - Writes one complete section
 - Independent markdown file
 
-Orchestrator:
-- Tracks completion in task-progress.md
-- After all sections complete: run `assemble_review.py` (via `phillit-run`) to assemble synthesis-section-*.md into the final review
+Pipeline:
+- A section counts as done when its file has the outline's heading and its report file is valid; a writer whose source check did not run is re-run once, and blocks the review if it still did not
+- After all sections complete, Build runs `assemble_review.py` to assemble synthesis-section-*.md into the review; Check and the assembler's fix rounds follow, then Deliver and Publish
 ```
 
 ## Working directory
 
-A review works in `~/.local/state/phillit/reviews/<ws-key>/<name>/` and is published into the workspace's `reviews/<name>/` once, at the end of Phase 6 (or when abandoned), so a synced workspace sees one burst of new files instead of hours of rewrites. `skills/literature-review/scripts/workdir.py` is the one owner of the mode, the location, the pointer `reviews/.active-review` and the publish; its docstring carries the rules. `ws-key` is the workspace basename slug plus 16 hex of the sha256 of its resolved path, and only names the folder: ownership is proven by `intermediate_files/.phillit-review.json`. `PHILLIT_WORKDIR=inplace` keeps the review in `reviews/<name>/` throughout (phillit-service pins it). Local mode needs `Edit(~/.local/state/phillit/reviews/**)`; `init` falls back to in place when the rule is missing, and Phase 1's first Write is the empirical test (`workdir.py demote` on a denial).
+A review works in `~/.local/state/phillit/reviews/<ws-key>/<name>/` and is published into the workspace's `reviews/<name>/` once, at the end of the Publish stage (or when abandoned), so a synced workspace sees one burst of new files instead of hours of rewrites. `skills/literature-review/scripts/workdir.py` is the one owner of the mode, the location, the pointer `reviews/.active-review` and the publish; its docstring carries the rules. `ws-key` is the workspace basename slug plus 16 hex of the sha256 of its resolved path, and only names the folder: ownership is proven by `intermediate_files/.phillit-review.json`. `PHILLIT_WORKDIR=inplace` keeps the review in `reviews/<name>/` throughout (phillit-service pins it). Local mode needs `Edit(~/.local/state/phillit/reviews/**)`; `init` falls back to in place when the rule is missing, and the skill's first Write is the empirical test (`workdir.py demote` on a denial).
 
 Residuals, accepted:
 - Windows is unverified: the `~` form of the rule, the name-surrogate reparse-point test, and the path-length headroom (backlog card PL-12, "Verify the local work folder on Windows").
@@ -139,39 +154,51 @@ Residuals, accepted:
 
 ## File Organization
 
-**Final state** (after cleanup): see the tree in `skills/literature-review/SKILL.md`, Phase 6.
-
+**Final state** (after cleanup): the delivered file set in `README.md`, Output Structure.
 
 **During workflow** (in the working directory — `~/.local/state/phillit/reviews/<ws-key>/[project-name]/`, or `reviews/[project-name]/` in place):
 ```
 [workdir]/
-├── task-progress.md                      # State tracker (CRITICAL for resume)
+├── task-progress.md                      # Progress tracker: written by the first skill step, then by the pipeline worker; `workdir.py` reads it
 │
-├── lit-review-plan.md                    # Phase 2 output
+├── lit-review-plan.md                    # Plan output
 │
-├── literature-domain-1.bib               # Phase 3 outputs (BibTeX, multi-file)
+├── literature-domain-1.bib               # Research outputs (BibTeX, multi-file)
 ├── literature-domain-2.bib
 ├── literature-domain-3.bib
 ├── literature-domain-4.bib
 ├── literature-domain-5.bib
 ├── literature-domain-6.bib
 ├── literature-domain-7.bib
-├── intermediate_files/json/              # Phase 3: cleaning/enrichment ledgers, evidence_report.json
+├── intermediate_files/json/              # Evidence stage: cleaning/enrichment ledgers, evidence_report.json
+├── intermediate_files/briefs/            # One brief per agent attempt, written by pipeline.py
+├── intermediate_files/pipeline/          # state.json, journal.jsonl, records/, reports/, steps/, plan.json, outline.json (pipeline.py only; agents write reports/ and the two side files)
 │
-├── synthesis-outline.md                  # Phase 4 output
+├── synthesis-outline.md                  # Outline output
 │
-├── synthesis-section-1.md                # Phase 5 outputs (multi-file)
+├── synthesis-section-1.md                # Write outputs (multi-file)
 ├── synthesis-section-2.md
 ├── synthesis-section-3.md
 ├── synthesis-section-4.md
 ├── synthesis-section-5.md
-├── literature-[project-name].bib         # Phase 6: Aggregated BibTeX
-└── literature-review-[project-name].md   # Phase 6: Assembled with YAML frontmatter
+├── literature-[project-name].bib         # Build: aggregated BibTeX
+├── literature-review-[project-name].md   # Build: assembled with YAML frontmatter
+└── intermediate_files/run-summary.md     # Every way a run ends writes it (with run-report.json)
 
 
 skills/literature-review/
-├── SKILL.md                              # Orchestration skill (main entry point)
+├── SKILL.md                              # Front door: checks, review folder, named works, the one question, starts the workflow, shows the outcome
+├── references/revising.md                # Revision procedure (main session, no workflow)
+├── briefs/                               # One delegation-brief template per agent role (planner, researcher, synthesis-planner, writer, assembler)
 └── scripts/
+    ├── pipeline.py                       # The state machine (decide) and the CLI: anchor, start, next, worker, outcome, abandon, revision-check, revision-publish
+    ├── pipeline_store.py                 # State file, short lock, hash-bound records, journal
+    ├── pipeline_worker.py                # Detached worker, its OS file lock, restarts
+    ├── pipeline_parse.py                 # One pure parser per wrapped script; unknown output is a crash
+    ├── pipeline_briefs.py                # Brief filling, report schemas, planner side files
+    ├── pipeline_steps.py                 # One function per deterministic step; evaluate_blocking, check_is_clean_and_current
+    ├── pipeline_summary.py               # run-summary.md and run-report.json, composed by rule
+    ├── pipeline_finish.py                # Summary step, Publish, outcome file
     ├── assemble_review.py                # Assemble sections into final review
     ├── normalize_headings.py             # Normalize section/subsection heading numbering
     ├── dedupe_bib.py                     # Deduplicate and merge BibTeX (re-stamps tiers via --evidence-report)
@@ -187,12 +214,12 @@ skills/literature-review/
     ├── abstract_usability.py             # Is an abstract usable as evidence? (barrier helper, the screen behind EVIDENCE-ABSTRACT)
     ├── web_evidence.py                   # URL extraction, capture checks, existence (barrier helper, the EVIDENCE-WEB gate; owns the excluded-host policy — SEP + mirrors, IEP, NDPR, PhilPapers — which never earn EVIDENCE-WEB)
     ├── fulltext.py                       # PDF identity, page maps, text format, quote matching (owner behind EVIDENCE-FULLTEXT)
-    ├── acquire_fulltext.py               # Store a work's PDF: a shared repository, Zotero, PDF folder, open access, the service channel, or a user's file (Phase 1 anchors, Phase 3 gaps)
+    ├── acquire_fulltext.py               # Store a work's PDF: a shared repository, Zotero, PDF folder, open access, the service channel, or a user's file (anchors before the workflow, gaps in the Evidence stage)
     ├── fulltext_sources.py               # Full-text source logic: request builders, parsers, licence kinds, rule-15 order (owner; phillit-service imports it)
     ├── fulltext_channel.py               # The service full-text channel's request/response/closed file grammar (owner; used by acquire_fulltext.py)
-    ├── check_evidence.py                 # Phase 6 evidence-tier telemetry checker
-    ├── check_quotes.py                   # Phase 6 quotation gate for EVIDENCE-FULLTEXT works
-    ├── split_delivery.py                 # Phase 6: track-record bib, annotated bib, research notes
+    ├── check_evidence.py                 # Evidence-tier telemetry checker (Check stage)
+    ├── check_quotes.py                   # Quotation gate for EVIDENCE-FULLTEXT works (Check stage)
+    ├── split_delivery.py                 # Deliver: track-record bib, annotated bib, research notes
     ├── workdir.py                        # The review working directory: mode, location, the reviews/.active-review pointer, publish into reviews/
     ├── fault_lines.py                    # FLn.n definitions and substitution
     ├── research_notes.py                 # research @comment blocks -> Markdown
@@ -216,8 +243,7 @@ hooks/
 ├── subagent_stop_bib.sh                  # Validate researcher BibTeX and clean its metadata when a researcher stops
 ├── validate_bib_write.py                 # Validate .bib files as they are written and edited
 ├── block_background_bash.py              # Block run_in_background in subagents
-├── block_subagent_background_dispatch.py # Forces review-agent dispatch to the foreground
-├── block_ledger_write.py                 # Refuse file-tool writes to the attestation ledgers (ledger write-protection)
+├── block_ledger_write.py                 # Refuse file-tool writes to the attestation ledgers and to the pipeline's records, state and journal
 ├── bib_validator.py                      # BibTeX validation logic
 ├── bib_comments.py                       # NOT a hook — the one owner of the @comment/@string/@preamble block grammar (is_verbatim_block, comment_defects)
 ├── cleaning_marker.py                    # NOT a hook — the one owner of the METADATA_CLEANED marker grammar (marker_removed_fields, marker_type_changed, has_marker)
@@ -231,9 +257,14 @@ bin/
 .claude-plugin/
 └── plugin.json                           # Plugin manifest (bump version per release)
 
-agents/
+workflows/
+└── review-pipeline.js                    # The thin workflow script: loops on `pipeline.py next`, starts the agents it names
+
+agents/                                   # all internal to the workflow; all but step-runner read a brief and write a report file
 ├── literature-review-planner.md          # Decomposes research into domains
 ├── domain-literature-researcher.md       # Searches and produces BibTeX
 ├── synthesis-planner.md                  # Creates review outline
-└── synthesis-writer.md                   # Writes review sections
+├── synthesis-writer.md                   # Writes review sections
+├── review-assembler.md                   # Fixes what the checks report (no shell)
+└── step-runner.md                        # Runs one pipeline.py command, returns its line
 ```
