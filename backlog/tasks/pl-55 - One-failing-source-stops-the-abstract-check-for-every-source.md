@@ -4,6 +4,7 @@ title: One failing source stops the abstract check for every source
 status: To Do
 assignee: []
 created_date: '2026-11-26T13:22:00Z'
+updated_date: '2026-11-27T14:44:00Z'
 labels:
   - barrier
 dependencies: []
@@ -19,3 +20,9 @@ ordinal: 1900
 
 Scope: count consecutive failures per source, so that a dead source stops only its own probes. Consider letting the pipeline re-run the barrier once when the summary shows `corroboration_deadline` with transport failures (today's skill told the model to check and re-run; the workflow does not).
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-11-27: stays open. Directions to consider: fail gracefully per source (one source's outage must not demote works that other sources can attest), or at least retry with exponential backoff before the breaker trips.
+<!-- SECTION:NOTES:END -->
