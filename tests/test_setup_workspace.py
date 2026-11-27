@@ -258,6 +258,38 @@ def test_apply_merges_and_backs_up_existing_settings(tmp_path):
     assert "Bash" in settings["permissions"]["allow"]
 
 
+def _apply_on(tmp_path, settings=None):
+    plugin_root = tmp_path / "plugin"; plugin_root.mkdir()
+    (plugin_root / ".env.example").write_text("", encoding="utf-8")
+    ws = tmp_path / "ws"; (ws / ".claude").mkdir(parents=True)
+    path = ws / ".claude" / "settings.json"
+    if settings is not None:
+        path.write_text(json.dumps(settings), encoding="utf-8")
+    code = sw.apply(workspace=ws, plugin_root=plugin_root, dry_run=False)
+    return code, path
+
+
+def test_apply_switches_the_advisor_off_for_the_workspace(tmp_path):
+    code, path = _apply_on(tmp_path)
+    assert code == 0
+    env = json.loads(path.read_text(encoding="utf-8"))["env"]
+    assert env == {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"}
+
+
+def test_apply_keeps_the_users_env_values(tmp_path):
+    code, path = _apply_on(tmp_path, {"env": {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "0", "MINE": "x"}})
+    assert code == 0
+    env = json.loads(path.read_text(encoding="utf-8"))["env"]
+    assert env == {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "0", "MINE": "x"}
+
+
+def test_non_dict_env_fails_closed(tmp_path):
+    code, path = _apply_on(tmp_path, {"env": ["A=1"]})
+    assert code == 2
+    assert json.loads(path.read_text(encoding="utf-8")) == {"env": ["A=1"]}
+    assert not (tmp_path / "ws" / ".phillit").exists()
+
+
 def test_rerun_preserves_pristine_backup(tmp_path):
     plugin_root = tmp_path / "plugin"; plugin_root.mkdir()
     (plugin_root / ".env.example").write_text("", encoding="utf-8")
