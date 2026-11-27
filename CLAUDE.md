@@ -137,12 +137,14 @@ Scaffold a scratch workspace, then drive a full review headless:
 
 ```bash
 bash <checkout>/bin/phillit-run skills/setup/scripts/setup_workspace.py --plugin-root <checkout> --workspace .
-env -u ANTHROPIC_API_KEY CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude --plugin-dir <checkout> --model sonnet \
+env -u ANTHROPIC_API_KEY CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 \
+  claude --plugin-dir <checkout> --model sonnet \
   --permission-mode bypassPermissions -p "/phillit:literature-review <topic> -- Ask no questions."
 ```
 
 - `env -u ANTHROPIC_API_KEY` is load-bearing: if set, it silently outranks subscription auth and bills the API.
 - Add `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` to that `env`: the workflow runs in the background of the `-p` session, and `-p` stops background tasks 10 minutes after the last turn, which would kill the review.
+- `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` keeps a developer's own `advisorModel` setting out of the run: with it set to Opus, every agent sends its whole context to Opus once or twice, about a quarter of a review's usage (measured: $9 to $13 of $32 to $35), and plugin users without the setting never have it.
 - Bake "Ask no questions" into the prompt: the skill then asks nothing, since any question ends a `-p` run before the workflow starts.
 - Headless runs share the account's 5-hour usage window with the session driving them.
 - No Bash command of the workflow runs longer than about two minutes: the worker does the long stages (measured: 16 `next` calls for a whole review). A run cut short, also by the usage limit, is continued by starting the skill again with the same prompt.
