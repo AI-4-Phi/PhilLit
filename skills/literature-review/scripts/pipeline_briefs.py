@@ -362,7 +362,10 @@ def plan_title(markdown: str) -> str | None:
     for line in _markdown_lines(markdown):
         if line.startswith("# "):
             m = _PLAN_H1_RE.match(line)
-            return (m.group(1) if m else "") or None
+            title = (m.group(1) if m else "") or None
+            if title and re.fullmatch(r"Literature\s+Review\s+Plan", title, re.IGNORECASE):
+                return None     # the template's prefix alone names no review
+            return title
     return None
 
 

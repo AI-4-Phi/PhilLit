@@ -919,12 +919,20 @@ def render_digest(data: dict, summary_rel: str) -> str:
                                  or any((ft.get("rejected") or {}).values())):
         lines.append("The full-text pass reported problems (see Evidence barrier).")
 
+    if c["sections_source_checked"] < c["sections"]:
+        lines.append(f"{_n(c['sections'] - c['sections_source_checked'], 'section')} not "
+                     "source-checked (see Sections).")
+    if c["domains_accepted"] < c["domains"]:
+        lines.append(f"{_n(c['domains'] - c['domains_accepted'], 'domain')} without accepted "
+                     "research (see Agents).")
     named = data["named_works"]
-    if named["not_identified"]:
-        lines.append(f"{_n(len(named['not_identified']), 'named work')} could not be identified "
-                     "(see Named works).")
-    if named["overrides"]:
-        lines.append(f"{_n(len(named['overrides']), 'named work')} admitted by a tier override "
+    for w in named["not_identified"]:
+        lines.append(f"{w['work']}: the named work could not be identified ({w['why']}), "
+                     "so it has no override (see Named works).")
+    for o in named["overrides"]:
+        cited = {True: "cited", False: "not cited, so not included",
+                 None: "citation unknown"}[o["cited"]]
+        lines.append(f"{o['work']}: admitted by a tier override ({o['tier']}); {cited} "
                      "(see Named works).")
     anchors = data["anchors"]
     if anchors["without_pdf"] or anchors["unbound"]:

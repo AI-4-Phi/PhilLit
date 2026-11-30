@@ -577,3 +577,25 @@ def test_digest_names_retracted_sentences_and_assembler_rounds(tmp_path):
     assert "1 sentence cites a retracted or withdrawn work without stating it (see Checks)." in digest
     assert ("The assembler waived 1 lint finding, edited the bibliography 2 times, "
             "left 1 finding with a reason (see Fix rounds).") in digest
+
+
+def test_digest_names_each_unidentified_and_overridden_work(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    digest = sm.render_digest(data, "x")
+    for w in data["named_works"]["not_identified"]:
+        assert f"{w['work']}: the named work could not be identified" in digest
+    for o in data["named_works"]["overrides"]:
+        assert f"{o['work']}: admitted by a tier override" in digest
+    assert data["named_works"]["not_identified"] and data["named_works"]["overrides"]
+
+
+def test_digest_names_unchecked_sections_and_unresearched_domains_alone(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    data["counts"].update(sections=8, sections_source_checked=7, domains=8, domains_accepted=6)
+    digest = sm.render_digest(data, "x")
+    assert "1 section not source-checked (see Sections)." in digest
+    assert "2 domains without accepted research (see Agents)." in digest

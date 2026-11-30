@@ -976,7 +976,10 @@ def _findings(*, lint: dict, evidence: dict, quotes: dict, build: dict | None,
     # A waiver matches on the rule and its message, never on the path or
     # the line:col: a later edit shifts lines, and a revision renames
     # the review. Each waiver covers one line, so a further problem of the
-    # same kind still blocks.
+    # same kind still blocks. Accepted residual: once a waived line is fixed,
+    # its waiver can cover a new line with the same rule and message. MDnnn
+    # lines are Markdown formatting only; citation errors and quotation
+    # findings are never waivable, so no accuracy gate depends on this.
     unused = [w for w in valid_waivers if waiver_key(w["finding"]) is not None]
     for line in lint_lines.get("markdown_error", []):
         key = waiver_key(line)

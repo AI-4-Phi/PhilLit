@@ -81,3 +81,8 @@ def test_build_args_carry_the_review_title(tmp_path):
     object.__setattr__(facts, "assemble_ok_rounds", 0)
     args = pl._step_args(ctx, state, facts, "build")
     assert args["title"] == "How Advanced AI Changes the State"
+
+
+def test_the_bare_template_heading_is_no_title():
+    assert pb.plan_title("# Literature Review Plan\n") is None
+    assert pb.plan_title("# Literature Review Plan:\n") is None

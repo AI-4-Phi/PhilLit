@@ -346,7 +346,22 @@ def _summary_in(folder: Path | None, rel: str = RUN_SUMMARY_PATH) -> str | None:
     if folder is None:
         return None
     path = Path(folder) / rel
-    return path.as_posix() if path.is_file() else None
+    if not path.is_file():
+        return None
+    if rel == RUN_DIGEST_PATH:
+        # The digest is shown in place of the full report, so it counts only
+        # when the summary record binds these bytes: a digest left from an
+        # earlier summary, or written by a summary step that died before its
+        # record, is not reported, and the skill shows the full report.
+        try:
+            rec = Store(Path(folder)).read_record("summary")
+        except StoreError:
+            return None
+        outputs = (rec or {}).get("outputs") if isinstance(rec, dict) else None
+        if not (isinstance(outputs, dict) and outputs.get(rel) == sha256_file(path)
+                and outputs.get(RUN_SUMMARY_PATH) == sha256_file(Path(folder) / RUN_SUMMARY_PATH)):
+            return None
+    return path.as_posix()
 
 
 def reconcile_outcome(workspace: Path, name: str, workdir: Path | None, *,
@@ -354,8 +369,9 @@ def reconcile_outcome(workspace: Path, name: str, workdir: Path | None, *,
     """What is on disk for review ``name``: ``{"status": "published" |
     "not_published" | "blocked" | "running" | "waiting" | "stopped" |
     "unknown", "reason", "summary_path", "digest_path", ...}``. Read only.
-    ``summary_path`` and ``digest_path`` are absolute paths, each set whenever
-    its file exists."""
+    ``summary_path`` and ``digest_path`` are absolute paths: the summary's
+    whenever its file exists, the digest's only when the summary record binds
+    it and the summary beside it."""
     workspace = Path(workspace)
     dest = workspace / "reviews" / name
     workdir = Path(workdir) if workdir is not None else None

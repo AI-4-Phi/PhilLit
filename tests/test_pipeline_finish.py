@@ -382,7 +382,7 @@ def test_reconcile_published(tmp_path):
     assert out["digest_path"] is None    # a review summarized before digests existed
     (dest / fin.RUN_DIGEST_PATH).write_text("d", encoding="utf-8")
     out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
-    assert out["digest_path"] == (dest / fin.RUN_DIGEST_PATH).as_posix()
+    assert out["digest_path"] is None    # no summary record binds it
 
 
 def test_reconcile_killed_right_after_publish_returned(tmp_path):
@@ -473,3 +473,20 @@ def test_reconcile_delivered_without_outcome_file(tmp_path):
     ws = tmp_path / "ws"
     mark_delivered(ws / "reviews" / NAME)
     assert fin.reconcile_outcome(ws, NAME, None, now=NOW)["status"] == "published"
+
+
+def test_a_digest_the_summary_record_does_not_bind_is_not_reported(tmp_path):
+    """A digest left from an earlier summary, or one written by a summary
+    step that died before its record, must not be shown as the result."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    fin.step_summary(ctx, outcome="ready", reason=None)
+    out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
+    assert out["digest_path"] == (ctx.workdir / fin.RUN_DIGEST_PATH).as_posix()
+    (ctx.workdir / fin.RUN_DIGEST_PATH).write_text("stale\n", encoding="utf-8")
+    out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
+    assert out["digest_path"] is None and out["summary_path"] is not None
+    fin.step_summary(ctx, outcome="ready", reason=None)
+    (ctx.workdir / fin.RUN_SUMMARY_PATH).write_text("newer summary\n", encoding="utf-8")
+    out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
+    assert out["digest_path"] is None
