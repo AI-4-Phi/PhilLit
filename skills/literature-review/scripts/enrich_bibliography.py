@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Batch orchestrator for bibliography enrichment.
+Batch driver for bibliography enrichment.
 
 Enriches BibTeX entries with abstracts from multiple sources (S2, OpenAlex, CORE).
 Entries without abstracts are flagged as INCOMPLETE.

@@ -671,7 +671,7 @@ class TestEvidenceRestamp:
         so a flag it does not know about is silently dropped. web_gate_passed
         was exactly that at first -- every EVIDENCE-WEB entry re-stamped
         EVIDENCE-NONE here, which makes a source the writer already cited
-        uncitable in Phase 6. The barrier's own tests miss it, because the
+        uncitable after Build: dedupe. The barrier's own tests miss it, because the
         barrier is green in isolation."""
         web = ('@misc{omohundro2008basic,\n  author = {Omohundro, Steve},\n'
                '  title = {The Basic AI Drives},\n  year = {2008},\n'
@@ -698,7 +698,7 @@ class TestEvidenceRestamp:
         assert "EVIDENCE-WEB" not in out
 
     def test_a_re_stamp_never_grants_evidence_web_to_an_excluded_host(self, tmp_path):
-        """Third EVIDENCE-WEB grant site: a Phase-6-only re-run against a
+        """Third EVIDENCE-WEB grant site: a Build-only re-run against a
         PRE-exclusion evidence_report.json can carry web_gate_passed True with
         a matching web_url for a host that is EXCLUDED under the current
         code (e.g. plato.stanford.edu). URL equality alone must not be
@@ -902,7 +902,7 @@ class TestEvidenceRestamp:
         assert "EVIDENCE-ABSTRACT" not in merged
 
     def test_an_uncorroborated_abstract_is_not_re_granted_here(self, tmp_path):
-        """The barrier's corroboration gate (Task 7) must survive Phase 6.
+        """The barrier's corroboration gate (Task 7) must survive Build: dedupe.
         Ledger equality no longer attests anything -- so a re-stamp that
         RECOMPUTES the abstract attestation from the blob's source+hash,
         instead of conjoining the barrier's own boolean, hands
@@ -948,7 +948,7 @@ class TestEvidenceRestamp:
     def test_a_pre_item15_report_cannot_re_grant_the_abstract_tier(self, tmp_path):
         """Report VINTAGE. In a schema_version-1 report `abstract_attested`
         means only "the enrichment ledger matched" -- the very thing the
-        barrier's corroboration gate stopped accepting. A Phase-6-only
+        barrier's corroboration gate stopped accepting. A Build-only
         re-run against such a report must not resurrect the tier, exactly as
         a pre-exclusion `web_gate_passed` blob cannot resurrect
         EVIDENCE-WEB. Same fixture as the version-2 test below, one integer

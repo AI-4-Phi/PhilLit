@@ -176,7 +176,7 @@ def test_init_inplace_accepts_the_services_empty_folder(home, ws, monkeypatch):
 
 def test_implicit_inplace_refuses_a_finished_review(home, ws):
     # No allow rule: init fell back to in place by itself. A delivered
-    # review is never changed, so it refuses instead of resuming Phase 6.
+    # review is never changed, so it refuses instead of resuming the finished run.
     (ws / "reviews" / "topic").mkdir(parents=True)
     (ws / "reviews" / "topic" / "literature-review-topic.md").write_text("x", encoding="utf-8")
     with pytest.raises(wd.Refusal, match=r"a completed review occupies reviews/topic/, and a "

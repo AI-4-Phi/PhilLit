@@ -336,7 +336,7 @@ def test_researcher_prose_budgets_calls_and_forbids_probing():
         assert "verify_<citekey>.json" not in block, "a bash example still writes a bare verify file"
     # Stage 6's --stdin example actually pipes the text the prose says to pipe.
     assert "PAGE_TEXT" in text
-    # The orchestrator always assigns literature-domain-N.bib (SKILL.md Phase 3).
+    # The pipeline always assigns literature-domain-N.bib (Research stage).
     assert "literature-domain-compatibilism" not in text
     # Stage 3's worked example still chains all four searches in one block.
     stage3 = _section(text, "### Stage 3: Extended Academic Search", "### Consuming results without re-reading them")
@@ -493,7 +493,7 @@ def test_writer_prose_makes_the_source_check_required():
 
 
 def test_fulltext_tier_reaches_every_prompt_that_must_act_on_it():
-    """EVIDENCE-FULLTEXT: steps an orchestrator or a Sonnet agent
+    """EVIDENCE-FULLTEXT: steps a Sonnet agent
     reads as optional unless they are marked REQUIRED and carry their exact
     command. Each pin names a failure that would silently drop the tier or
     the quotation gate."""

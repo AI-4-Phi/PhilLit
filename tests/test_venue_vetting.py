@@ -822,8 +822,8 @@ class TestHonestStatusAndErrors:
         """The `finally` promotion to "partial" set no
         reason, so the LIKELIEST partial in production -- one flaky 500 among
         40 venues, a streak that never reaches MAX_CONSECUTIVE_ERRORS --
-        reported `reason: null` while SKILL.md sends the orchestrator to
-        exactly that key."""
+        reported `reason: null` while the pipeline records exactly that
+        key in the barrier's report."""
         monkeypatch.setenv("OPENALEX_API_KEY", "test-key")
 
         def responder(*a, **k):

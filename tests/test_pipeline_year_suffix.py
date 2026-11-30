@@ -1,19 +1,19 @@
 """Chicago letters end-to-end: a letter assigned at the barrier must survive
-every
-Phase 6 stage and come out in the rendered References.
+every Build, Check and Deliver step and come out in the rendered References.
 
 `year_suffix` in dedupe_bib._KNOWN_FIELDS proves nothing on its own: the
 letter has to survive a merge, an attestation-aware re-stamp, a pybtex
 round-trip in the renderer, the delivery split, and it has to be the token
 the linter and the evidence checker actually see. The only thing that
-proves that is running the real Phase 6 command sequence through the real
-command-line entry points, which is what this module does.
+proves that is running the real Build, Check and Deliver command sequence
+through the real command-line entry points, which is what this module does.
 
-Stage order follows skills/literature-review/SKILL.md Phase 6 verbatim --
+Stage order follows the pipeline's Build, Check and Deliver steps
+(pipeline_steps.step_build, step_refs, step_check, step_split) --
 dedupe -> generate -> lint -> check_evidence -> split -- including
 dedupe's `--evidence-report` argument, because the attestation-aware
 re-stamp pass rewrites every surviving entry's text and is therefore one of
-the carriers under test. (Steps 1-2 of Phase 6, assemble_review and
+the carriers under test. (The first two Build steps, assemble_review and
 normalize_headings, are out of scope: they never touch a .bib.)
 """
 import json
@@ -196,7 +196,7 @@ def _scaffold(tmp_path):
 def test_letter_survives_the_whole_phase_6_chain(tmp_path):
     rd = _scaffold(tmp_path)
 
-    # --- Phase 3->4 barrier: assign and stamp the letters -------------------
+    # --- Evidence stage, the barrier: assign and stamp the letters -------------------
     _run(rd, SCRIPTS / "evidence_barrier.py", rd, "--domains", "2")
     _assert_healthy(rd)
 
@@ -218,7 +218,7 @@ def test_letter_survives_the_whole_phase_6_chain(tmp_path):
     merged = rd / "literature-x.bib"
     report = rd / "intermediate_files" / "json" / "evidence_report.json"
 
-    # --- Phase 6 step 3: dedupe (with the re-stamp pass in the path) --------
+    # --- Build: dedupe (with the re-stamp pass in the path) --------
     _run(rd, SCRIPTS / "dedupe_bib.py", merged, "--evidence-report", report,
          rd / "literature-domain-1.bib", rd / "literature-domain-2.bib")
     merged_text = merged.read_text(encoding="utf-8")
@@ -233,7 +233,7 @@ def test_letter_survives_the_whole_phase_6_chain(tmp_path):
     letter_book = _suffix_of(merged_text, "menary2010extended")
     assert {letter_cog, letter_book} == {"a", "b"}
 
-    # --- Phase 6 step 4: render the References ------------------------------
+    # --- Check: References, render the References ------------------------------
     _run(rd, SCRIPTS / "generate_bibliography.py", md, merged)
     rendered = md.read_text(encoding="utf-8")
     assert "2010a." in rendered and "2010b." in rendered
@@ -247,7 +247,7 @@ def test_letter_survives_the_whole_phase_6_chain(tmp_path):
     assert f"2010{letter_cog}." in cog_line[0]
     assert f"2010{letter_book}." in book_line[0]
 
-    # --- Phase 6 step 5: lint ------------------------------------------------
+    # --- Check: lint ------------------------------------------------
     lint = _run(rd, SCRIPTS / "lint_md.py", md)
     assert "does not resolve" not in lint.stdout, lint.stdout
     assert "carries the suffix" not in lint.stdout, lint.stdout
@@ -265,7 +265,7 @@ def test_letter_survives_the_whole_phase_6_chain(tmp_path):
     assert "carries the suffix" in probe_lint.stdout
     assert "2010c" in probe_lint.stdout
 
-    # --- Phase 6 step 6: evidence telemetry ---------------------------------
+    # --- Check: evidence check ---------------------------------
     check = _run(rd, SCRIPTS / "check_evidence.py", md, merged)
     cited = {ln.split(": ", 1)[1] for ln in check.stdout.splitlines()
              if ln.startswith("CHECK none-cited: ")}
@@ -276,7 +276,7 @@ def test_letter_survives_the_whole_phase_6_chain(tmp_path):
     summary = json.loads(check.stdout.rsplit("CHECK-SUMMARY: ", 1)[1])
     assert summary["none_cited"] == 2
 
-    # --- Phase 6 step 7: split the delivery ----------------------------------
+    # --- Deliver: split the delivery ----------------------------------
     _run(rd, SCRIPTS / "split_delivery.py", merged)
     track = merged.read_text(encoding="utf-8")
     annotated = merged.with_name(merged.stem + "-annotated.bib").read_text(encoding="utf-8")

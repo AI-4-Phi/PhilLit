@@ -267,7 +267,7 @@ def test_anchor_records_survive_start(ws, probed, home):
 def test_anchor_unresolved_records_the_request_words_and_acquires_nothing(ws, probed):
     """A named work the skill cannot resolve is still recorded, with the
     request's own title or author and year, so the override step can find it
-    in the domain bibs as main's Phase 4 did; no PDF is acquired."""
+    in the domain bibs as the skill-driven review did; no PDF is acquired."""
     stub = AcquireStub([])
     out = pl.cmd_anchor(probed, title="Moral Luck", author=None, year=None, unresolved=True,
                         description="the classic paper", workspace=ws, runner=stub)

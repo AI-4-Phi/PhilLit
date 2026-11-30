@@ -51,7 +51,7 @@ def _symlink(link: Path, target: Path) -> None:
 
 
 def _fill(d: Path, name: str) -> None:
-    """The files a finished Phase 6 leaves in a working directory."""
+    """The files a finished review (after Deliver and Publish) leaves in a working directory."""
     files = {
         f"literature-review-{name}.md": "---\ntitle: A Review\n---\n\n## Introduction\n",
         f"literature-review-{name}.docx": "docx bytes",

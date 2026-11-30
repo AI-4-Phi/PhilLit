@@ -1,4 +1,4 @@
-"""check_quotes.py: the Phase 6 quotation gate for EVIDENCE-FULLTEXT works.
+"""check_quotes.py: the Check stage's quotation gate for EVIDENCE-FULLTEXT works.
 Fixtures are built in tmp_path: real PDF bytes through
 pypdf extraction, page confirmation and the renderer, a merged bib, a barrier
 report with attestation blobs, and a review."""

@@ -1,4 +1,4 @@
-"""split_delivery: the three Phase 6 deliverables. The binding decisions
+"""split_delivery: the three deliverables of Deliver: split. The binding decisions
 this exercises live in split_delivery.py's module docstring."""
 import sys
 from pathlib import Path
