@@ -19,7 +19,7 @@ so the hook fails closed on it as on a crash.
 The one exception is an argparse usage error (an unknown subcommand or a
 missing argument): argparse prints its own message to stderr and exits 2
 with no JSON. Every caller treats output that is not one JSON object as a
-crash (the hook fails closed; SKILL.md reports and stops).
+crash (the hook fails closed; the front-door skill reports and stops).
 
 The location is fixed (`XDG_STATE_HOME` is ignored), so one permission-rule
 string works on every machine. `ws-key` only NAMES a folder: ownership is
@@ -178,7 +178,7 @@ def settings_files(workspace: Path) -> list[Path]:
 
 def allow_rule_present(workspace: Path) -> bool:
     """Exact-string presence of ALLOW_RULE. Presence is not proof the rule is
-    effective; SKILL.md's Phase 1 tracker Write is the empirical test."""
+    effective; the front-door skill's `task-progress.md` Write (its step 3) is the empirical test."""
     for path in settings_files(workspace):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -212,7 +212,7 @@ def unsafe_char(path: Path) -> str | None:
 
 
 def _require_quotable(workdir: Path) -> None:
-    """Every path handed to the orchestrator is pasted into a double-quoted
+    """Every path handed to the skill or the pipeline is pasted into a double-quoted
     shell string (REVIEW_DIR="[workdir]"): refuse one that cannot be."""
     ch = unsafe_char(workdir)
     if ch is not None:
@@ -666,7 +666,7 @@ def list_abandoned(workspace: Path) -> list[dict]:
 def _abandoned_in_place(d: Path) -> bool:
     """An in-workspace review that can be resumed: its marker says
     `abandoned` (set by publish --abandon in either mode, so it holds after
-    Phase 6 moved the tracker), or it still has a top-level tracker and no
+    the Deliver stage moved the tracker), or it still has a top-level tracker and no
     marker saying `published`. A delivered review (a `published` marker, or
     `.completed-review` in place) is never offered."""
     if (d / COMPLETED_REL).exists():
@@ -967,7 +967,7 @@ def cmd_activate(workspace: Path, name: str) -> dict:
 
 def cmd_demote(workspace: Path) -> dict:
     """Turn a FRESH local review (nothing but its metadata) into an in-place
-    one: Phase 1's tracker Write was denied in the local folder. The empty
+    one: the skill's tracker Write was denied in the local folder. The empty
     reviews/<name>/ is created first and the local folder deleted BEFORE the
     pointer changes, so a failed delete leaves the review exactly as it was,
     and a crash after the delete leaves the state status reports as
@@ -1138,7 +1138,8 @@ def _finish_committed(workspace: Path, ptr: dict, dest: Path, marker: dict) -> d
 
 def _copy_commit(workspace: Path, ptr: dict, workdir: Path, dest: Path, state: str) -> dict:
     """Branch 3: fresh, or an interrupted copy of this review. PRECONDITION
-    (SKILL.md, prose): nothing is still writing the tree. The before/after
+    (held by the pipeline's Publish and `pipeline.py abandon`, which wait for
+    the worker): nothing is still writing the tree. The before/after
     manifests catch a write that lands during the copy; one that lands
     between the final check and the commit is the precondition's alone."""
     if _is_link(dest):  # a linked reviews/ is the user's layout; no delete touches it
@@ -1227,7 +1228,7 @@ def _publish_inplace(workspace: Path, ptr: dict, state: str) -> dict:
 
 
 def cmd_publish(workspace: Path, abandon: bool) -> dict:
-    """Phase 6's last step (and, with --abandon, how an unfinished review is
+    """The Publish stage's last step (and, with --abandon, how an unfinished review is
     set aside). The first matching branch runs: already committed ->
     recovery; destination foreign -> refuse; otherwise copy, verify, commit."""
     ptr = current_pointer(workspace)
@@ -1268,13 +1269,13 @@ def cmd_publish(workspace: Path, abandon: bool) -> dict:
 # --- revise -------------------------------------------------------------------------
 
 # The deliverables a revision renames, and the exports it leaves out because
-# Phase 6 regenerates them from the renamed review.
+# the Deliver stage regenerates them from the renamed review.
 REVISED_FILES = ("literature-review-{}.md", "literature-{}.bib", "literature-{}-annotated.bib",
                  "research-notes-{}.md")
 MERGED_BIB = "literature-{}-merged.bib"
 REGENERATED = ("literature-review-{}.docx", "literature-review-{}.pdf")
 # Written BEFORE the first file is copied, so a revision interrupted at any
-# point is told apart from an interrupted Phase 6 (whose resume rule would
+# point is told apart from an interrupted Deliver stage (whose resume rule would
 # publish the unedited copy). A source's own marker is never copied: the new
 # one names the review this revision was made from.
 REVISION_REL = Path("intermediate_files") / ".phillit-revision"
@@ -1294,7 +1295,7 @@ def _revision_plan(src: Path, old: str, new: str) -> tuple[list[tuple[Path, Path
     """(source path, new path) for every file a revision copies, both
     relative, and the top-level extras it carries. The deliverables and the
     merged bib are renamed; the rest of intermediate_files/ keeps its paths;
-    a top-level file or folder Phase 6 would not deliver goes under
+    a top-level file or folder the Deliver stage would not deliver goes under
     intermediate_files/carried-from-<old>/, so it is neither dropped, nor
     delivered again as a stale deliverable, nor written over a file of the
     same name in intermediate_files/. Left out: the regenerated exports, the

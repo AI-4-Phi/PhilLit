@@ -19,7 +19,7 @@ record also exists for a step that blocked: completion is a record whose
 
 The first part holds the Evidence stage: gap texts, the evidence barrier and
 the tier overrides, with ``match_named_work``, the deterministic form of
-today's tier-override rule (SKILL.md Phase 4, step 1).
+the tier-override rule ported from the skill-driven review.
 
 The second part holds Build (assemble, normalize headings, dedupe; key remaps
 applied to the override file; the CrossRef year of every year conflict), the
@@ -83,7 +83,7 @@ GAP_REPORT_PATH = "intermediate_files/json/fulltext_acquisition.json"
 EVIDENCE_REPORT_PATH = "intermediate_files/json/evidence_report.json"
 FULLTEXT_DIR = "intermediate_files/fulltext"
 
-# Tiers at which a named work needs no override (SKILL.md Phase 4, step 1).
+# Tiers at which a named work needs no override (the rule ported from the skill-driven review).
 STRONG_TIERS = frozenset({"EVIDENCE-FULLTEXT", "EVIDENCE-ABSTRACT",
                           "EVIDENCE-CONTEXT", "EVIDENCE-WEB"})
 OVERRIDE_PREFIX = "Tier override (user request):"
@@ -201,7 +201,7 @@ def _verbatim(rc: int, out: str, err: str) -> str:
 def step_gaps(ctx: Ctx, n_domains: int) -> StepResult:
     """``acquire_fulltext.py W --gaps --domains N``. Never blocks: a crash or a
     hard-limit stop is recorded with its verbatim output and the run goes on
-    to the barrier, as today's skill does."""
+    to the barrier, as the skill-driven review did."""
     unit = "gaps"
     ctx.store.journal("begin", unit=unit)
     bibs = _domain_bibs(n_domains)
@@ -374,7 +374,7 @@ def _works(entries: list[dict]) -> list[int]:
 
 
 def match_named_work(named: dict, entries: list[dict]) -> dict:
-    """Today's rule: the full title (case and punctuation ignored) or the
+    """The rule: the full title (case and punctuation ignored) or the
     author's surname and the year must match exactly one work; a partial
     title is no match. The title decides when it matches anything; author and
     year are tried only when it matches nothing. The request's DOI is not a
@@ -499,7 +499,7 @@ def step_overrides(ctx: Ctx) -> StepResult:
             "description": named.get("description"),
             **work,
             "line_written": line is not None, "line": line,
-            # SKILL.md's own test for this flag: no member at FULLTEXT,
+            # The test for this flag: no member at FULLTEXT,
             # ABSTRACT, CONTEXT or WEB. For a matched work that is exactly
             # "a line was written".
             "below_abstract": line is not None,
@@ -566,7 +566,7 @@ def year_conflict_outcome(finding: str, how: str) -> str:
     return f"year conflict: {finding} - {how}"
 
 # ------------------------------------------------------------------ remedies
-# Today's instructions (SKILL.md Phase 6 steps 2-6), rephrased for the
+# The fix instructions of the skill-driven review, rephrased for the
 # review-assembler, which has Read, Edit, Write, Grep and Glob and no shell.
 
 _R_LINT_MD = (
@@ -783,7 +783,7 @@ def _write_json_atomic(path: Path, obj) -> None:
 
 def apply_key_remaps(text: str, remaps: list) -> tuple[str, list[str]]:
     """Add each remap's survivor to an override line that lists the removed
-    key and not the survivor (SKILL.md Phase 6 step 3). The survivor joins
+    key and not the survivor. The survivor joins
     the key list, before the tier's `` (``; every other line is unchanged.
     Returns the new text and the lines that changed (new form)."""
     out_lines = []
@@ -1183,8 +1183,8 @@ def check_is_clean_and_current(ctx: Ctx, revision: bool = False) -> bool:
 INTENT_UNIT = "deliver-intent"
 INTERMEDIATE = "intermediate_files"
 
-# Today's step 8, exactly (SKILL.md Phase 6): stray API results at the
-# workspace root, by targeted prefix (never a bare *.json).
+# Stray API results at the workspace root, by targeted prefix (never a bare
+# *.json).
 STRAY_JSON_PATTERNS = (
     "philpapers_*.json", "pp_*.json", "s2_*.json", "openalex_*.json", "stage3_*.json",
     "arxiv_*.json", "core_*.json", "sep_*.json", "iep_*.json", "cites_*.json",
@@ -1192,7 +1192,7 @@ STRAY_JSON_PATTERNS = (
 STRAY_BIB_PATTERN = "literature-domain-*.bib"
 INTERMEDIATE_FILES = ("lit-review-plan.md", "task-progress.md", "synthesis-outline.md")
 INTERMEDIATE_PATTERNS = ("synthesis-section-*.md", "literature-domain-*.bib")
-# The safety net's keep list: today's, plus the PDF (interfaces.md 8.7).
+# The safety net's keep list: the skill-driven review's, plus the PDF (interfaces.md 8.7).
 KEEP_PATTERNS = ("literature-review-*.md", "literature-review-*.docx",
                  "literature-review-*.pdf", "literature-*.bib", "research-notes-*.md",
                  INTERMEDIATE)
@@ -1419,7 +1419,7 @@ def _matches(name: str, patterns) -> bool:
 
 
 def step_cleanup(ctx: Ctx) -> StepResult:
-    """Today's step 8 as Python. In order: the review folder's top-level
+    """The clean-up of the skill-driven review, as Python. In order: the review folder's top-level
     ``*.json`` into ``intermediate_files/json/``; ``lit-review-plan.md``
     first, then ``task-progress.md``, ``synthesis-outline.md``, the section
     files and the domain bibs into ``intermediate_files/``; the stray API
@@ -1528,7 +1528,7 @@ def _last_line(*texts: str) -> str:
 
 
 def step_render(ctx: Ctx) -> StepResult:
-    """DOCX with pandoc (today's arguments, SKILL.md Phase 6 step 10) when
+    """DOCX with pandoc (the arguments of the skill-driven review) when
     ``shutil.which("pandoc")`` finds it, through ``ctx.run_tool``; the PDF
     with ``build_pdf.py`` when pandoc and lualatex both exist. A missing tool
     or a failed build never blocks: the result names what was built and why

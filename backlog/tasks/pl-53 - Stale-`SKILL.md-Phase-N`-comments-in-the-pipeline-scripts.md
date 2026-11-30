@@ -1,10 +1,10 @@
 ---
 id: PL-53
 title: Stale `SKILL.md Phase N` comments in the pipeline scripts
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-26T12:26:00Z'
-updated_date: '2026-11-30T14:01:00Z'
+updated_date: '2026-11-30T14:26:00Z'
 labels: []
 dependencies: []
 type: docs

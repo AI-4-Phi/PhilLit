@@ -116,7 +116,7 @@ def lint_markdown(filepath: str) -> int:
 
 
 # --- Prose-quality heuristics -----------------------------------------------
-# WARN-level advisory checks surfaced at Phase 6. They NEVER affect the exit
+# WARN-level advisory checks surfaced in the Check stage. They NEVER affect the exit
 # code: false positives cost nothing, so the patterns stay simple and err
 # toward noticing rather than silence.
 
@@ -178,7 +178,7 @@ _EVIDENCE_TOKEN_RE = re.compile(r"\bEVIDENCE-[A-Z]+\b")
 # infer an author's pronoun from a name; the paragraph is the unit because the
 # pronoun usually sits in the sentence after the citation ("Danaher (2018)
 # argues ... He then ..."). A hypothetical "she" next to a citation also
-# fires: WARN-only, the orchestrator reads it.
+# fires: WARN-only, the review-assembler reads it.
 _GENDERED_PRONOUN_RE = re.compile(
     r"\b(?:he|she|him|her|his|hers|himself|herself)\b", re.IGNORECASE)
 # A citation's year inside parentheses: "(Danaher 2018)", "Danaher (2018a, 4)".
@@ -691,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = lint_markdown(filepath)
 
     # Prose-quality advisories: WARN-only — printed for the
-    # orchestrator to see at Phase 6, never affecting the exit code.
+    # review-assembler to see in the Check stage, never affecting the exit code.
     try:
         text = Path(filepath).read_text(encoding="utf-8")
     except OSError:
@@ -716,8 +716,8 @@ def main(argv: list[str] | None = None) -> int:
         # (mirrors the earlier "WARN citation-suffix:" -> "WARN citation:"
         # rename below) rather than the old "ERROR unresolved-citation:"
         # label, which would misdescribe a straddle as a dropped bib entry
-        # and steer a fix into the wrong file (SKILL.md's remedy text is
-        # scoped per-case for exactly this reason).
+        # and steer a fix into the wrong file (the remedy texts in
+        # `pipeline_steps` are scoped per case for exactly this reason).
         print(f"ERROR citation: {err}")
     for warn in citation_warnings:
         # citation_warnings now carries two kinds (Chicago-letter suffix

@@ -363,7 +363,7 @@ def disambiguate_container(item: dict, result: dict, limiter,
     element [0] as the booktitle even when [0] IS the series -- the exact
     defect this function was built for (see the module comment above: a
     Springer series shipped as a booktitle in production). Nothing detects
-    it downstream; no Phase-6 script reads `series` at all. Accepted on
+    it downstream; no Build or Check script reads `series` at all. Accepted on
     DETECTABILITY, not on rarity: a series name sitting in a booktitle slot
     is legible to anyone reading the bibliography, so a recurrence is caught
     by reading the output rather than by machinery, and that is cheaper than

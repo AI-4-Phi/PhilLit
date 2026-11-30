@@ -9,10 +9,12 @@ names its files, so the hook can scope to them.
 
 A researcher owns the union of:
   1. its assigned output, from the dispatch prompt (the first user record of
-     its transcript): the `literature-domain-*.bib` named on SKILL.md's
-     Phase 3 "Write output to: `[workdir]/literature-domain-N.bib`" line
-     (any line with "output to/into/at/in": the orchestrator is a model and
-     may not copy the template exactly), or, when no such line names one, the prompt's one domain bib if it
+     its transcript): the `literature-domain-*.bib` named on the
+     "Write output to: `<path>`" line of the researcher's brief
+     (`skills/literature-review/briefs/researcher.md`, filled by
+     `pipeline_briefs.py`, which also puts the line in the dispatch prompt;
+     any line with "output to/into/at/in" counts, so a reworded line still
+     matches), or, when no such line names one, the prompt's one domain bib if it
      names exactly one. A prompt may mention a sibling's file ("do not
      overlap with literature-domain-2.bib"); a mention is not ownership.
   2. every `.bib` it wrote with a file tool (Write, Edit, MultiEdit).

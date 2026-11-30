@@ -1,4 +1,4 @@
-"""Transactional evidence barrier -- run once at the Phase 3->4 boundary.
+"""Transactional evidence barrier -- run once by the Evidence stage.
 
 Order: manifest validation -> SEP/IEP context acquisition -> report -> stamp.
 Accuracy gate: fails CLOSED. run_barrier() mutates nothing -- it returns the
@@ -8,7 +8,7 @@ atomically the report, then each bib, re-pointing that
 domain's accepted cleaning ledger as soon as its bib lands. A crash before
 the write phase leaves every file untouched; a crash mid-write leaves a
 prefix of domains stamped and re-pointed with exit 1 (documented residual
--- SKILL.md halts on nonzero, and unstamped files read as
+-- the pipeline blocks on a nonzero exit (`pipeline.py` decide, Evidence), and unstamped files read as
 all-EVIDENCE-NONE downstream).
 Per-domain problems degrade (status: "degraded") and can only demote the
 affected entries. All maps are per-domain: same-key entries in different
@@ -39,7 +39,7 @@ import abstract_usability as au
 # The same sys.path dance year_suffix.py does, and self-sufficient on
 # purpose: reaching bib_identity only because year_suffix happened to import
 # it first would break the moment that import changed. It is the ONE owner of
-# the same-work grouping rule, shared with generate_bibliography's Phase 6
+# the same-work grouping rule, shared with generate_bibliography's Check-stage
 # advisory -- a local re-implementation in either is the drift failure mode
 # the shared placement exists to prevent.
 _hooks_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
@@ -301,9 +301,11 @@ CORROBORATION_DEADLINE = "corroboration_deadline"
 
 # The corroboration sweep's two bounds, mirroring venue_vetting's pair for
 # the same reason it has them: this is the only unbounded network pass left
-# inside a barrier that runs under SKILL.md's single 600 s Bash ceiling,
-# whose documented failure mode is an orphaned barrier leaving every entry
-# EVIDENCE-NONE. Its siblings are bounded at 600 s (resolve_context's
+# inside a barrier that was sized to fit one 600 s Bash call, the way the
+# skill-driven review ran it, whose documented failure mode is an orphaned
+# barrier leaving every entry EVIDENCE-NONE. The pipeline's worker now runs
+# the barrier with no such limit; whether to revisit these bounds is open on
+# card PL-55 ("One failing source stops the abstract check for every source"). Its siblings are bounded at 600 s (resolve_context's
 # article fetches) and 120 s (venue vetting). Corroboration is the one that
 # scales with the number of ENTRIES, and a re-run does NOT restore what it
 # skips (each run strands the same tail), hence the run-wide ceiling below.
@@ -327,7 +329,7 @@ CORROBORATION_PASS_DEADLINE_SECONDS = 180.0
 # candidates per second, Semantic Scholar's interval dominating), so a long
 # pass is slow, not stuck. The ceiling leaves venue vetting (its deadline plus
 # one request timeout) and the full-text pass room before
-# FULLTEXT_RUN_CEILING_SECONDS, inside SKILL.md's 600 s Bash limit; a test
+# FULLTEXT_RUN_CEILING_SECONDS, inside the 600 s Bash call the bounds were sized for; a test
 # pins that sum.
 CORROBORATION_RUN_CEILING_SECONDS = 300.0
 
@@ -630,7 +632,7 @@ def _strip_derived_fields(entry_text: str) -> str:
 
 # What the barrier writes OVER a `year_suffix` value it did not derive and
 # `_strip_derived_fields` could not reach. Deliberately NON-EMPTY: both merge
-# policies that carry the field through Phase 6 (dedupe_bib.merge_entries and
+# policies that carry the field through the Build and Check stages (dedupe_bib.merge_entries and
 # generate_bibliography._carry_year_suffix) read an empty value as "winner
 # missing" and COPY A LOSER'S LETTER BACK UP into it, which would silently
 # undo the neutralisation in files this barrier no longer controls. A
@@ -695,8 +697,8 @@ def _derived_field_took(chunk: str, pre_splice: str, field: str, intended: str,
        the old `(\\s+)<field>\\s*=` locator alike) is stripped and, if
        re-added, replaced in place. The check stays as the gate's own proof:
        a duplicate field makes pybtex raise `DuplicateField`, which would
-       hand dedupe_bib an unparseable bibliography and take down all of
-       Phase 6. Losing a flag is survivable; emitting a bib the real parser
+       hand dedupe_bib an unparseable bibliography and take down the Build
+       stage and everything after it. Losing a flag is survivable; emitting a bib the real parser
        rejects is not.
     """
     if chunk is pre_splice:
@@ -728,7 +730,7 @@ def _splice_took(chunk: str, pre_splice: str, intended: str) -> bool:
 
     That is the "never silently" policy violated on the error path, and it is
     a live drop hazard downstream -- two surviving stale letters read as a
-    structurally complete group in Phase 6, so `fully_lettered` is true and a
+    structurally complete group in the Check stage, so `fully_lettered` is true and a
     prose `Johnson (2024a)` drops the other work, with the barrier having
     reported the hazard as fixed.
 
@@ -774,11 +776,11 @@ def _same_work_groups(parsed: dict) -> tuple[dict, list]:
     keep the call downstream of the strip if it ever moves.
 
     SEMANTICS ARE BARRIER-TIME: the stamped field snapshots the grouping
-    as of Phase 3->4, which is when its audience (the synthesis writer,
+    as of the Evidence stage, which is when its audience (the synthesis writer,
     reading the pre-dedup domain bibs) consumes it. In the DELIVERED bib
-    a member key may later be merged away by Phase 6's DOI pass; the
+    a member key may later be merged away by the Build stage's DOI pass; the
     delivered field is audit data about what the barrier saw, and the
-    live Phase 6 channel (generate_bibliography's [SAME-WORK] advisory)
+    live Check-stage channel (generate_bibliography's [SAME-WORK] advisory)
     recomputes from the final entries instead of trusting this field.
 
     Returns ((domain_index, key) -> comma-joined sorted member keys,
@@ -891,9 +893,11 @@ def _att_blob(att: se.EntryAttestation, enrich_entry, context_value,
 
 # The full-text pass's time bound. Read at CALL time so a test can patch them.
 # The pass gets at most FULLTEXT_PASS_SECONDS, and never past
-# FULLTEXT_RUN_CEILING_SECONDS since the run started: SKILL.md runs the
-# barrier under a 600 s Bash ceiling, and a barrier that outlives it is
-# orphaned (every entry left EVIDENCE-NONE). The bound covers the WHOLE pass
+# FULLTEXT_RUN_CEILING_SECONDS since the run started: the bounds were sized to
+# fit one 600 s Bash call, which is how the skill-driven review ran the
+# barrier (one that outlived it was orphaned, every entry left EVIDENCE-NONE).
+# The pipeline's worker runs it with no such limit; whether to revisit the
+# bounds is open on card PL-55. The bound covers the WHOLE pass
 # (indexing, binding, extraction, per-entry checks; see _fulltext_pass);
 # what it cuts off lands in the `deadline` bucket, and, like corroboration's
 # deadline, a re-run restores it.
@@ -1200,7 +1204,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     ijson = review_dir / "intermediate_files" / "json"
     report = {
         # 2 (was 1): the abstract attestation in this report is
-        # corroboration-gated. Phase 6's re-stamp keys on this
+        # corroboration-gated. The Build stage's re-stamp keys on this
         # version -- a version-1 report predates the gate, so its
         # `abstract_attested` flags carry only ledger-equality vintage and
         # must not be trusted to re-grant EVIDENCE-ABSTRACT there.
@@ -1219,7 +1223,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
         "abstract_corroboration": {},
     }
     degraded = False
-    degraded_by = []   # why, in the operator summary (a bare "degraded" hid it)
+    degraded_by = []   # why, in the run summary (a bare "degraded" hid it)
     domains = {}
     slug_paths = []
     for i in range(1, n_domains + 1):
@@ -1241,7 +1245,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
         report["domains"][str(i)] = {
             "bib": b_state, "cleaning_ledger": c_state, "enrichment_ledger": e_state,
         }
-        # WHY a ledger was refused, for the operator: a bare `malformed`
+        # WHY a ledger was refused, for the reader of the report: a bare `malformed`
         # cannot say whether to regenerate the ledger, look for a changed
         # bib, or suspect the platform. Present only when there is something
         # to say, so a healthy domain stays terse.
@@ -1298,8 +1302,8 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     # backed.
     corroborated = set()
     # One budget per RUN, shared across domains: the bound exists to keep
-    # the whole barrier inside SKILL.md's Bash ceiling, and a per-domain
-    # budget would multiply by the domain count and bound nothing.
+    # the whole barrier inside its 600 s sizing (see the bounds above), and a
+    # per-domain budget would multiply by the domain count and bound nothing.
     corroboration_budget = _CorroborationBudget(run_start=run_start)
     for i, d in domains.items():
         chunks = [rc.strip_context_fields(_strip_derived_fields(c))
@@ -1664,7 +1668,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     # documented there and adjudicated for `venue_status` as "document, don't
     # widen" -- a stale FLAG is a metadata problem. For `year_suffix` it is a
     # correctness one, because the value is ACTED ON: if every member of a
-    # Phase 6 collision group happens to retain a distinct stale letter,
+    # Check-stage collision group happens to retain a distinct stale letter,
     # generate_bibliography's `fully_lettered` gate becomes true on values
     # this barrier never derived, and a cited work is dropped. Measured on
     # the real execute(): two DIFFERENT people sharing a surname and a year
@@ -1807,7 +1811,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     # ADVISORY PLUMBING FAILS OPEN, NEVER SILENTLY: this compute is not part
     # of the accuracy gate itself, so an exception here must not take down
     # the barrier -- but it must not vanish either, hence compute_failed
-    # below, which the printed operator summary surfaces.
+    # below, which the printed summary surfaces.
     try:
         same_work_map, sw_groups = _same_work_groups(parsed)
     except Exception as e:
@@ -1907,7 +1911,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                     fulltext_stamped.setdefault(bib_name, []).append(key)
                     fulltext_slugs_stamped.add(ftp["slug"])
                 else:
-                    # Revert (a duplicate field would cost all of Phase 6)
+                    # Revert (a duplicate field would cost the Build stage and all after it)
                     # and withhold the tier: a FULLTEXT entry without its
                     # field names no text a writer could read.
                     chunk = pre_ft
@@ -1934,8 +1938,8 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                 else:
                     # Revert, then report. Reverting matters because one of the
                     # ways the splice fails is a DUPLICATE field, which pybtex
-                    # rejects outright -- keeping that chunk would cost all of
-                    # Phase 6 rather than one caveat. Reporting matters because
+                    # rejects outright -- keeping that chunk would cost the Build
+                    # stage and all after it rather than one caveat. Reporting matters because
                     # the alternative is the silent loss this fix exists to end.
                     chunk = pre_venue
                     venue_splice_failed.append(f"{bib_name}:{key}")
@@ -1950,7 +1954,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                     same_work_stamped.append(f"{bib_name}:{key}")
                 else:
                     # Revert, then report -- a duplicate field would cost
-                    # all of Phase 6; a silent loss is what the gate
+                    # the Build stage and all after it; a silent loss is what the gate
                     # policy forbids.
                     chunk = pre_sw
                     same_work_splice_failed.append(f"{bib_name}:{key}")
@@ -1979,7 +1983,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                                                sn_value, _STATUS_NOTICE_FIELD_RE)
                     if not took:
                         # Revert, then report: a duplicate field would cost
-                        # all of Phase 6; a silent loss is what the gate
+                        # the Build stage and all after it; a silent loss is what the gate
                         # policy forbids.
                         chunk = pre_sn
                     sn.record_stamp(status_report, label, sn_value, took)
@@ -2002,8 +2006,9 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                         web_stamped.append(f"{bib_name}:{key}:{wfield}")
                     else:
                         # Revert, then report — same two reasons as the venue
-                        # path: a duplicate field would cost all of Phase 6,
-                        # and a silent loss is what the gate policy forbids.
+                        # path: a duplicate field would cost the Build stage
+                        # and all after it, and a silent loss is what the
+                        # gate policy forbids.
                         chunk = pre_web
                         web_splice_failed.append(f"{bib_name}:{key}:{wfield}")
             letter = suffix_map.get((i, key))
@@ -2321,7 +2326,7 @@ def execute(review_dir: Path, n_domains: int, debug: bool = False) -> int:
             (report.get("same_work") or {}).get("splice_failed") or []),
     }
     # Only present when _same_work_groups raised (see the try/except above):
-    # a crashed advisory compute must be as loud in the operator summary as
+    # a crashed advisory compute must be as loud in the run summary as
     # any other same_work finding, never a silent zero-groups line.
     if (report.get("same_work") or {}).get("compute_failed") is not None:
         same_work_summary["compute_failed"] = report["same_work"]["compute_failed"]
@@ -2331,8 +2336,8 @@ def execute(review_dir: Path, n_domains: int, debug: bool = False) -> int:
            if "self_check_failed" in report else {}),
         **({"degraded_by": report["degraded_by"]}
            if report["status"] == "degraded" and "degraded_by" in report else {}),
-        # A failed run says WHY in the summary itself: the orchestrator pipes
-        # this through `tail`, which hides the exit code.
+        # A failed run says WHY in the summary itself: the pipeline takes the
+        # block reason from this `error` line (`pipeline_parse.parse_barrier`).
         **({"error": report.get("error", "unknown failure (see the report)"),
             **({"domains": report["domains"]} if report.get("domains") else {})}
            if report["status"] == "failed" else {}),
@@ -2393,7 +2398,7 @@ def execute(review_dir: Path, n_domains: int, debug: bool = False) -> int:
             "splice_failed": len(
                 (report.get("venue_vetting") or {}).get("splice_failed") or []),
         },
-        # The printed summary is the OPERATOR channel (SKILL.md): the report
+        # The printed summary is the line the pipeline's run summary shows (`pipeline_summary.py`): the report
         # JSON is opened only when a line here flags something. A same_work
         # splice failure means the reprint annotation silently did not reach
         # that entry -- the writer never sees it, and cites one essay as two
@@ -2426,9 +2431,9 @@ def execute(review_dir: Path, n_domains: int, debug: bool = False) -> int:
             "overflow": len((report.get("year_suffixes") or {}).get("overflow") or []),
             "suppressed": len((report.get("year_suffixes") or {}).get("suppressed") or []),
             # The one residual shape the barrier could NOT neutralise, and
-            # therefore the one an operator has to act on: a stale letter
+            # therefore the one a reader has to act on: a stale letter
             # this run neither derived nor could overwrite is still on disk
-            # and can still license a Phase 6 drop. The neutralised ones need
+            # and can still license a Check-stage drop. The neutralised ones need
             # no action and stay in the report only.
             "residual_unresolved": len(
                 (report.get("year_suffixes") or {}).get("residual_unresolved") or []),
@@ -2441,7 +2446,7 @@ def execute(review_dir: Path, n_domains: int, debug: bool = False) -> int:
 def main() -> int:
     from dotenv import find_dotenv, load_dotenv
     load_dotenv(find_dotenv(usecwd=True), override=True)
-    ap = argparse.ArgumentParser(description="Evidence barrier (Phase 3->4)")
+    ap = argparse.ArgumentParser(description="Evidence barrier (the Evidence stage)")
     ap.add_argument("review_dir")
     ap.add_argument("--domains", type=int, required=True)
     ap.add_argument("--debug", action="store_true")

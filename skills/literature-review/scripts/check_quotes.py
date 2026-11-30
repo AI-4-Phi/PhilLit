@@ -1,4 +1,4 @@
-"""Phase 6 quotation gate for EVIDENCE-FULLTEXT works.
+"""Check-stage quotation gate for EVIDENCE-FULLTEXT works.
 
 Scans the assembled review for double-quoted spans (straight or curly, at
 least 2 words, in the body: not headings, not code, not `## References`),
@@ -41,9 +41,9 @@ fabrication), pages and caps are pragmatic (ruling in
 `docs/ideas/fulltext-evidence-tier.md`). Mixing the two would change what the
 telemetry's exit code means.
 
-COMPLETION RULE (SKILL.md Phase 6): rerun until there is no FAIL and no FIX.
-The WARN lines are advisory. On `WARN uncited-fulltext` the orchestrator
-decides which named work, if any, the words quote, cites it and reruns, so
+COMPLETION RULE (the Check stage, `pipeline_steps.step_check`): rerun until
+there is no FAIL and no FIX. The WARN lines are advisory. On
+`WARN uncited-fulltext` the review-assembler decides which named work, if any, the words quote, cites it and reruns, so
 the gate checks pages and caps; on `WARN uncited` it cites a quotation and
 leaves a question or scare quote alone; on `WARN cap` it shortens where
 possible.
@@ -69,7 +69,7 @@ RESIDUALS (accepted, visible):
   quoted questions).
 - `WARN uncited-fulltext` names the work whose text holds the words, which
   is not always the work quoted: a full text that itself quotes another work
-  is named for that work's words. The orchestrator decides.
+  is named for that work's words. The review-assembler decides.
 - An uncited quoted title of 4 words or more that a full text holds is
   `WARN uncited-fulltext` (the title skip needs a citation); once cited, it
   is skipped as a title.
@@ -674,7 +674,7 @@ def run(md: str, bib_text: str, report: dict, workdir: Path) -> tuple[list[str],
         if not cites:
             if _words(span) >= MIN_UNCITED_WORDS:
                 # Words a licensed text holds are most likely a quotation of
-                # that work: name the work and where, so the orchestrator can
+                # that work: name the work and where, so the review-assembler can
                 # cite it (the rerun then checks pages and caps). Anything else
                 # is left to its judgment (questions, scare quotes).
                 hits, _form_error = _match_quote(_clean_span(span), uncited_sources)

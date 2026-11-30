@@ -7,7 +7,7 @@ attests `EVIDENCE-EXISTENCE`, and an enrichment-ledger record
 (`abstract_source` + `abstract_sha256`) is what makes an entry a CANDIDATE
 for `EVIDENCE-ABSTRACT` -- but THE BARRIER'S grant of that tier also
 requires a live corroboration fetch, so a forged enrichment record no
-longer earns it there. Phase 6's re-stamp is a separate trust step: it reads
+longer earns it there. The Build stage's re-stamp is a separate trust step: it reads
 `evidence_report.json`, itself workspace content, so a forged REPORT (schema
 version 2 or later, with `abstract_attested` set and a matching hash) still
 re-grants the tier on merge -- the report's schema-version gate rules out

@@ -817,7 +817,7 @@ def _ascii_safe(s: str) -> str:
 def _name_invalid_entries(raw_entries: list) -> list:
     """(citation_key, 'ExceptionClass: message') for every entry text that
     fails a standalone pybtex parse. Diagnostic-only: called on the
-    validation-failure path so the operator can see WHICH record broke
+    validation-failure path so the reader of the log can see WHICH record broke
     the file, not just pybtex's whole-file line number (the production
     ledger drop was undiagnosable from 'premature end of file').
     Non-entry chunks (@comment/@string/@preamble) are skipped -- parsed
@@ -1063,7 +1063,7 @@ def enrich_bibliography(
                 log_progress(f"WARNING:   offending entry "
                              f"'{_ascii_safe(key)}': {diag}")
             if not offenders:
-                # Say so explicitly rather than leaving the operator to read
+                # Say so explicitly rather than leaving the reader to read
                 # silence: every entry parses standalone, so the fault is
                 # file-level (duplicate keys, or a join artifact between
                 # entries), not attributable to any one record.

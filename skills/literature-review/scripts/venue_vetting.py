@@ -350,7 +350,7 @@ def lookup_venue(name: str, params: dict, headers: dict,
             # HTTP 401, {"error":"Invalid or missing API key","message":
             # "API key not found"}. Bucketing it as a generic "error" made
             # the pass burn three lookups and then report "stopped after 3
-            # consecutive lookup errors", which points the operator at
+            # consecutive lookup errors", which points the reader at
             # OpenAlex's availability instead of at their own key.
             return None, "auth_error"
         if response.status_code != 200:
@@ -380,7 +380,7 @@ def _vetting_mode() -> str:
     Unknown values are NOT enable-intent: the flag's primary use is
     declining vetting while keeping a key for the 10x search budget, so a
     typo like 'flase' must fail toward skip-with-reason, never toward
-    silently running the check the operator meant to switch off.
+    silently running the check the user meant to switch off.
     """
     value = os.environ.get("PHILLIT_VET_VENUES", "").strip().lower()
     if not value:
@@ -396,7 +396,7 @@ def vet_venues(names, deadline: float | None = None) -> dict:
     """Resolve every distinct venue name and apply the rule. Never raises.
 
     Gated on PHILLIT_VET_VENUES (default when unset: run iff OPENALEX_API_KEY
-    is set) and on the key itself: vetting runs AFTER Phase 3's searches, so
+    is set) and on the key itself: vetting runs AFTER the Research stage's searches, so
     spending the unauthenticated $0.10/day budget here would starve the next
     review's searches -- which is why even an explicit PHILLIT_VET_VENUES=1
     does not run unkeyed. A free key raises the budget to $1/day.
@@ -509,9 +509,9 @@ def vet_venues(names, deadline: float | None = None) -> dict:
                 if outcome == "auth_error":
                     # Same shape as budget exhaustion: a rejected key rejects
                     # every remaining lookup, so grinding through the rest of
-                    # the list buys nothing. Status stays one of the tokens
-                    # SKILL.md enumerates -- the distinctness lives in the
-                    # reason, which is what the orchestrator is told to read.
+                    # the list buys nothing. Status stays one of the
+                    # complete/partial/skipped tokens -- the distinctness lives
+                    # in the reason, which the run summary shows.
                     result["status"] = "partial"
                     result["reason"] = (
                         "OpenAlex rejected the API key (HTTP 401/403) -- "
@@ -550,8 +550,8 @@ def vet_venues(names, deadline: float | None = None) -> dict:
         result["flagged"].sort()
         if result["status"] == "complete" and (result["lookup_errors"] or result["skipped_cap"]):
             result["status"] = "partial"
-            # A non-"complete" status must always EXPLAIN itself: SKILL.md
-            # sends the orchestrator to `reason` for a "partial" pass, so a
+            # A non-"complete" status must always EXPLAIN itself: the run
+            # summary shows `reason` for a "partial" pass, so a
             # null reason there is a silent degradation, which the
             # fail-open-but-never-silent policy forbids. The cap and deadline
             # paths already set one; scattered lookup errors that never reach

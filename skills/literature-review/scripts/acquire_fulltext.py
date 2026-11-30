@@ -2020,7 +2020,7 @@ def run_gaps(workdir: Path, n_domains: int, settings: Settings) -> dict:
     for e in entries:
         counts[e["outcome"]] = counts.get(e["outcome"], 0) + 1
     # An entry that crashed is named in the summary itself, never only
-    # counted: the orchestrator reads the summary line, not the report.
+    # counted: the pipeline's run summary shows the summary line, not the report.
     # A duplicate row (same_work_as) names the first row's real reason.
     errors = []
     for e in entries:

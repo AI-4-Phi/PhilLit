@@ -1725,7 +1725,7 @@ def cmd_anchor(workdir, *, title: str | None, author: str | None, year: str | No
     ``unresolved``: a named work the skill could not resolve. It is recorded
     with the request's own title, or author and year (``"resolved": false``),
     and no PDF is sought, so the Evidence stage's override step still looks
-    for it in the domain bibs, as main's Phase 4 did for every named work.
+    for it in the domain bibs, as the skill-driven review did for every named work.
     Returns ``{"status": "ok", "outcome": "recorded"}``.
 
     The script runs without the state lock (it can take minutes); the lock is
