@@ -524,7 +524,9 @@ WAIVABLE_KINDS = "lint errors carrying a pymarkdown rule id (MDnnn)"
 # three digits; a line the parser filed as `ERROR citation` never qualifies,
 # whatever its quoted text holds (evaluate_blocking also requires the line to
 # be among lint's markdown errors).
-WAIVABLE_LINT_RE = re.compile(r"^(?!ERROR )[^\n]+?:\d+:\d+: MD\d{3}: ")
+# The one grammar of a waivable lint line; group 1 is what a waiver matches on.
+_WAIVABLE_LINT = r"^(?!ERROR )[^\n]+?:\d+:\d+: (MD\d{3}: [^\n]*)$"
+WAIVABLE_LINT_RE = re.compile(_WAIVABLE_LINT)
 
 
 def waiver_key(line: str) -> str | None:
@@ -533,11 +535,8 @@ def waiver_key(line: str) -> str | None:
     whitespace-trimmed; None for a line no waiver can cover."""
     if not isinstance(line, str):
         return None
-    m = _WAIVER_KEY_RE.match(line.strip())
+    m = WAIVABLE_LINT_RE.match(line.strip())
     return m.group(1).strip() if m else None
-
-
-_WAIVER_KEY_RE = re.compile(r"^(?!ERROR )[^\n]+?:\d+:\d+: (MD\d{3}: [^\n]*)$")
 
 # The files whose code decides a check's verdict (R5).
 CHECKER_FILES = ("lint_md.py", "check_evidence.py", "check_quotes.py",
@@ -980,7 +979,12 @@ def _findings(*, lint: dict, evidence: dict, quotes: dict, build: dict | None,
     # its waiver can cover a new line with the same rule and message. MDnnn
     # lines are Markdown formatting only; citation errors and quotation
     # findings are never waivable, so no accuracy gate depends on this.
-    unused = [w for w in valid_waivers if waiver_key(w["finding"]) is not None]
+    # The same line waived again in a later round is one waiver, not two.
+    unused, seen = [], set()
+    for w in valid_waivers:
+        if waiver_key(w["finding"]) is not None and w["finding"].strip() not in seen:
+            seen.add(w["finding"].strip())
+            unused.append(w)
     for line in lint_lines.get("markdown_error", []):
         key = waiver_key(line)
         waiver = next((w for w in unused if key is not None

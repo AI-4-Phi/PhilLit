@@ -293,7 +293,8 @@ def _check_loop(state, facts):
     if not 0 <= floor <= r:
         floor = 0      # an inconsistent floor grants nothing: the loop must still end
     if r - floor >= MAX_FIX_ROUNDS:
-        return _blocked("Check", f"{count} blocking finding(s) remain after {r} fix rounds.")
+        rounds = f"{r} fix rounds" if not floor else f"{r - floor} more fix rounds ({r} in all)"
+        return _blocked("Check", f"{count} blocking finding(s) remain after {rounds}.")
     if r - floor >= 2:
         history = state.get("blocking_history") or []
         if isinstance(history, list) and len(history) > r - 1:
@@ -1689,6 +1690,14 @@ def _work_key(item: dict) -> tuple:
     return tuple(str(item.get(k) or "").strip().casefold() for k in ("title", "author", "year"))
 
 
+def _same_work_parts(unresolved: dict, resolved: dict) -> bool:
+    """Every part the unresolved record gives (title, author, year) agrees,
+    case- and space-insensitively, with the resolved one."""
+    given = [k for k in ("title", "author", "year") if str(unresolved.get(k) or "").strip()]
+    fold = lambda v: " ".join(str(v or "").split()).casefold()  # noqa: E731
+    return bool(given) and all(fold(unresolved.get(k)) == fold(resolved.get(k)) for k in given)
+
+
 def _upsert(items, key: tuple, new: dict) -> list:
     out = [x for x in (items if isinstance(items, list) else []) if isinstance(x, dict)]
     for x in out:
@@ -1735,8 +1744,9 @@ def cmd_anchor(workdir, *, title: str | None, author: str | None, year: str | No
     if unresolved:
         if not (title or (author and year)):
             return _refused("an unresolved named work needs --title, or --author and --year")
-        if pdf:
-            return _refused("--pdf needs a resolved work (title, author and year)")
+        if pdf or doi:
+            return _refused("--pdf and --doi need a resolved work: with a DOI, resolve it "
+                            "and pass --title, --author and --year")
     elif not (title and author and year):
         return _refused("anchor needs --title, --author and --year; for a work that "
                         "could not be resolved, pass --unresolved with what the request gives")
@@ -1778,7 +1788,15 @@ def cmd_anchor(workdir, *, title: str | None, author: str | None, year: str | No
             named["doi"] = named["doi"] or old.get("doi")
             named["description"] = named["description"] or old.get("description")
             named["quote_requested"] = named["quote_requested"] or bool(old.get("quote_requested"))
-        req["named_works"] = _upsert(req.get("named_works"), key, named)
+        # A work recorded earlier as unresolved and now resolved is one work:
+        # drop the unresolved record whose given parts agree with this one.
+        stale = [x for x in req.get("named_works") or [] if isinstance(x, dict)
+                 and x.get("resolved") is False and _same_work_parts(x, named)]
+        for x in stale:
+            named["description"] = named["description"] or x.get("description")
+            named["quote_requested"] = named["quote_requested"] or bool(x.get("quote_requested"))
+        req["named_works"] = _upsert([x for x in req.get("named_works") or [] if x not in stale],
+                                     key, named)
         req["anchors"] = _upsert(req.get("anchors"), key, {
             "title": title, "author": author, "year": str(year), "doi": named["doi"],
             "result": result})

@@ -901,7 +901,10 @@ def render_digest(data: dict, summary_rel: str) -> str:
         bits = [f"{tiers[k]} {w}" for k, w in _TIER_WORDS if tiers.get(k)]
         bits += [f"{v} {k}" for k, v in tiers.items() if k not in known and v]
         lines.append("Evidence per bibliography entry: " + ", ".join(bits) + ".")
-    if b and b.get("step_status") != "ok":
+    if data["barrier"] is None:
+        if outcome != "ready":
+            lines.append("The evidence barrier has not run.")
+    elif b.get("step_status") != "ok":
         lines.append("The evidence barrier failed (see Evidence barrier).")
     elif b.get("degraded_by"):
         lines.append("The evidence barrier ran degraded (see Evidence barrier).")
@@ -909,6 +912,9 @@ def render_digest(data: dict, summary_rel: str) -> str:
     sentence = _abstract_cut_sentence(ac) if isinstance(ac, dict) else None
     if sentence:
         lines.append(sentence)
+    elif isinstance(ac, dict) and ((ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)):
+        lines.append(f"The abstract check had {ac.get('transport_failed') or 0} transport failures "
+                     f"and {ac.get('probe_error') or 0} probe errors (see Evidence barrier).")
     for key, label in (("venue_vetting", "Venue check"), ("status_notice", "Publication-status lookup")):
         part = summary.get(key)
         if isinstance(part, dict) and part.get("status") not in (None, "complete"):
@@ -954,8 +960,9 @@ def render_digest(data: dict, summary_rel: str) -> str:
     cut = sum(len(s["unsupported_cut"]) for s in data["sections"])
     narrowed = sum(len(s["narrowed"]) for s in data["sections"])
     if cut or narrowed:
-        lines.append(f"Writers cut {_n(cut, 'unsupported claim')} and narrowed {narrowed} "
-                     "(see Sections).")
+        bits = [b for b in (cut and f"cut {_n(cut, 'unsupported claim')}",
+                            narrowed and f"narrowed {_n(narrowed, 'claim')}") if b]
+        lines.append("Writers " + " and ".join(bits) + " (see Sections).")
     build = data["build"] or {}
     if build.get("fulltext_lost"):
         lines.append(f"{_n(len(build['fulltext_lost']), 'work')} lost the full-text tier in the "

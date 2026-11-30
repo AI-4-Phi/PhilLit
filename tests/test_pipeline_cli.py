@@ -516,3 +516,35 @@ def test_outcome_replaces_a_ready_summary_when_the_run_stopped(ws, home):
     assert out["status"] == "stopped"
     assert "Stopped: " in Path(out["summary_path"]).read_text(encoding="utf-8")
     assert not fin.summary_is_ready(ctx)
+
+
+def test_anchor_unresolved_refuses_a_doi(ws, probed):
+    out = pl.cmd_anchor(probed, title="T", author=None, year=None, doi="10.1/x", unresolved=True,
+                        workspace=ws, runner=AcquireStub([]))
+    assert out["status"] == "refused" and "--doi" in out["error"]
+
+
+def test_a_resolved_anchor_replaces_the_unresolved_record_of_the_same_work(ws, probed):
+    pl.cmd_anchor(probed, title="Moral Luck", author=None, year=None, unresolved=True,
+                  quote_requested=True, description="the classic", workspace=ws,
+                  runner=AcquireStub([]))
+    stub = AcquireStub([(0, fx("acquire_exists.out.txt"), "")])
+    pl.cmd_anchor(probed, title="Moral luck", author="Williams", year="1976", workspace=ws,
+                  runner=stub)
+    works = request(probed)["named_works"]
+    assert len(works) == 1 and works[0]["author"] == "Williams"
+    assert works[0]["quote_requested"] is True and works[0]["description"] == "the classic"
+
+
+def test_an_unrelated_unresolved_record_stays(ws, probed):
+    pl.cmd_anchor(probed, title=None, author="Nagel", year="1979", unresolved=True,
+                  workspace=ws, runner=AcquireStub([]))
+    pl.cmd_anchor(probed, title="Moral Luck", author="Williams", year="1976", workspace=ws,
+                  runner=AcquireStub([(0, fx("acquire_exists.out.txt"), "")]))
+    assert len(request(probed)["named_works"]) == 2
+
+
+def test_anchor_cli_records_an_unresolved_work(ws, home, probed):
+    data = one_line(cli(ws, home, "anchor", probed, "--unresolved", "--author", "Williams",
+                        "--year", "1976"))
+    assert data == {"status": "ok", "outcome": "recorded"}

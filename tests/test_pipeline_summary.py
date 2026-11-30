@@ -524,11 +524,13 @@ def test_digest_names_each_problem_kind_of_the_rich_case(tmp_path):
     build_rich(ctx)
     data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
     digest = sm.render_digest(data, "x")
-    for section in ("Named works", "Anchors", "Gap texts", "Evidence barrier",
-                    "Source issues during literature search", "Sections", "Build", "Checks",
-                    "Fix rounds", "Delivery"):
-        if f"## {section}" in md:
-            assert f"(see {section})" in digest, section
+    import pipeline_briefs  # noqa: PLC0415  (its fence-aware line reader)
+    headings = [ln[3:] for ln in pipeline_briefs._markdown_lines(md) if ln.startswith("## ")]
+    assert headings      # the rich case renders sections
+    for section in headings:
+        if section == "Agents":
+            continue     # asserted below: only failures are problems
+        assert f"(see {section})" in digest, section
     # Agents: retries that ended accepted are no problem; failures are
     assert ("(see Agents)" in digest) == bool(data["agents"]["failed"] or data["agents"]["unfinished"])
 
@@ -599,3 +601,33 @@ def test_digest_names_unchecked_sections_and_unresearched_domains_alone(tmp_path
     digest = sm.render_digest(data, "x")
     assert "1 section not source-checked (see Sections)." in digest
     assert "2 domains without accepted research (see Agents)." in digest
+
+
+def test_digest_without_a_barrier_record_says_so_when_not_ready(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    data["barrier"] = None
+    assert "The evidence barrier has not run." in sm.render_digest(data, "x")
+
+
+def test_digest_names_probe_failures_without_a_time_cut(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    data["barrier"]["summary"]["abstract_corroboration"] = {
+        "candidates": 10, "corroborated": 5, "corroboration_deadline": 0,
+        "transport_failed": 5, "probe_error": 0}
+    assert ("The abstract check had 5 transport failures and 0 probe errors "
+            "(see Evidence barrier).") in sm.render_digest(data, "x")
+
+
+def test_digest_cut_and_narrowed_wording(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    for sec in data["sections"]:
+        sec["unsupported_cut"], sec["narrowed"] = [], []
+    data["sections"][0]["narrowed"] = ["a", "b", "c"]
+    digest = sm.render_digest(data, "x")
+    assert "Writers narrowed 3 claims (see Sections)." in digest and "cut 0" not in digest

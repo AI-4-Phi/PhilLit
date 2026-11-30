@@ -396,7 +396,7 @@ def test_the_continued_loop_blocks_after_its_own_rounds():
     s = st(fix_round=6, fix_round_floor=3,
            blocking_history=[["a"], ["a"], ["a"], ["a"], ["b"], ["c"], ["a"]])
     d = decide(s, f)
-    assert d.kind == "blocked" and "after 6 fix rounds" in d.reason
+    assert d.kind == "blocked" and "after 3 more fix rounds (6 in all)" in d.reason
 
 
 def test_unchanged_rounds_count_only_after_the_floor():

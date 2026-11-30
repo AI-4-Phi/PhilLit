@@ -325,6 +325,14 @@ class TestWaivers:
         assert MD_LINE not in [f["finding"] for f in blocking]
         assert applied == [{"finding": MD_LINE, "reason": "References formatting"}]
 
+    def test_the_same_line_waived_in_two_rounds_is_one_waiver(self):
+        lint = parsed(pp.parse_lint, "lint_markdown_errors_checked", 1)
+        twin = MD_LINE.replace(":3:1:", ":40:1:")
+        lint["lines"]["markdown_error"] = [MD_LINE, twin]
+        w = {"finding": MD_LINE, "reason": "x"}
+        blocking, _ = evaluate(lint=lint, waivers=[w, dict(w)])
+        assert twin in blocking
+
     def test_one_waiver_covers_one_line(self):
         """A second identical problem is not waived by the first one's waiver."""
         lint = parsed(pp.parse_lint, "lint_markdown_errors_checked", 1)
