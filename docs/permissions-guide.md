@@ -1,6 +1,6 @@
 # Permissions Configuration Guide
 
-This document explains PhilLit's permission rules — merged into your workspace's `.claude/settings.json` by `/phillit:setup` (canonical set: `PHILLIT_RULES` in `skills/setup/scripts/setup_workspace.py`) — and the hooks defined in `hooks/hooks.json`.
+This document explains PhilLit's permission rules — merged into your workspace's `.claude/settings.json` by `/phillit:setup` (canonical set: `PHILLIT_RULES` in `skills/setup/scripts/setup_workspace.py`) — and the hooks defined in `hooks/hooks.json`. Setup also writes one setting, `env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` (`PHILLIT_ENV`), unless you set that key yourself.
 
 ## Permission Structure
 

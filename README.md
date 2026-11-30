@@ -41,7 +41,7 @@ PhilLit itself is free. Running it requires [Claude Code](https://docs.anthropic
 
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code), version 2.1.332 or later — the AI coding tool that runs PhilLit
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`jq`](https://jqlang.github.io/jq/download/) on your PATH — PhilLit runs its Python through `uv` and parses JSON with `jq`
-- A [Brave Search API key](https://brave.com/search/api/) (free tier) and, optionally, a [Semantic Scholar key](https://www.semanticscholar.org/product/api#api-key) for better search results
+- A [Brave Search API key](https://brave.com/search/api/) (free tier) and your email address (for CrossRef's polite pool, `CROSSREF_MAILTO`); optionally a [Semantic Scholar key](https://www.semanticscholar.org/product/api#api-key) for better search results
 
 **1. Install the plugin** in Claude Code:
 
@@ -58,7 +58,7 @@ PhilLit itself is free. Running it requires [Claude Code](https://docs.anthropic
 
 This creates a `.phillit/` marker and a `.env` for any API keys not already set in your environment (keys found there are used as-is and never copied into a file), and merges PhilLit's permission rules into that directory's `.claude/settings.json` (see [Trust model](#trust-model)). Then add the missing keys to `.env`. If Claude Code asks whether you trust this folder, accept — the merged permission rules only take effect in trusted folders.
 
-**3. Request a review** — describe your topic and PhilLit does the rest (about an hour):
+**3. Request a review** — describe your topic and PhilLit does the rest:
 
 ```
 I need a literature review on [topic].
@@ -66,14 +66,14 @@ I need a literature review on [topic].
 [Describe the topic in 1-5 paragraphs]
 ```
 
+PhilLit asks questions only before it starts: whether you have a copy of a work your request names whose PDF it could not find, whether to continue an earlier review it finds unfinished, and what to do when another review in the folder is still active. After that the review runs on its own in the background; its progress shows in `/workflows`. If the session ends or a usage limit stops the review, start the same request again in the same folder: PhilLit continues where it stopped.
+
 **Updating**: plugins from third-party marketplaces do not auto-update by default. To get the newest version:
 
 ```
 /plugin marketplace update ai4phi
 /plugin update phillit@ai4phi
 ```
-
-PhilLit asks questions only before it starts: whether you have a copy of a work your request names whose PDF it could not find, and whether to continue an earlier review it finds unfinished. After that the review runs on its own in the background; its progress shows in `/workflows`. If the session ends or a usage limit stops the review, start the same request again in the same folder: PhilLit continues where it stopped.
 
 Or enable auto-update for the ai4phi marketplace in the `/plugin` → Marketplaces tab to pick up new versions at startup.
 
@@ -85,7 +85,7 @@ Or enable auto-update for the ai4phi marketplace in the `/plugin` → Marketplac
   <img src="assets/screenshot.png" alt="PhilLit in action: generating a literature review" width="500">
 </p>
 
-*PhilLit running a literature review. The system decomposes the topic into research domains and searches multiple academic databases in parallel.*
+*An earlier version of PhilLit at work; the review now runs as a background workflow (see How It Works).*
 
 ## How It Works
 
@@ -150,12 +150,14 @@ reviews/[topic]/
 ├── literature-[topic]-annotated.bib  # Reference-manager import: notes + topical keywords
 ├── research-notes-[topic].md         # Per-domain research notes
 └── intermediate_files/
-    ├── json/                         # API response files (archived)
+    ├── json/                         # API results, ledgers, evidence report
+    ├── fulltext/                     # Stored PDFs and their text
     ├── lit-review-plan.md            # Domain decomposition
     ├── literature-[topic]-merged.bib # Pre-split bib (notes and all), kept as a fallback
     ├── literature-domain-*.bib       # Per-domain BibTeX files
     ├── synthesis-outline.md          # Review structure
     ├── synthesis-section-*.md        # Individual sections
+    ├── tier-overrides.md             # Works your request named that the evidence would have barred
     ├── run-digest.md                 # The short version shown at the end, pointing to run-summary.md
     ├── run-summary.md                # What the run wants you to know: caveats, unverified works, checks
     ├── run-report.json               # The same, as data

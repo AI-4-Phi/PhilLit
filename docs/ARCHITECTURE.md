@@ -25,10 +25,10 @@ workflows/review-pipeline.js   thin script: loop on `pipeline.py next`
 
 pipeline.py worker   detached, one per review folder
     gap texts, evidence barrier, tier overrides, build, references,
-    checks, deliver, summary, publish
+    checks, deliver, summary (Publish runs inside `next`, never in the worker)
 ```
 
-The stages, as the workflow's phases: Plan, Research, Evidence, Outline, Write, Build, Check, Deliver, Publish. Older names in code and conventions map onto them: "Phase 3-to-4" is the boundary between Research and Outline, where the Evidence stage runs; "Phase 6" is Build through Publish.
+The stages: Plan, Research, Evidence, Outline, Write, Build, Check, Deliver, Publish (`pipeline.py`'s `PHASES`). The workflow shows the six in which something happens (Plan, Research, Evidence, Outline, Write, Check); Build, Deliver and Publish run inside the pipeline during a step-runner call. Older names in code and conventions map onto them: "Phase 3-to-4" is the boundary between Research and Outline, where the Evidence stage runs; "Phase 6" is Build through Publish.
 
 **Why a workflow.** Fan-out, waiting, retry limits and resume are code, not prose a model has to follow. The model keeps the parts that need judgment: planning, searching, annotating, writing, fixing prose. Subagents cannot spawn subagents, so the fan-out belongs to the workflow.
 
@@ -159,7 +159,7 @@ Residuals, accepted:
 **During workflow** (in the working directory — `~/.local/state/phillit/reviews/<ws-key>/[project-name]/`, or `reviews/[project-name]/` in place):
 ```
 [workdir]/
-├── task-progress.md                      # Progress tracker: written by the first skill step, then by the pipeline worker; `workdir.py` reads it
+├── task-progress.md                      # Progress tracker: written by the skill (step 3, its Write probe), then by the pipeline worker; `workdir.py` reads it
 │
 ├── lit-review-plan.md                    # Plan output
 │
@@ -170,7 +170,7 @@ Residuals, accepted:
 ├── literature-domain-5.bib
 ├── literature-domain-6.bib
 ├── literature-domain-7.bib
-├── intermediate_files/json/              # Evidence stage: cleaning/enrichment ledgers, evidence_report.json
+├── intermediate_files/json/              # API results; enrichment/cleaning ledgers (written during Research); evidence_report.json (Evidence stage)
 ├── intermediate_files/briefs/            # One brief per agent attempt, written by pipeline.py
 ├── intermediate_files/pipeline/          # state.json, journal.jsonl, records/, reports/, steps/, plan.json, outline.json (pipeline.py only; agents write reports/ and the two side files)
 │
@@ -187,7 +187,7 @@ Residuals, accepted:
 
 
 skills/literature-review/
-├── SKILL.md                              # Front door: checks, review folder, named works, the one question, starts the workflow, shows the outcome
+├── SKILL.md                              # Front door: checks, review folder, named works, its few questions, starts the workflow, shows the outcome
 ├── references/revising.md                # Revision procedure (main session, no workflow)
 ├── briefs/                               # One delegation-brief template per agent role (planner, researcher, synthesis-planner, writer, assembler)
 └── scripts/
@@ -220,6 +220,7 @@ skills/literature-review/
     ├── check_evidence.py                 # Evidence-tier telemetry checker (Check stage)
     ├── check_quotes.py                   # Quotation gate for EVIDENCE-FULLTEXT works (Check stage)
     ├── split_delivery.py                 # Deliver: track-record bib, annotated bib, research notes
+    ├── build_pdf.py                      # Deliver: the optional PDF (pandoc + lualatex), reports characters the font fallback lost
     ├── workdir.py                        # The review working directory: mode, location, the reviews/.active-review pointer, publish into reviews/
     ├── fault_lines.py                    # FLn.n definitions and substitution
     ├── research_notes.py                 # research @comment blocks -> Markdown

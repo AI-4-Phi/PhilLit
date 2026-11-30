@@ -698,3 +698,15 @@ def test_first_setup_keeps_a_mode_the_user_already_set(tmp_path):
     # No .phillit marker: setup never ran here, so the "default" is the user's,
     # even though there is no backup yet.
     assert _mode_after_rerun(tmp_path, {"defaultMode": "default"}, marker=False) == "default"
+
+
+def test_the_readme_settings_block_is_what_setup_merges():
+    """README's manual-settings JSON must equal PHILLIT_RULES and PHILLIT_ENV:
+    a reader who copies it gets exactly what /phillit:setup would merge."""
+    import json as _json
+    import re as _re
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    block = _re.search(r"```json\n(\{.*?\})\n```", readme, _re.S).group(1)
+    data = _json.loads(block)
+    assert data["permissions"] == sw.PHILLIT_RULES
+    assert data["env"] == sw.PHILLIT_ENV
