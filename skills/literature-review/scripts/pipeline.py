@@ -14,8 +14,12 @@ maintain them):
   ``assemble-<round>``.
 - ``broadened``: ``[unit, ...]``, the research units already given their
   broadened attempt.
-- ``fix_round``: assembler rounds issued so far, 0 to ``MAX_FIX_ROUNDS``.
-  Reissuing the unit of the same round does not count as a new round.
+- ``fix_round``: assembler rounds issued so far. Reissuing the unit of the
+  same round does not count as a new round.
+- ``fix_round_floor``: the rounds spent before the review was last continued
+  after a block (``init_run``); the loop's limits count rounds above it, so
+  each continuation of a blocked review gets up to ``MAX_FIX_ROUNDS`` more.
+  A run that was only interrupted keeps its floor.
 - ``blocking_history``: ``[[finding, ...], ...]``. Entry 0 is S0, the blocking
   set after the first check; entry r is the blocking set after round r.
   ``decide`` takes Sr from ``Facts.blocking`` and compares it with entries
@@ -46,7 +50,8 @@ Rules, first match wins:
 8. Check: references, then the check, then the fix loop. Round 1 always
    happens, also when S0 is empty; an assembler round without a valid report
    is reissued once, then blocks; the loop is clean when Sr is empty and
-   blocked when r = ``MAX_FIX_ROUNDS`` or r >= 2 and Sr == S(r-1) == S(r-2).
+   blocked when r - floor = ``MAX_FIX_ROUNDS`` or r - floor >= 2 and
+   Sr == S(r-1) == S(r-2), where floor is ``fix_round_floor``.
 9. Deliver: split, clean-up, DOCX/PDF, summary, then publish. Once any
    Deliver flag is set, or a deliver-intent exists whose manifest still
    verifies (Deliver has started: the split may already have changed the
@@ -284,9 +289,10 @@ def _check_loop(state, facts):
     if facts.check == "clean":
         return None
     count = len(blocking)
-    if r >= MAX_FIX_ROUNDS:
+    floor = min(max(_int(state.get("fix_round_floor")), 0), r)
+    if r - floor >= MAX_FIX_ROUNDS:
         return _blocked("Check", f"{count} blocking finding(s) remain after {r} fix rounds.")
-    if r >= 2:
+    if r - floor >= 2:
         history = state.get("blocking_history") or []
         if isinstance(history, list) and len(history) > r - 1:
             prev1, prev2 = _as_set(history[r - 1]), _as_set(history[r - 2])
@@ -1274,8 +1280,9 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
     """Make a new run the owner of the review and return its id.
 
     Creates or merges ``request.json``; clears ``done`` (a blocked review can
-    be continued) and the worker's restart count; keeps records, flags and
-    fix rounds. An agent action still out is marked settled, so the new run's
+    be continued, and its fix loop gets up to ``MAX_FIX_ROUNDS`` more rounds:
+    ``fix_round_floor``) and the worker's restart count; keeps records, flags
+    and fix rounds. An agent action still out is marked settled, so the new run's
     worker accepts what finished and re-issues only the rest under new
     attempt ids. Attempt counts of units without a record start again; so
     do those of units whose record is no longer current, whose record is
@@ -1318,6 +1325,10 @@ def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target
         run = f"{time.time_ns():x}"
         state.update(owner=run, name=name, workspace=workspace.resolve().as_posix(),
                      worker_restarts=0, worker_active=False)
+        if isinstance(state.get("done"), dict) and state["done"].get("status") == "blocked":
+            # Continuing a blocked review continues its fix loop (the summary
+            # says so): the limits count the rounds from here.
+            state["fix_round_floor"] = _int(state.get("fix_round"))
         state.pop("done", None)
         state.pop("ready_to_publish", None)
         if launch is not None:

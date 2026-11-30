@@ -381,6 +381,36 @@ def test_blocked_at_round_three_with_findings_left():
     assert d.kind == "blocked" and d.phase == "Check" and "1" in d.reason
 
 
+def test_a_continued_block_gets_more_fix_rounds():
+    """A start after the fix loop blocked sets fix_round_floor to the rounds
+    already spent; the cap and the unchanged-rounds rule count from there,
+    so starting the review again does continue it."""
+    f = checked(check="blocking", blocking=frozenset({"a"}), assemble_ok_rounds=3)
+    s = st(fix_round=3, fix_round_floor=3,
+           blocking_history=[["a", "b"], ["a"], ["a"], ["a"]])
+    assert decide(s, f) == agents("Check", ["assemble-4"])
+
+
+def test_the_continued_loop_blocks_after_its_own_rounds():
+    f = checked(check="blocking", blocking=frozenset({"a"}), assemble_ok_rounds=6)
+    s = st(fix_round=6, fix_round_floor=3,
+           blocking_history=[["a"], ["a"], ["a"], ["a"], ["b"], ["c"], ["a"]])
+    d = decide(s, f)
+    assert d.kind == "blocked" and "after 6 fix rounds" in d.reason
+
+
+def test_unchanged_rounds_count_only_after_the_floor():
+    f = checked(check="blocking", blocking=frozenset({"a"}), assemble_ok_rounds=4)
+    s = st(fix_round=4, fix_round_floor=3,
+           blocking_history=[["a"], ["a"], ["a"], ["a"], ["a"]])
+    assert decide(s, f) == agents("Check", ["assemble-5"])
+    s = st(fix_round=5, fix_round_floor=3,
+           blocking_history=[["a"], ["a"], ["a"], ["a"], ["a"], ["a"]])
+    f5 = checked(check="blocking", blocking=frozenset({"a"}), assemble_ok_rounds=5)
+    d = decide(s, f5)
+    assert d.kind == "blocked" and "unchanged" in d.reason
+
+
 def test_clean_after_round_three_goes_to_split():
     s = st(fix_round=3, blocking_history=[["a"], ["a"], ["b"], []])
     assert decide(s, checked(assemble_ok_rounds=3)) == run("Deliver", "split")

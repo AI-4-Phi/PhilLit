@@ -445,6 +445,27 @@ def test_init_run_creates_and_merges_the_request(rv):
     assert s["workspace"] == ws.resolve().as_posix() and s["name"] == NAME
 
 
+def test_init_run_after_a_block_grants_more_fix_rounds(rv):
+    """Continuing a blocked review moves the fix-round floor to the rounds
+    spent; a run that was only interrupted keeps its count."""
+    w, ws, run, ctx = rv
+    store = ps.Store(w)
+    with store.state_lock():
+        s = state(w)
+        s.update(fix_round=2)
+        store.save_state(s)
+    pl.init_run(w, ws, NAME)
+    assert state(w).get("fix_round_floor", 0) == 0
+    with store.state_lock():
+        s = state(w)
+        s.update(done={"status": "blocked", "reason": "1 blocking finding(s) remain after 3 fix rounds."},
+                 fix_round=3)
+        store.save_state(s)
+    pl.init_run(w, ws, NAME)
+    s = state(w)
+    assert s["fix_round"] == 3 and s["fix_round_floor"] == 3
+
+
 def test_init_run_keeps_records_and_flags_and_retries_failed_steps(rv):
     w, ws, run, ctx = rv
     planned(ctx)
