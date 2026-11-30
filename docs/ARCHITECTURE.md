@@ -47,7 +47,7 @@ The stages, as the workflow's phases: Plan, Research, Evidence, Outline, Write, 
 4. The latest `start` wins; a workflow from an earlier start is answered `superseded`.
 5. `done` in the script is a hint only: `pipeline.py outcome`, run by the main session, reports what is on disk (published, blocked, still running, or stopped without an owner).
 
-Every way a run can end writes `run-summary.md`, built by rule from records and report files; no model composes it. A review cut short is continued by starting the skill again, which finds the active review and lets `next` continue from the records. A revision of a delivered review does not use the workflow: the skill runs `pipeline.py revision-check` and `revision-publish` in the main session (`skills/literature-review/references/revising.md`).
+Every way a run can end writes `run-summary.md`, built by rule from records and report files; no model composes it. A short digest, `run-digest.md`, is built from the same data by fixed rule: one line per kind of problem, with the full report's section, and the skill shows the user only the digest. A review cut short is continued by starting the skill again, which finds the active review and lets `next` continue from the records. A revision of a delivered review does not use the workflow: the skill runs `pipeline.py revision-check` and `revision-publish` in the main session (`skills/literature-review/references/revising.md`).
 
 ## Philosophy-Research Skill
 
@@ -183,7 +183,7 @@ Residuals, accepted:
 ├── synthesis-section-5.md
 ├── literature-[project-name].bib         # Build: aggregated BibTeX
 ├── literature-review-[project-name].md   # Build: assembled with YAML frontmatter
-└── intermediate_files/run-summary.md     # Every way a run ends writes it (with run-report.json)
+└── intermediate_files/run-summary.md     # Every way a run ends writes it (with run-report.json and run-digest.md)
 
 
 skills/literature-review/
@@ -197,7 +197,7 @@ skills/literature-review/
     ├── pipeline_parse.py                 # One pure parser per wrapped script; unknown output is a crash
     ├── pipeline_briefs.py                # Brief filling, report schemas, planner side files
     ├── pipeline_steps.py                 # One function per deterministic step; evaluate_blocking, check_is_clean_and_current
-    ├── pipeline_summary.py               # run-summary.md and run-report.json, composed by rule
+    ├── pipeline_summary.py               # run-summary.md, run-digest.md and run-report.json, composed by rule
     ├── pipeline_finish.py                # Summary step, Publish, outcome file
     ├── assemble_review.py                # Assemble sections into final review
     ├── normalize_headings.py             # Normalize section/subsection heading numbering

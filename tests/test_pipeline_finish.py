@@ -62,6 +62,10 @@ def test_step_summary_writes_both_files_and_a_record(tmp_path):
     rec = ctx.store.read_record("summary")
     assert rec["result"]["outcome"] == "blocked"
     assert rec["outputs"][fin.RUN_SUMMARY_PATH] == sha256_file(ctx.workdir / fin.RUN_SUMMARY_PATH)
+    digest = (ctx.workdir / fin.RUN_DIGEST_PATH).read_text(encoding="utf-8")
+    assert digest.splitlines()[0].startswith("Blocked: r1 ")
+    assert digest.splitlines()[-1] == f"Full report: {fin.RUN_SUMMARY_PATH}"
+    assert rec["outputs"][fin.RUN_DIGEST_PATH] == sha256_file(ctx.workdir / fin.RUN_DIGEST_PATH)
     # any number of times; no temp file left
     assert fin.step_summary(ctx, outcome="ready", reason=None)["status"] == "ok"
     assert ctx.store.read_record("summary")["result"]["outcome"] == "ready"
@@ -375,6 +379,10 @@ def test_reconcile_published(tmp_path):
     assert out["status"] == "published"
     assert out["publish"] == PUBLISHED
     assert out["summary_path"] == (dest / fin.RUN_SUMMARY_PATH).as_posix()
+    assert out["digest_path"] is None    # a review summarized before digests existed
+    (dest / fin.RUN_DIGEST_PATH).write_text("d", encoding="utf-8")
+    out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
+    assert out["digest_path"] == (dest / fin.RUN_DIGEST_PATH).as_posix()
 
 
 def test_reconcile_killed_right_after_publish_returned(tmp_path):

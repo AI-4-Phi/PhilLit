@@ -60,6 +60,7 @@ from pipeline_store import Store, StoreError, sha256_file  # noqa: E402
 
 RUN_REPORT_PATH = "intermediate_files/run-report.json"
 RUN_SUMMARY_PATH = "intermediate_files/run-summary.md"
+RUN_DIGEST_PATH = "intermediate_files/run-digest.md"
 OUTCOMES_DIR = ".phillit/outcomes"
 DELIVER_FLAGS = ("split_done", "cleanup_done", "rendered_done")
 STOPPED_AFTER_SECONDS = 600.0
@@ -106,7 +107,7 @@ def _rec(ctx, unit: str) -> dict | None:
 
 
 def step_summary(ctx, *, outcome: str, reason: str | None) -> StepResult:
-    """Write the run report and the run summary, and the record ``summary``
+    """Write the run report, the run summary and its digest, and the record ``summary``
     (its result holds the outcome and the reason). A review folder that does
     not exist is left alone: ``crashed``, nothing written."""
     if not Path(ctx.workdir).is_dir():
@@ -115,7 +116,10 @@ def step_summary(ctx, *, outcome: str, reason: str | None) -> StepResult:
     _atomic_write_text(ctx.workdir / RUN_REPORT_PATH,
                        json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     _atomic_write_text(ctx.workdir / RUN_SUMMARY_PATH, markdown)
-    outputs = {rel: sha256_file(ctx.workdir / rel) for rel in (RUN_REPORT_PATH, RUN_SUMMARY_PATH)}
+    _atomic_write_text(ctx.workdir / RUN_DIGEST_PATH,
+                       pipeline_summary.render_digest(report, RUN_SUMMARY_PATH))
+    outputs = {rel: sha256_file(ctx.workdir / rel)
+               for rel in (RUN_REPORT_PATH, RUN_SUMMARY_PATH, RUN_DIGEST_PATH)}
     ctx.store.write_record("summary", inputs={}, outputs=outputs,
                            result={"outcome": outcome, "reason": reason, "step_status": "ok",
                                    "blocking": [], "summary_path": RUN_SUMMARY_PATH})
@@ -338,10 +342,10 @@ def _parse_time(value) -> float | None:
     return None
 
 
-def _summary_in(folder: Path | None) -> str | None:
+def _summary_in(folder: Path | None, rel: str = RUN_SUMMARY_PATH) -> str | None:
     if folder is None:
         return None
-    path = Path(folder) / RUN_SUMMARY_PATH
+    path = Path(folder) / rel
     return path.as_posix() if path.is_file() else None
 
 
@@ -349,8 +353,9 @@ def reconcile_outcome(workspace: Path, name: str, workdir: Path | None, *,
                       now: float | None = None) -> dict:
     """What is on disk for review ``name``: ``{"status": "published" |
     "not_published" | "blocked" | "running" | "waiting" | "stopped" |
-    "unknown", "reason", "summary_path", ...}``. Read only. ``summary_path``
-    is an absolute path, set whenever a summary file exists."""
+    "unknown", "reason", "summary_path", "digest_path", ...}``. Read only.
+    ``summary_path`` and ``digest_path`` are absolute paths, each set whenever
+    its file exists."""
     workspace = Path(workspace)
     dest = workspace / "reviews" / name
     workdir = Path(workdir) if workdir is not None else None
@@ -358,10 +363,12 @@ def reconcile_outcome(workspace: Path, name: str, workdir: Path | None, *,
     now = datetime.now(timezone.utc).timestamp() if now is None else now
 
     def out(status: str, reason: str | None, **extra) -> dict:
-        summary = _summary_in(dest) if status == "published" else (
-            _summary_in(workdir) if have_workdir else None) or _summary_in(dest)
+        def find(rel: str) -> str | None:
+            return _summary_in(dest, rel) if status == "published" else (
+                _summary_in(workdir, rel) if have_workdir else None) or _summary_in(dest, rel)
         return {"status": status, "name": name, "reason": reason,
-                "summary_path": summary, "destination": dest.as_posix(), **extra}
+                "summary_path": find(RUN_SUMMARY_PATH), "digest_path": find(RUN_DIGEST_PATH),
+                "destination": dest.as_posix(), **extra}
 
     outcome = read_outcome(workspace, name)
     if outcome is not None:

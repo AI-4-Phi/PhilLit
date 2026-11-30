@@ -149,6 +149,7 @@ reviews/[topic]/
     ├── literature-domain-*.bib       # Per-domain BibTeX files
     ├── synthesis-outline.md          # Review structure
     ├── synthesis-section-*.md        # Individual sections
+    ├── run-digest.md                 # The short version shown at the end, pointing to run-summary.md
     ├── run-summary.md                # What the run wants you to know: caveats, unverified works, checks
     └── task-progress.md              # Progress tracker
 ```

@@ -500,3 +500,66 @@ def test_delivery_names_what_was_not_built_and_split_errors(tmp_path):
     assert (f"## Delivery\n\n```\n{error}\n```\n\n```\nDOCX and PDF not built: pandoc is "
             f"not installed\n```\n\n{sm.NOT_BUILT_NOTE}") in md
     assert sm.PDF_CHARS_POINTER not in md
+
+
+# ------------------------------------------------------------------ digest (PL-59)
+
+
+def test_digest_is_short_and_points_to_the_full_report(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    lines = sm.render_digest(data, "intermediate_files/run-summary.md").splitlines()
+    assert lines[0] == "The review passed its checks."
+    assert lines[1].startswith("Lange 2026") and lines[1].endswith(sm.NAMED_WORK_RISK)
+    assert lines[-1] == "Full report: intermediate_files/run-summary.md"
+    assert len(lines) <= 25    # the rich case holds every kind of problem at once
+    assert all(len(x) < 400 for x in lines)
+
+
+def test_digest_names_each_problem_kind_of_the_rich_case(tmp_path):
+    """Every kind of problem the rich case's full report holds shows up as a
+    line, with the full report's section to look in."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    digest = sm.render_digest(data, "x")
+    for section in ("Named works", "Anchors", "Gap texts", "Evidence barrier",
+                    "Source issues during literature search", "Sections", "Build", "Checks",
+                    "Delivery"):
+        if f"## {section}" in md:
+            assert f"(see {section})" in digest, section
+    # Agents: retries that ended accepted are no problem; failures are
+    assert ("(see Agents)" in digest) == bool(data["agents"]["failed"] or data["agents"]["unfinished"])
+
+
+def test_digest_blocked_opens_with_reason_and_continue_sentence(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="2 blocking findings remain.")
+    first = sm.render_digest(data, "x").splitlines()[0]
+    assert first == f"Blocked: 2 blocking findings remain. {sm.CONTINUE_SENTENCE}"
+
+
+def test_digest_abstract_cut_sentence_is_the_full_reports(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    data["barrier"]["summary"]["abstract_corroboration"] = {
+        "candidates": 266, "corroborated": 101, "corroboration_deadline": 163,
+        "transport_failed": 1, "probe_error": 0}
+    digest = sm.render_digest(data, "x")
+    md = sm.render_markdown(data)
+    sentence = sm._abstract_cut_sentence(data["barrier"]["summary"]["abstract_corroboration"])
+    assert sentence.startswith("163 entries were cut short")
+    assert sentence in digest and sentence in md
+
+
+def test_digest_tiers_in_plain_words(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    data["barrier"]["summary"]["tiers"] = {"EVIDENCE-EXISTENCE": 178, "EVIDENCE-FULLTEXT": 19,
+                                           "EVIDENCE-ABSTRACT": 101, "EVIDENCE-NONE": 0}
+    assert ("Evidence per bibliography entry: 19 full text, 101 abstract, 178 existence only."
+            in sm.render_digest(data, "x"))

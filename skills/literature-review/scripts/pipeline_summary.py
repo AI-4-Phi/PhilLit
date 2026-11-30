@@ -6,7 +6,9 @@
 request, the state and the files the steps wrote, and returns the run report
 (a dict, written as ``run-report.json``) and the Markdown of
 ``run-summary.md``. No model composes it, and it runs no command and writes
-nothing (``pipeline_finish.step_summary`` writes the two files).
+nothing (``pipeline_finish.step_summary`` writes the files).
+``render_digest(report, summary_rel)`` is the short digest the user is shown
+(``run-digest.md``): one line per kind of problem the full report holds.
 
 Rules:
 
@@ -609,6 +611,23 @@ def _md_gaps(data: dict) -> list[str]:
     return parts
 
 
+def _abstract_cut_sentence(ac: dict) -> str | None:
+    """The one sentence for an abstract check its bounds cut short, shared by
+    the full report and the digest."""
+    deadline = ac.get("corroboration_deadline") or 0
+    errors = (ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)
+    if deadline and errors:
+        return (f"{deadline} entries were cut short by the abstract check's bounds while "
+                f"its probes were failing ({ac.get('transport_failed') or 0} transport "
+                f"failures, {ac.get('probe_error') or 0} probe errors): check credentials "
+                "and connectivity (a missing or invalid S2_API_KEY, or an API outage) "
+                "before the next review.")
+    if deadline:
+        return (f"{deadline} entries did not fit the abstract check's time bound: those "
+                "works stay citable, without claims about what they argue.")
+    return None
+
+
 def _md_barrier(data: dict) -> list[str]:
     b = data["barrier"]
     if b is None:
@@ -636,17 +655,9 @@ def _md_barrier(data: dict) -> list[str]:
     ac = s.get("abstract_corroboration") if isinstance(s.get("abstract_corroboration"), dict) else None
     if ac:
         parts.append("Abstract check: " + ", ".join(f"{k} {v}" for k, v in ac.items()) + ".")
-        deadline = ac.get("corroboration_deadline") or 0
-        errors = (ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)
-        if deadline and errors:
-            parts.append(f"{deadline} entries were cut short by the abstract check's bounds while "
-                         f"its probes were failing ({ac.get('transport_failed') or 0} transport "
-                         f"failures, {ac.get('probe_error') or 0} probe errors): check credentials "
-                         "and connectivity (a missing or invalid S2_API_KEY, or an API outage) "
-                         "before the next review.")
-        elif deadline:
-            parts.append(f"{deadline} entries did not fit the abstract check's time bound: those "
-                         "works stay citable, without claims about what they argue.")
+        sentence = _abstract_cut_sentence(ac)
+        if sentence:
+            parts.append(sentence)
     ft = s.get("fulltext") if isinstance(s.get("fulltext"), dict) else None
     if ft:
         bits = []
@@ -843,6 +854,120 @@ def render_markdown(data: dict) -> str:
         if sec:
             blocks.append(sec)
     return "\n\n".join(blocks) + "\n"
+
+
+# ------------------------------------------------------------------ digest
+
+# Plain names for the evidence tiers, in the order the digest lists them.
+_TIER_WORDS = (("EVIDENCE-FULLTEXT", "full text"), ("EVIDENCE-ABSTRACT", "abstract"),
+               ("EVIDENCE-WEB", "web page"), ("EVIDENCE-CONTEXT", "encyclopedia context"),
+               ("EVIDENCE-EXISTENCE", "existence only"), ("EVIDENCE-NONE", "none"))
+
+
+def _n(count: int, one: str, many: str | None = None) -> str:
+    return f"{count} {one if count == 1 else (many or one + 's')}"
+
+
+def render_digest(data: dict, summary_rel: str) -> str:
+    """The short digest the user is shown at the end (PL-59): a fixed-rule
+    view of the run report. It names every kind of problem the full report
+    holds as one line with a count and the full report's section, and never
+    a problem the report does not hold; the opening lines (outcome, reason,
+    named works below EVIDENCE-ABSTRACT) are the full report's own. The last
+    line points to ``summary_rel``."""
+    outcome, reason = data["outcome"], data["reason"]
+    lines = []
+    rev = data.get("revision")
+    if rev:
+        source = rev.get("of") or "a delivered review (its name was not recorded)"
+        lines.append(f"Revision of {source}: {rev.get('note') or ''}".rstrip())
+    if outcome in ("blocked", "stopped"):
+        word = "Blocked" if outcome == "blocked" else "Stopped"
+        lines.append(f"{word}: {reason or 'no reason was recorded'} {CONTINUE_SENTENCE}")
+    else:
+        lines.append("The review passed its checks.")
+    for o in data["named_works"]["below_abstract"]:
+        lines.append(f"{o['work']} ({', '.join(o['keys'])}, {o['tier']}): {NAMED_WORK_RISK}")
+
+    c = data["counts"]
+    lines.append(f"Coverage: {c['domains_accepted']} of {_n(c['domains'], 'domain')} researched, "
+                 f"{_n(c['sources'], 'source')}; {c['sections_source_checked']} of "
+                 f"{_n(c['sections'], 'section')} source-checked.")
+    b = data["barrier"] or {}
+    summary = b.get("summary") or {}
+    tiers = summary.get("tiers") if isinstance(summary.get("tiers"), dict) else {}
+    if tiers:
+        known = dict(_TIER_WORDS)
+        bits = [f"{tiers[k]} {w}" for k, w in _TIER_WORDS if tiers.get(k)]
+        bits += [f"{v} {k}" for k, v in tiers.items() if k not in known and v]
+        lines.append("Evidence per bibliography entry: " + ", ".join(bits) + ".")
+    if b and b.get("step_status") != "ok":
+        lines.append("The evidence barrier failed (see Evidence barrier).")
+    elif b.get("degraded_by"):
+        lines.append("The evidence barrier ran degraded (see Evidence barrier).")
+    ac = summary.get("abstract_corroboration")
+    sentence = _abstract_cut_sentence(ac) if isinstance(ac, dict) else None
+    if sentence:
+        lines.append(sentence)
+    for key, label in (("venue_vetting", "Venue check"), ("status_notice", "Publication-status lookup")):
+        part = summary.get(key)
+        if isinstance(part, dict) and part.get("status") not in (None, "complete"):
+            lines.append(f"{label}: {part.get('status')} (see Evidence barrier).")
+
+    named = data["named_works"]
+    if named["not_identified"]:
+        lines.append(f"{_n(len(named['not_identified']), 'named work')} could not be identified "
+                     "(see Named works).")
+    if named["overrides"]:
+        lines.append(f"{_n(len(named['overrides']), 'named work')} admitted by a tier override "
+                     "(see Named works).")
+    anchors = data["anchors"]
+    if anchors["without_pdf"] or anchors["unbound"]:
+        lines.append(f"{_n(len(anchors['without_pdf']) + len(anchors['unbound']), 'anchor work')} "
+                     "without a usable PDF (see Anchors).")
+    g = data["gaps"]
+    if g is not None:
+        if g["crash"] or g["errors"]:
+            lines.append("The gap-text pass reported errors (see Gap texts).")
+        missing = (g["counts"] or {}).get("not_found") or 0
+        if missing:
+            text = f"{_n(missing, 'work')} without a full text found"
+            if g["suggestions"]:
+                text += f"; links for {len(g['suggestions'])} are in the full report (see Gap texts)"
+            lines.append(text + ".")
+    if c["source_issues"]:
+        lines.append(f"{_n(c['source_issues'], 'search-source issue')} during the literature "
+                     "search (see Source issues during literature search).")
+    cut = sum(len(s["unsupported_cut"]) for s in data["sections"])
+    narrowed = sum(len(s["narrowed"]) for s in data["sections"])
+    if cut or narrowed:
+        lines.append(f"Writers cut {_n(cut, 'unsupported claim')} and narrowed {narrowed} "
+                     "(see Sections).")
+    build = data["build"] or {}
+    if build.get("fulltext_lost"):
+        lines.append(f"{_n(len(build['fulltext_lost']), 'work')} lost the full-text tier in the "
+                     "merge (see Build).")
+    if build.get("assemble_warnings") or build.get("heading_errors"):
+        lines.append("Assembly warnings (see Build).")
+    if data["year_conflicts"]:
+        lines.append(f"{_n(len(data['year_conflicts']), 'year conflict')} (see Year conflicts).")
+    refs = data["references"] or {}
+    ref_lines = len(refs.get("letter") or []) + len(refs.get("collision") or [])
+    if ref_lines:
+        lines.append(f"{_n(ref_lines, 'reference-list line')} to check (see Build).")
+    check = data["check"] or {}
+    if check.get("blocking"):
+        lines.append(f"{_n(len(check['blocking']), 'blocking finding')} (see Checks).")
+    if check.get("check_lines"):
+        lines.append(f"{_n(len(check['check_lines']), 'advisory CHECK line')} (see Checks).")
+    d = data["delivery"]
+    if d["not_built"] or d["split_errors"] or d["pdf_missing_characters"]:
+        lines.append("Delivery problems (see Delivery).")
+    agents = data["agents"]
+    if agents.get("failed") or agents.get("unfinished"):
+        lines.append("Some agents gave no valid report (see Agents).")
+    lines.append(f"Full report: {summary_rel}")
+    return "\n".join(lines) + "\n"
 
 
 def compose_summary(ctx, *, outcome: str, reason: str | None) -> tuple[dict, str]:

@@ -85,11 +85,14 @@ def test_the_turn_ends_only_after_the_workflow_call():
     assert "Do not poll or wait with tool calls" in START
 
 
-def test_the_completion_runs_outcome_and_shows_the_summary_whole():
+def test_the_completion_runs_outcome_and_shows_the_digest_whole():
     assert "`pipeline.py outcome --name [name]`" in DONE
     assert "with the Bash tool, not through an agent" in DONE
     assert "reproduce its content in full, without shortening, merging or rewording any line" in DONE
-    assert "then give its path" in DONE
+    assert "If it names a `digest_path`" in DONE
+    assert "give the `summary_path` as the full report" in DONE
+    assert "Show the full report only when the user asks for it" in DONE
+    assert "reproduce that file the same way and give its path" in DONE
     for status in ("`published`", "`blocked` or `stopped`", "`running`", "`waiting`",
                    "`not_published`", "`unknown`"):
         assert status in DONE, status
