@@ -913,6 +913,11 @@ def render_digest(data: dict, summary_rel: str) -> str:
         part = summary.get(key)
         if isinstance(part, dict) and part.get("status") not in (None, "complete"):
             lines.append(f"{label}: {part.get('status')} (see Evidence barrier).")
+    ft = summary.get("fulltext")
+    if isinstance(ft, dict) and (ft.get("status") == "error" or ft.get("deadline")
+                                 or ft.get("unbound_records")
+                                 or any((ft.get("rejected") or {}).values())):
+        lines.append("The full-text pass reported problems (see Evidence barrier).")
 
     named = data["named_works"]
     if named["not_identified"]:
@@ -958,11 +963,30 @@ def render_digest(data: dict, summary_rel: str) -> str:
     check = data["check"] or {}
     if check.get("blocking"):
         lines.append(f"{_n(len(check['blocking']), 'blocking finding')} (see Checks).")
+    fr = data["final_round"] or {}
+    retracted = [x for x in fr.get("retracted_not_stated") or [] if isinstance(x, str)]
+    if retracted:
+        verb = "cites" if len(retracted) == 1 else "cite"
+        lines.append(f"{_n(len(retracted), 'sentence')} {verb} a retracted or withdrawn work "
+                     "without stating it (see Checks).")
     if check.get("check_lines"):
         lines.append(f"{_n(len(check['check_lines']), 'advisory CHECK line')} (see Checks).")
+    warnings = len(check.get("evidence_warnings") or []) + len(check.get("quotes_warnings") or [])
+    if warnings:
+        lines.append(f"{_n(warnings, 'check warning')} (see Checks).")
+    waived = sum(len(r["waived"]) for r in data["fix_rounds"])
+    edits = sum(len(r["bib_edits"]) for r in data["fix_rounds"])
+    left = len(fr.get("left") or [])
+    if waived or edits or left:
+        bits = [b for b in (waived and f"waived {_n(waived, 'lint finding')}",
+                            edits and f"edited the bibliography {_n(edits, 'time')}",
+                            left and f"left {_n(left, 'finding')} with a reason") if b]
+        lines.append("The assembler " + ", ".join(bits) + " (see Fix rounds).")
     d = data["delivery"]
     if d["not_built"] or d["split_errors"] or d["pdf_missing_characters"]:
         lines.append("Delivery problems (see Delivery).")
+    elif d["split_notices"]:
+        lines.append("Delivery notes (see Delivery).")
     agents = data["agents"]
     if agents.get("failed") or agents.get("unfinished"):
         lines.append("Some agents gave no valid report (see Agents).")

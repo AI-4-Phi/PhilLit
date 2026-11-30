@@ -513,7 +513,7 @@ def test_digest_is_short_and_points_to_the_full_report(tmp_path):
     assert lines[0] == "The review passed its checks."
     assert lines[1].startswith("Lange 2026") and lines[1].endswith(sm.NAMED_WORK_RISK)
     assert lines[-1] == "Full report: intermediate_files/run-summary.md"
-    assert len(lines) <= 25    # the rich case holds every kind of problem at once
+    assert len(lines) <= 30    # the rich case holds every kind of problem at once
     assert all(len(x) < 400 for x in lines)
 
 
@@ -526,7 +526,7 @@ def test_digest_names_each_problem_kind_of_the_rich_case(tmp_path):
     digest = sm.render_digest(data, "x")
     for section in ("Named works", "Anchors", "Gap texts", "Evidence barrier",
                     "Source issues during literature search", "Sections", "Build", "Checks",
-                    "Delivery"):
+                    "Fix rounds", "Delivery"):
         if f"## {section}" in md:
             assert f"(see {section})" in digest, section
     # Agents: retries that ended accepted are no problem; failures are
@@ -563,3 +563,17 @@ def test_digest_tiers_in_plain_words(tmp_path):
                                            "EVIDENCE-ABSTRACT": 101, "EVIDENCE-NONE": 0}
     assert ("Evidence per bibliography entry: 19 full text, 101 abstract, 178 existence only."
             in sm.render_digest(data, "x"))
+
+
+def test_digest_names_retracted_sentences_and_assembler_rounds(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    data["final_round"] = {"round": 2, "left": [{"finding": "f", "reason": "r"}],
+                           "retracted_not_stated": ["Smith (2020) shows X."]}
+    data["fix_rounds"] = [{"round": 1, "waived": [{"finding": "x", "reason": "y"}],
+                           "bib_edits": ["e1", "e2"]}]
+    digest = sm.render_digest(data, "x")
+    assert "1 sentence cites a retracted or withdrawn work without stating it (see Checks)." in digest
+    assert ("The assembler waived 1 lint finding, edited the bibliography 2 times, "
+            "left 1 finding with a reason (see Fix rounds).") in digest
