@@ -482,7 +482,7 @@ def test_overrides_with_unreadable_request_notes_it_and_writes_empty(workdir):
 
 
 def test_an_unresolved_named_work_is_matched_on_the_requests_words():
-    """PL-13 audit: main matched every named work against the bibs, resolved
+    """main matched every named work against the bibs, resolved
     or not. An unresolved one carries the request's title or author+year."""
     entries = [{"key": "williams1976moral", "fields": {
         "title": "Moral Luck", "author": "Williams, Bernard", "year": "1976",

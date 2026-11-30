@@ -502,7 +502,7 @@ def test_delivery_names_what_was_not_built_and_split_errors(tmp_path):
     assert sm.PDF_CHARS_POINTER not in md
 
 
-# ------------------------------------------------------------------ digest (PL-59)
+# ------------------------------------------------------------------ digest
 
 
 def test_digest_is_short_and_points_to_the_full_report(tmp_path):

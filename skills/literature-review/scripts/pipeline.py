@@ -467,7 +467,7 @@ def review_title(ctx) -> str:
     request topic, else the review name -- the first that passes
     assemble_review's title rule (the one rule; never a second copy). The
     topic is the user's whole prompt and can run to thousands of characters,
-    which the rule drops (PL-57)."""
+    which the rule drops."""
     try:
         md = (ctx.workdir / PLAN_MD).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):

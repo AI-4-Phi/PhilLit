@@ -1,4 +1,4 @@
-"""The review title Build passes to assemble_review.py (PL-57).
+"""The review title Build passes to assemble_review.py.
 
 The request's topic is the user's whole prompt, which can run to thousands
 of characters; assemble_review drops a title over 160 characters, so a long

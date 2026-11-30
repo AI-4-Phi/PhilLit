@@ -526,6 +526,19 @@ WAIVABLE_KINDS = "lint errors carrying a pymarkdown rule id (MDnnn)"
 # be among lint's markdown errors).
 WAIVABLE_LINT_RE = re.compile(r"^(?!ERROR )[^\n]+?:\d+:\d+: MD\d{3}: ")
 
+
+def waiver_key(line: str) -> str | None:
+    """What a lint waiver matches on: an MDnnn line without its path and
+    line:col (``MD022: Headings ... [Expected: 1; Actual: 0; Below] (...)``),
+    whitespace-trimmed; None for a line no waiver can cover."""
+    if not isinstance(line, str):
+        return None
+    m = _WAIVER_KEY_RE.match(line.strip())
+    return m.group(1).strip() if m else None
+
+
+_WAIVER_KEY_RE = re.compile(r"^(?!ERROR )[^\n]+?:\d+:\d+: (MD\d{3}: [^\n]*)$")
+
 # The files whose code decides a check's verdict (R5).
 CHECKER_FILES = ("lint_md.py", "check_evidence.py", "check_quotes.py",
                  "generate_bibliography.py", "pipeline_steps.py", "pipeline_parse.py")
@@ -960,10 +973,17 @@ def _findings(*, lint: dict, evidence: dict, quotes: dict, build: dict | None,
     valid_waivers = [w for w in waivers or [] if isinstance(w, dict)
                      and isinstance(w.get("reason"), str) and w["reason"].strip()
                      and isinstance(w.get("finding"), str)]
+    # A waiver matches on the rule and its message, never on the path or
+    # the line:col: a later edit shifts lines, and a revision renames
+    # the review. Each waiver covers one line, so a further problem of the
+    # same kind still blocks.
+    unused = [w for w in valid_waivers if waiver_key(w["finding"]) is not None]
     for line in lint_lines.get("markdown_error", []):
-        waiver = next((w for w in valid_waivers if WAIVABLE_LINT_RE.match(line)
-                       and _same(w["finding"], line)), None)
+        key = waiver_key(line)
+        waiver = next((w for w in unused if key is not None
+                       and waiver_key(w["finding"]) == key), None)
         if waiver is not None:
+            unused.remove(waiver)
             applied.append({"finding": line, "reason": waiver["reason"]})
         else:
             add(blocking, "lint", line, _R_LINT_MD)
@@ -1036,8 +1056,9 @@ def evaluate_blocking(*, lint: dict, evidence: dict, quotes: dict, build: dict |
                       refs: dict | None, waivers: list[dict],
                       assembler_reports: list[dict]) -> tuple[list[str], list[str]]:
     """(blocking, advisory) finding texts; pure. The rules (R6, R12): an
-    unwaived lint error (a waiver counts only for an MDnnn line, matched
-    verbatim, with a reason), any ``ERROR citation``, a skipped citation
+    unwaived lint error (a waiver counts only for an MDnnn line, with a
+    reason, matched on ``waiver_key``: rule and message, not path or
+    position; one waiver per line), any ``ERROR citation``, a skipped citation
     check, a quotation ``FAIL`` or ``FIX``, a crashed checker or References
     step, a Build crash or heading error, and a year conflict until an
     assembler report lists it under ``fixed`` or under ``left`` with a

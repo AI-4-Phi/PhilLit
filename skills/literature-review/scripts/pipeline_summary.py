@@ -869,7 +869,7 @@ def _n(count: int, one: str, many: str | None = None) -> str:
 
 
 def render_digest(data: dict, summary_rel: str) -> str:
-    """The short digest the user is shown at the end (PL-59): a fixed-rule
+    """The short digest the user is shown at the end: a fixed-rule
     view of the run report. It names every kind of problem the full report
     holds as one line with a count and the full report's section, and never
     a problem the report does not hold; the opening lines (outcome, reason,

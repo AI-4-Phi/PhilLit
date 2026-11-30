@@ -308,9 +308,30 @@ class TestWaivers:
 
     def test_waiver_rejected_for_non_matching_text(self):
         lint = parsed(pp.parse_lint, "lint_markdown_errors_checked", 1)
-        blocking, _ = evaluate(lint=lint, waivers=[{"finding": MD_LINE.replace(":3:1:", ":4:1:"),
+        blocking, _ = evaluate(lint=lint, waivers=[{"finding": MD_LINE.replace("Expected: 1",
+                                                                               "Expected: 2"),
                                                     "reason": "x"}])
         assert MD_LINE in blocking
+
+    def test_waiver_survives_a_line_shift_and_a_renamed_file(self):
+        """A later edit shifts the line, and a revision renames the
+        review; the waiver matches on the rule and its message."""
+        lint = parsed(pp.parse_lint, "lint_markdown_errors_checked", 1)
+        old = MD_LINE.replace(":3:1:", ":17:1:").replace(MD_LINE.split(":", 1)[0], "/old/review.md")
+        blocking, _adv, applied = st._findings(
+            lint=lint, evidence=parsed(pp.parse_check_evidence, "check_evidence_clean", 0),
+            quotes=parsed(pp.parse_quotes, "quotes_clean", 0), build=None, refs=None,
+            waivers=[{"finding": old, "reason": "References formatting"}], assembler_reports=[])
+        assert MD_LINE not in [f["finding"] for f in blocking]
+        assert applied == [{"finding": MD_LINE, "reason": "References formatting"}]
+
+    def test_one_waiver_covers_one_line(self):
+        """A second identical problem is not waived by the first one's waiver."""
+        lint = parsed(pp.parse_lint, "lint_markdown_errors_checked", 1)
+        twin = MD_LINE.replace(":3:1:", ":40:1:")
+        lint["lines"]["markdown_error"] = [MD_LINE, twin]
+        blocking, _ = evaluate(lint=lint, waivers=[{"finding": MD_LINE, "reason": "x"}])
+        assert MD_LINE not in blocking and twin in blocking
 
     def test_waiver_needs_a_reason(self):
         lint = parsed(pp.parse_lint, "lint_markdown_errors_checked", 1)
