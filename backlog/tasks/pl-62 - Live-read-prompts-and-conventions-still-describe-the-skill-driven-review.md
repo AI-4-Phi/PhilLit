@@ -4,6 +4,7 @@ title: Live-read prompts and conventions still describe the skill-driven review
 status: To Do
 assignee: []
 created_date: '2026-11-30T15:12:00Z'
+updated_date: '2026-11-30T15:33:00Z'
 labels:
   - agents
 dependencies: []
@@ -25,3 +26,9 @@ Scope (exact replacement texts are in the audit; re-check each against HEAD):
 - `docs/conventions.md`: restates the hook wiring that only the permissions guide's Hook Configuration table owns; point to it.
 - Code comments: `pipeline.py` PHASES ("titles shown in the progress view": six of nine are shown), `assemble_review.py` ("autopilot run"), `workdir.py` ("Full Autopilot").
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-11-30: Johannes ruled: drop the writer's 'say so in your completion message' clauses (no free-text field).
+<!-- SECTION:NOTES:END -->
