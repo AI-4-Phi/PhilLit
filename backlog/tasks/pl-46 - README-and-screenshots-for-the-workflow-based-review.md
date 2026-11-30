@@ -1,10 +1,10 @@
 ---
 id: PL-46
 title: README and screenshots for the workflow-based review
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-11-30T14:01:00Z'
+updated_date: '2026-11-30T15:55:00Z'
 labels: []
 dependencies: []
 type: docs

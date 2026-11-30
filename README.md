@@ -82,10 +82,13 @@ Or enable auto-update for the ai4phi marketplace in the `/plugin` → Marketplac
 ## What does it look like?
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="PhilLit in action: generating a literature review" width="500">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/workflow-dark.png">
+    <img src="assets/workflow-light.png" alt="The review-pipeline workflow in Claude Code: the six phases on the left, eight domain researchers working in parallel on the right" width="700">
+  </picture>
 </p>
 
-*An earlier version of PhilLit at work; the review now runs as a background workflow (see How It Works).*
+*A review in progress, as `/workflows` shows it: the plan is done, and eight researchers search the literature for their domains in parallel.*
 
 ## How It Works
 
