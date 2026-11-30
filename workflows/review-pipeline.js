@@ -2,15 +2,12 @@ export const meta = {
   name: 'review-pipeline',
   description: 'Runs the stages of a literature review, from the plan to the published folder. The literature-review skill starts it, not the user.',
   phases: [
-    { title: 'Plan' },
-    { title: 'Research' },
-    { title: 'Evidence' },
-    { title: 'Outline' },
-    { title: 'Write' },
-    { title: 'Build' },
-    { title: 'Check' },
-    { title: 'Deliver' },
-    { title: 'Publish' },
+    { title: 'Plan', detail: 'the planner divides the topic into domains' },
+    { title: 'Research', detail: 'one researcher per domain' },
+    { title: 'Evidence', detail: 'the pipeline checks every source; no agents' },
+    { title: 'Outline', detail: 'the synthesis planner' },
+    { title: 'Write', detail: 'one writer per section' },
+    { title: 'Check', detail: 'the pipeline builds and checks the review, the assembler fixes it; delivery and publishing follow inside the pipeline' },
   ],
 }
 
@@ -28,9 +25,14 @@ const MAX_TURNS = 400
 const KNOWN_ACTIONS = ['agents', 'wait', 'done', 'superseded']
 const FIRST_PHASE = 'Plan'
 // The titles of meta.phases, repeated: the runtime may read meta statically,
-// so the body does not reference it (a test pins the two lists equal).
-const PHASE_TITLES = ['Plan', 'Research', 'Evidence', 'Outline', 'Write', 'Build', 'Check',
+// so the body does not reference it (a test pins the two lists equal). They
+// are the stages in which something shows: Build, Deliver and Publish run
+// inside the pipeline's worker, during a step-runner call, and start no agent.
+const PHASE_TITLES = ['Plan', 'Research', 'Evidence', 'Outline', 'Write', 'Check']
+// Every stage the pipeline can name (its PHASES); a test pins this list too.
+const PIPELINE_STAGES = ['Plan', 'Research', 'Evidence', 'Outline', 'Write', 'Build', 'Check',
   'Deliver', 'Publish']
+const STEP_LABEL = 'Ask the pipeline for the next step'
 
 const startedBare = !args
   || typeof args !== 'object'
@@ -57,7 +59,21 @@ const shortText = (error) => String((error && error.message) || error).slice(0, 
 
 let lastId = 0
 let currentPhase = FIRST_PHASE
+let announced = ''
 const dispatched = new Set()
+
+// One progress line when the pipeline reports a new stage; never ends the run.
+const announce = (stage) => {
+  if (typeof stage !== 'string' || stage === announced) {
+    return
+  }
+  announced = stage
+  try {
+    log('Stage: ' + stage)
+  } catch (ignored) {
+    // the progress view is optional
+  }
+}
 
 // One call of the step runner. Throws when the call fails or the reply is not
 // a line the pipeline could have printed.
@@ -66,7 +82,7 @@ const askNext = async () => {
     + 'and return its stdout line unchanged in "line":\n' + args.next_command + String(lastId)
   const out = await agent(prompt, {
     agentType: args.agent_prefix + 'step-runner',
-    label: 'next',
+    label: STEP_LABEL,
     phase: currentPhase,
     schema: stepRunnerSchema,
   })
@@ -88,7 +104,7 @@ const askNext = async () => {
     if (!Number.isInteger(reply.id) || typeof reply.phase !== 'string' || !listed) {
       throw new Error('an agents reply without an integer id, a phase and a list of agents')
     }
-    if (!PHASE_TITLES.includes(reply.phase)) {
+    if (!PIPELINE_STAGES.includes(reply.phase)) {
       throw new Error('an agents reply with an unknown phase: ' + reply.phase.slice(0, 40))
     }
   }
@@ -146,8 +162,14 @@ for (let turn = 0; turn < MAX_TURNS; turn++) {
   }
   const { reply, action } = result
   if (action === 'done' || action === 'superseded') {
+    try {
+      log('The pipeline finished: ' + String(reply.status || action).slice(0, 40))
+    } catch (ignored) {
+      // the progress view is optional
+    }
     return reply
   }
+  announce(reply.phase)
   if (action === 'agents') {
     if (!dispatched.has(reply.id)) {
       dispatched.add(reply.id)

@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,8 @@ import pytest
 ROOT = Path(__file__).parent.parent
 SCRIPT = ROOT / "workflows" / "review-pipeline.js"
 STUB = Path(__file__).parent / "js" / "run_workflow_stub.mjs"
+sys.path.insert(0, str(Path(__file__).parent))
+from pipeline_harness import pl  # noqa: E402
 
 PREFIX = "phillit:"  # a prefix the test passes in as data, as pipeline.py would
 ARGS = {
@@ -81,8 +84,9 @@ def test_meta_is_the_first_statement_and_a_pure_literal():
     block = text[:text.index("\n}\n") + 3]
     assert "name: 'review-pipeline'" in block
     titles = re.findall(r"title: '([^']+)'", block)
-    assert titles == ["Plan", "Research", "Evidence", "Outline", "Write", "Build",
-                      "Check", "Deliver", "Publish"]
+    # Only the stages in which something shows; Build, Deliver and Publish run
+    # inside the pipeline's worker and would be empty groups.
+    assert titles == ["Plan", "Research", "Evidence", "Outline", "Write", "Check"]
     # A pure literal: no call, no template string, no spread, no reference.
     assert "(" not in block.replace("description: '", "").split("phases")[1]
     assert "`" not in block and "..." not in block
@@ -96,6 +100,8 @@ def test_the_body_repeats_the_phase_titles_and_never_reads_meta():
     titles = re.findall(r"title: '([^']+)'", block)
     listed = re.search(r"const PHASE_TITLES = \[([^\]]*)\]", body).group(1)
     assert re.findall(r"'([^']+)'", listed) == titles
+    stages = re.search(r"const PIPELINE_STAGES = \[([^\]]*)\]", body).group(1)
+    assert tuple(re.findall(r"'([^']+)'", stages)) == pl.PHASES
     code = "\n".join(line for line in body.splitlines() if not line.strip().startswith("//"))
     assert not re.search(r"\bmeta\b", code)
 
@@ -153,7 +159,7 @@ def test_step_runner_prompt_and_options():
     t = run({"args": ARGS, "replies": [done()]})
     call = t["calls"][0]
     assert call["opts"]["agentType"] == PREFIX + "step-runner"
-    assert call["opts"]["label"] == "next"
+    assert call["opts"]["label"] == "Ask the pipeline for the next step"
     assert call["opts"]["phase"] == "Plan"
     assert call["opts"]["schema"]["required"] == ["line"]
     assert call["prompt"] == (
@@ -259,7 +265,7 @@ def test_phase_follows_the_agents_action():
     t = run({"args": ARGS, "replies": [agents_action(1, 1, "Research"),
                                        agents_action(2, 1, "Write"), done()]})
     assert t["phases"] == ["Research", "Write"]
-    assert [c["opts"]["phase"] for c in t["calls"] if c["opts"]["label"] == "next"] == [
+    assert [c["opts"]["phase"] for c in t["calls"] if c["opts"]["label"] == "Ask the pipeline for the next step"] == [
         "Plan", "Research", "Write"]
 
 
@@ -294,3 +300,20 @@ def test_a_fan_out_that_throws_all_the_way_out_still_settles_the_id():
              "replies": [agents_action(6), done()]})
     assert t["settled"] == ["0", "6"] and t["result"]["status"] == "published"
     assert any(x.startswith("starting the agents failed") for x in t["logs"])
+
+
+@needs_node
+def test_a_progress_line_per_new_stage_and_one_at_the_end():
+    wait_ev = {"action": "wait", "id": 1, "phase": "Evidence"}
+    t = run({"args": ARGS, "replies": [agents_action(1, 1, "Research"), wait_ev, wait_ev,
+                                       agents_action(2, 1, "Outline"), done()]})
+    stages = [x for x in t["logs"] if x.startswith("Stage: ") or x.startswith("The pipeline")]
+    assert stages == ["Stage: Research", "Stage: Evidence", "Stage: Outline",
+                      "The pipeline finished: published"]
+
+
+@needs_node
+def test_a_log_that_throws_never_ends_the_run():
+    t = run({"args": ARGS, "replies": [agents_action(1, 1, "Research"), done()],
+             "throwingLogMatching": "Stage: "})
+    assert t["result"]["status"] == "published"
