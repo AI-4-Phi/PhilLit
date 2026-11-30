@@ -289,7 +289,9 @@ def _check_loop(state, facts):
     if facts.check == "clean":
         return None
     count = len(blocking)
-    floor = min(max(_int(state.get("fix_round_floor")), 0), r)
+    floor = _int(state.get("fix_round_floor"))
+    if not 0 <= floor <= r:
+        floor = 0      # an inconsistent floor grants nothing: the loop must still end
     if r - floor >= MAX_FIX_ROUNDS:
         return _blocked("Check", f"{count} blocking finding(s) remain after {r} fix rounds.")
     if r - floor >= 2:
@@ -477,7 +479,7 @@ def review_title(ctx) -> str:
             valid = title_rule(candidate, lambda _reason: None)
             if valid is not None:
                 return valid
-    return ctx.name
+    return ctx.name     # workdir.py's NAME_RE: 1-64 ASCII characters, always a valid title
 
 
 def plan_data(ctx) -> dict:

@@ -380,8 +380,12 @@ def reconcile_outcome(workspace: Path, name: str, workdir: Path | None, *,
 
     def out(status: str, reason: str | None, **extra) -> dict:
         def find(rel: str) -> str | None:
-            return _summary_in(dest, rel) if status == "published" else (
-                _summary_in(workdir, rel) if have_workdir else None) or _summary_in(dest, rel)
+            if status == "published":
+                return _summary_in(dest, rel)
+            here = _summary_in(workdir, rel) if have_workdir else None
+            # A run that is not published never shows a digest from the
+            # destination: that one describes a delivery, not this run.
+            return here if (here or rel == RUN_DIGEST_PATH) else _summary_in(dest, rel)
         return {"status": status, "name": name, "reason": reason,
                 "summary_path": find(RUN_SUMMARY_PATH), "digest_path": find(RUN_DIGEST_PATH),
                 "destination": dest.as_posix(), **extra}

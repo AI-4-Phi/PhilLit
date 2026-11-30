@@ -579,3 +579,12 @@ def test_property_decide_never_raises():
                               "split", "cleanup", "render", "summary"}
         if d.kind == "blocked":
             assert d.reason
+
+
+def test_an_inconsistent_floor_grants_no_rounds():
+    """A floor above the round count (corrupt state) must not keep the loop
+    open for ever: it counts as 0."""
+    f = checked(check="blocking", blocking=frozenset({"a"}), assemble_ok_rounds=4)
+    s = st(fix_round=4, fix_round_floor=100, blocking_history=[["a"], ["b"], ["c"], ["d"], ["a"]])
+    d = decide(s, f)
+    assert d.kind == "blocked" and "after 4 fix rounds" in d.reason

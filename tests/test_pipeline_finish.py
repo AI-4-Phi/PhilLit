@@ -1,7 +1,9 @@
 """Tests for pipeline_finish.py: the summary step, the Publish gate and
 protocol, the outcome file and its reconciliation with what is on disk."""
 
+import dataclasses
 import json
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -490,3 +492,20 @@ def test_a_digest_the_summary_record_does_not_bind_is_not_reported(tmp_path):
     (ctx.workdir / fin.RUN_SUMMARY_PATH).write_text("newer summary\n", encoding="utf-8")
     out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
     assert out["digest_path"] is None
+
+
+def test_a_run_not_published_never_shows_the_destinations_digest(tmp_path):
+    """A blocked local run whose destination holds a bound digest (an earlier
+    delivery under the same name) shows its own full report, not that digest."""
+    ctx = local_ctx(tmp_path)
+    dest = ctx.workspace / "reviews" / NAME
+    shutil.copytree(ctx.workdir, dest)
+    other = dataclasses.replace(ctx, workdir=dest, store=type(ctx.store)(dest))
+    fin.step_summary(other, outcome="ready", reason=None)
+    assert fin._summary_in(dest, fin.RUN_DIGEST_PATH) is not None
+    fin.step_summary(ctx, outcome="blocked", reason="r")
+    (ctx.workdir / fin.RUN_DIGEST_PATH).unlink()
+    out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
+    assert out["status"] != "published"
+    assert out["digest_path"] is None
+    assert out["summary_path"] == (ctx.workdir / fin.RUN_SUMMARY_PATH).as_posix()
