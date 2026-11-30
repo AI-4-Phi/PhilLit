@@ -479,3 +479,18 @@ def test_overrides_with_unreadable_request_notes_it_and_writes_empty(workdir):
     assert res["status"] == "ok"
     assert res["lines"]["error"]
     assert (workdir / "tier-overrides.md").read_bytes() == b""
+
+
+def test_an_unresolved_named_work_is_matched_on_the_requests_words():
+    """PL-13 audit: main matched every named work against the bibs, resolved
+    or not. An unresolved one carries the request's title or author+year."""
+    entries = [{"key": "williams1976moral", "fields": {
+        "title": "Moral Luck", "author": "Williams, Bernard", "year": "1976",
+        "keywords": "luck, High, EVIDENCE-EXISTENCE"}}]
+    by_title = st.match_named_work({"title": "Moral luck", "author": None, "year": None,
+                                    "resolved": False}, entries)
+    assert by_title["status"] == "matched" and by_title["keys"] == ["williams1976moral"]
+    by_ay = st.match_named_work({"title": None, "author": "Williams", "year": "1976",
+                                 "resolved": False}, entries)
+    assert by_ay["status"] == "matched" and by_ay["matched_by"] == "author_year"
+    assert st.override_line(by_title, {"description": None}).endswith("(EVIDENCE-EXISTENCE)")

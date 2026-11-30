@@ -69,7 +69,7 @@ A named work is one the request asks to include, naming it by its full title or 
 
 For each named work:
 
-1. Resolve it to its DOI, full title, first author's full surname as published, particles included (`van Fraassen`, never `Fraassen`), and year, with CrossRef first: `verify_paper.py --title "<title>" --author "<surname>"` (in `skills/philosophy-research/scripts/`). If CrossRef finds nothing, try `s2_search.py "<title>"`, then `search_openalex.py "<title>"`. Without a DOI, the title, surname and year must all be known. A work you cannot resolve that far gets no `anchor` call: name it in your final message as a named work that could not be identified.
+1. Resolve it to its DOI, full title, first author's full surname as published, particles included (`van Fraassen`, never `Fraassen`), and year, with CrossRef first: `verify_paper.py --title "<title>" --author "<surname>"` (in `skills/philosophy-research/scripts/`). If CrossRef finds nothing, try `s2_search.py "<title>"`, then `search_openalex.py "<title>"`. Without a DOI, the title, surname and year must all be known. For a work you cannot resolve that far, run `pipeline.py anchor "[workdir]" --unresolved` with what the request itself gives: `--title "<title as the request gives it>"`, or `--author "<surname>" --year <year>`, or all three, plus `--description` and `--quote-requested` as in item 2. It records the work so that the pipeline still looks for it in the bibliographies, and seeks no PDF; skip items 2 and 3 for it.
 2. Run `pipeline.py anchor "[workdir]" --title "<full title>" --author "<surname>" --year <year> --doi "<DOI>"`, leaving out `--doi` when there is none. Add `--description "<words>"` when the request describes the work, with the request's own words about it, verbatim on one line with any double quote changed to a single one, and `--quote-requested` when the request asks to quote it.
 3. Read its `outcome`:
    - `acquired` or `exists`: the work's PDF is stored.
@@ -108,7 +108,7 @@ The workflow's completion arrives as a later message. Then run `pipeline.py outc
 Then add what the summary cannot know:
 
 - A tier override never licenses quotation, because an override admits a work whose text the review has not verified. When the request asked to quote a work and the summary shows a tier override for it, say that the review does not quote it, and why.
-- Name every named work that step 4 could not identify.
+- Name every named work that `anchor` refused to record in step 4 (the digest already names those the pipeline could not find in the bibliographies).
 
 ## Abandoning and revising
 

@@ -149,7 +149,7 @@ def test_start_refusals(ws, home, case):
     [],
     ["start"],
     ["start", "W", "--wrapper"],
-    ["anchor", "W", "--author", "A", "--year", "2020"],
+    ["anchor"],
     ["outcome"],
     ["abandon"],
     ["revision-check", "W"],
@@ -262,6 +262,44 @@ def test_anchor_records_survive_start(ws, probed, home):
     one_line(cli(ws, home, "start", probed, "--topic", "t", *START))
     req = request(probed)
     assert req["topic"] == "t" and len(req["anchors"]) == 1 and len(req["named_works"]) == 1
+
+
+def test_anchor_unresolved_records_the_request_words_and_acquires_nothing(ws, probed):
+    """A named work the skill cannot resolve is still recorded, with the
+    request's own title or author and year, so the override step can find it
+    in the domain bibs as main's Phase 4 did; no PDF is acquired."""
+    stub = AcquireStub([])
+    out = pl.cmd_anchor(probed, title="Moral Luck", author=None, year=None, unresolved=True,
+                        description="the classic paper", workspace=ws, runner=stub)
+    assert out == {"status": "ok", "outcome": "recorded"}
+    assert stub.calls == []
+    req = request(probed)
+    assert req["named_works"] == [{"title": "Moral Luck", "author": None, "year": None,
+                                   "doi": None, "description": "the classic paper",
+                                   "quote_requested": False, "resolved": False}]
+    assert req.get("anchors", []) == []
+
+
+def test_anchor_unresolved_needs_a_title_or_author_and_year(ws, probed):
+    out = pl.cmd_anchor(probed, title=None, author="Williams", year=None, unresolved=True,
+                        workspace=ws, runner=AcquireStub([]))
+    assert out["status"] == "refused" and "title" in out["error"]
+    ok = pl.cmd_anchor(probed, title=None, author="Williams", year="1976", unresolved=True,
+                       workspace=ws, runner=AcquireStub([]))
+    assert ok["status"] == "ok"
+
+
+def test_anchor_resolved_still_needs_all_three(ws, probed):
+    out = pl.cmd_anchor(probed, title="T", author="A", year=None, workspace=ws,
+                        runner=AcquireStub([]))
+    assert out["status"] == "refused" and "--unresolved" in out["error"]
+
+
+def test_anchor_cli_unresolved(ws, home):
+    w = ws / "reviews" / NAME
+    data = one_line(cli(ws, home, "anchor", w, "--unresolved", "--author", "Williams",
+                        "--year", "1976"))
+    assert data["status"] == "refused" and "task-progress.md" in data["error"]
 
 
 def test_anchor_cli_parses_its_arguments(ws, home):

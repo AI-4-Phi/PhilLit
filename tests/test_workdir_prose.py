@@ -153,7 +153,8 @@ def test_anchors_are_resolved_then_recorded():
     assert ('`pipeline.py anchor "[workdir]" --title "<full title>" --author "<surname>" '
             '--year <year> --doi "<DOI>"`') in ANCHORS
     assert "`--description" in ANCHORS and "`--quote-requested`" in ANCHORS
-    assert "could not be identified" in ANCHORS
+    assert '`pipeline.py anchor "[workdir]" --unresolved`' in ANCHORS
+    assert "still looks for it in the bibliographies, and seeks no PDF" in ANCHORS
 
 
 def test_every_anchor_outcome_is_handled():

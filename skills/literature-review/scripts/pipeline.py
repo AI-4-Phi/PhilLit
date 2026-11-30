@@ -1697,9 +1697,11 @@ def _upsert(items, key: tuple, new: dict) -> list:
     return out
 
 
-def cmd_anchor(workdir, *, title: str, author: str, year: str, doi: str | None = None,
-               description: str | None = None, quote_requested: bool = False,
-               pdf: str | None = None, workspace=None, runner: Callable | None = None) -> dict:
+def cmd_anchor(workdir, *, title: str | None, author: str | None, year: str | None,
+               doi: str | None = None, description: str | None = None,
+               quote_requested: bool = False, pdf: str | None = None,
+               unresolved: bool = False, workspace=None,
+               runner: Callable | None = None) -> dict:
     """``pipeline.py anchor``: run ``acquire_fulltext.py`` for one named work
     (cwd = the workspace) and record the work in ``request.json``
     (``named_works``, keyed by title, author and year) with the result
@@ -1708,6 +1710,12 @@ def cmd_anchor(workdir, *, title: str, author: str, year: str, doi: str | None =
     ``suggestions``, ``suggestions_error``, ``tried``, ``hosted``. A crash
     adds the exit code and both streams verbatim: full texts are an upgrade,
     the review does not depend on them.
+
+    ``unresolved``: a named work the skill could not resolve. It is recorded
+    with the request's own title, or author and year (``"resolved": false``),
+    and no PDF is sought, so the Evidence stage's override step still looks
+    for it in the domain bibs, as main's Phase 4 did for every named work.
+    Returns ``{"status": "ok", "outcome": "recorded"}``.
 
     The script runs without the state lock (it can take minutes); the lock is
     taken only to merge ``request.json``. Nothing is written into the folder
@@ -1720,7 +1728,30 @@ def cmd_anchor(workdir, *, title: str, author: str, year: str, doi: str | None =
             or (w / REQUEST_PATH).is_file()):
         return _refused(f"{PROGRESS} is not written yet: write it first (the Write-tool "
                         "check), then acquire the anchors")
+    title, author = (title or "").strip() or None, (author or "").strip() or None
+    year = str(year).strip() if year is not None and str(year).strip() else None
+    if unresolved:
+        if not (title or (author and year)):
+            return _refused("an unresolved named work needs --title, or --author and --year")
+        if pdf:
+            return _refused("--pdf needs a resolved work (title, author and year)")
+    elif not (title and author and year):
+        return _refused("anchor needs --title, --author and --year; for a work that "
+                        "could not be resolved, pass --unresolved with what the request gives")
     ws = Path(workspace) if workspace is not None else Path.cwd()
+    if unresolved:
+        named = {"title": title, "author": author, "year": year, "doi": None,
+                 "description": description or None,
+                 "quote_requested": bool(quote_requested), "resolved": False}
+        store = Store(w)
+        with store.state_lock():
+            req = _read_json(w / REQUEST_PATH)
+            req = req if isinstance(req, dict) else {}
+            req["named_works"] = _upsert(req.get("named_works"), _work_key(named), named)
+            for k in ("topic", "target_length"):
+                req.setdefault(k, None)
+            _write_json_atomic(w / REQUEST_PATH, req)
+        return {"status": "ok", "outcome": "recorded"}
     argv = [str(_HERE / "acquire_fulltext.py"), str(w)]
     if doi:
         argv += ["--doi", doi]
@@ -2051,9 +2082,12 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("anchor", help="acquire one named work's PDF and record the work")
     p.add_argument("workdir")
-    p.add_argument("--title", required=True, help="the work's full title")
-    p.add_argument("--author", required=True, help="the first author's full surname")
-    p.add_argument("--year", required=True)
+    p.add_argument("--title", default=None, help="the work's full title")
+    p.add_argument("--author", default=None, help="the first author's full surname")
+    p.add_argument("--year", default=None)
+    p.add_argument("--unresolved", action="store_true",
+                   help="a named work that could not be resolved: record the request's "
+                        "own title, or author and year, and seek no PDF")
     p.add_argument("--doi", default=None)
     p.add_argument("--description", default=None,
                    help="the request's own words about the work, if it describes it")
@@ -2113,7 +2147,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "anchor":
             result = cmd_anchor(args.workdir, title=args.title, author=args.author,
                                 year=args.year, doi=args.doi, description=args.description,
-                                quote_requested=args.quote_requested, pdf=args.pdf)
+                                quote_requested=args.quote_requested, pdf=args.pdf,
+                                unresolved=args.unresolved)
         elif args.command == "start":
             result = cmd_start(args.workdir, topic=args.topic, target_length=args.target_length,
                                wrapper=args.wrapper, agent_prefix=args.agent_prefix,
