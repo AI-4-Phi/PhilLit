@@ -138,6 +138,7 @@ import pipeline_parse  # noqa: E402
 import pipeline_steps  # noqa: E402
 import pipeline_store  # noqa: E402
 import pipeline_worker  # noqa: E402
+from assemble_review import _valid_title as title_rule  # noqa: E402
 from pipeline_store import PIPELINE_DIR, Store, StoreError, manifest, sha256_file  # noqa: E402
 
 MAX_ATTEMPTS = 2            # per agent unit
@@ -453,6 +454,24 @@ def _int(value, default=0) -> int:
 def request(ctx) -> dict:
     data = _read_json(ctx.workdir / REQUEST_PATH)
     return data if isinstance(data, dict) else {}
+
+
+def review_title(ctx) -> str:
+    """The title Build gives the review's frontmatter: the plan's H1, else the
+    request topic, else the review name -- the first that passes
+    assemble_review's title rule (the one rule; never a second copy). The
+    topic is the user's whole prompt and can run to thousands of characters,
+    which the rule drops (PL-57)."""
+    try:
+        md = (ctx.workdir / PLAN_MD).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        md = ""
+    for candidate in (briefs.plan_title(md), request(ctx).get("topic")):
+        if isinstance(candidate, str):
+            valid = title_rule(candidate, lambda _reason: None)
+            if valid is not None:
+                return valid
+    return ctx.name
 
 
 def plan_data(ctx) -> dict:
@@ -998,7 +1017,7 @@ _BLOCK_ON_FAILURE = ("overrides", "build", "refs", "split", "cleanup", "render",
 
 
 def _step_args(ctx, state: dict, facts: Facts, step: str) -> dict:
-    args: dict = {"n_domains": len(facts.domains), "title": request(ctx).get("topic") or ctx.name,
+    args: dict = {"n_domains": len(facts.domains), "title": review_title(ctx),
                   "round": facts.assemble_ok_rounds}
     if step in ("refs", "check"):
         counts = state.setdefault("step_counts", {})

@@ -1,9 +1,10 @@
 ---
 id: PL-57
 title: The review title is the raw request, so a long prompt ships an untitled review
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-30T13:01:00Z'
+updated_date: '2026-11-30T13:11:00Z'
 labels: []
 dependencies: []
 type: bug

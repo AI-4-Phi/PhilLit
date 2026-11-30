@@ -351,6 +351,21 @@ def _markdown_lines(markdown: str):
             yield line.rstrip()
 
 
+_PLAN_H1_RE = re.compile(r"^#\s+(?:Literature\s+Review\s+Plan\s*:)?\s*(.*?)\s*$")
+
+
+def plan_title(markdown: str) -> str | None:
+    """The review title the planner wrote: the plan's first H1 outside code
+    fences, without the template's ``Literature Review Plan:`` prefix; None
+    when the plan has no H1 or an empty one. Unvalidated: the caller applies
+    assemble_review's title rule."""
+    for line in _markdown_lines(markdown):
+        if line.startswith("# "):
+            m = _PLAN_H1_RE.match(line)
+            return (m.group(1) if m else "") or None
+    return None
+
+
 _DOMAIN_RE = re.compile(r"^###\s+Domain\s+(\d+)\s*:\s*(.+?)\s*$")
 
 
