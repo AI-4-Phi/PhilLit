@@ -6,7 +6,7 @@ allowed-tools: Bash, Read, Write, Grep, Glob, Edit
 
 # Literature review
 
-This skill is the front door of the review. In the main conversation it checks the environment, finds or creates the review folder, records the works the request names and fetches their PDFs, then starts the `phillit:review-pipeline` workflow. The workflow runs the rest in the background (plan, research, evidence, outline, writing, checks, delivery, publish) and writes a summary file; when it ends, you show that summary.
+This skill is the front door of the review. In the main conversation it checks the environment, finds or creates the review folder, records the works the request names and fetches their PDFs, then starts the `phillit:review-pipeline` workflow. The workflow runs the rest in the background (plan, research, evidence, outline, writing, checks, delivery, publish) and writes a summary and a short digest; when it ends, you show the digest.
 
 Run every script from the workspace root as `bash "$PHILLIT_ROOT/bin/phillit-run" skills/<skill>/scripts/<script>.py …`, without `cd`: a `cd` carries over to later commands and puts files in the wrong place. Each command prints one JSON object. `[workdir]` is the absolute `workdir` value that `status`, `activate`, `init` or `demote` printed, used verbatim; `[name]` is its `name`.
 
@@ -33,7 +33,7 @@ Where a run that asks nothing reaches one of them, take the default the step nam
   Without a working environment the researchers' search scripts fail and the review falls back to unstructured web searches.
 - The review needs the Workflow tool (Claude Code 2.1.332 or later). If it is not among your tools (a deferred tool counts; load it), stop and tell the user to update Claude Code, or, on a Pro plan, to turn on "Dynamic workflows" in `/config`.
 - Read `.claude/settings.json`. If its `permissions.allow` list lacks `Workflow(phillit:review-pipeline)`, offer `/phillit:setup` again, which adds the rule; without it the workflow call is denied or prompts. In a run that asks nothing, say so in one sentence and continue: the Workflow call's own result then decides.
-- If you have a tool named `advisor`, the workflow's agents have it too: each sends its whole context to the advisor model once or twice, which adds about a third to the review's usage. Say so in one sentence and name the fix: run `/phillit:setup` again, then start a new session in this folder. Do not ask; continue with the review.
+- If you have a tool named `advisor`, the workflow's agents have it too: each sends its whole context to the advisor model once or twice, which raises the review's usage by about half. Say so in one sentence and name the fix: run `/phillit:setup` again, then start a new session in this folder. Do not ask; continue with the review.
 
 ## 2. Find the review
 

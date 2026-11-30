@@ -40,7 +40,7 @@ only they can provide.
      asking permission each time; deleting files and system-level commands still require
      approval
    - Switches off the advisor model for sessions **in this folder** (only matters if you
-     set one up in Claude Code): with it on, a review uses about a third more
+     set one up in Claude Code): with it on, a review uses about half as much again
    - Nothing is sent or published anywhere
    Ask whether to proceed.
 4. **Apply.** On approval, run the same command without `--dry-run`. Keys already set in

@@ -1,10 +1,10 @@
 ---
 id: PL-62
 title: Live-read prompts and conventions still describe the skill-driven review
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-30T15:12:00Z'
-updated_date: '2026-11-30T15:33:00Z'
+updated_date: '2026-11-30T15:59:00Z'
 labels:
   - agents
 dependencies: []

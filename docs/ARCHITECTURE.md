@@ -28,7 +28,7 @@ pipeline.py worker   detached, one per review folder
     checks, deliver, summary (Publish runs inside `next`, never in the worker)
 ```
 
-The stages: Plan, Research, Evidence, Outline, Write, Build, Check, Deliver, Publish (`pipeline.py`'s `PHASES`). The workflow shows the six in which something happens (Plan, Research, Evidence, Outline, Write, Check); Build, Deliver and Publish run inside the pipeline during a step-runner call. Older names in code and conventions map onto them: "Phase 3-to-4" is the boundary between Research and Outline, where the Evidence stage runs; "Phase 6" is Build through Publish.
+The stages: Plan, Research, Evidence, Outline, Write, Build, Check, Deliver, Publish (`pipeline.py`'s `PHASES`). The workflow shows the six in which something happens (Plan, Research, Evidence, Outline, Write, Check); Build, Deliver and Publish run inside the pipeline during a step-runner call.
 
 **Why a workflow.** Fan-out, waiting, retry limits and resume are code, not prose a model has to follow. The model keeps the parts that need judgment: planning, searching, annotating, writing, fixing prose. Subagents cannot spawn subagents, so the fan-out belongs to the workflow.
 
@@ -203,7 +203,7 @@ skills/literature-review/
     ├── normalize_headings.py             # Normalize section/subsection heading numbering
     ├── dedupe_bib.py                     # Deduplicate and merge BibTeX (re-stamps tiers via --evidence-report)
     ├── enrich_bibliography.py            # Batch abstract resolution for BibTeX
-    ├── evidence_barrier.py               # Phase 3-to-4 barrier: validate, acquire SEP/IEP context, look up publication status (status_notice), vet venues, letter collisions, group reprints (same_work_group), gate web sources, corroborate abstracts, verify full texts, stamp EVIDENCE-* tiers, re-point the cleaning ledger's binding
+    ├── evidence_barrier.py               # Evidence-stage barrier: validate, acquire SEP/IEP context, look up publication status (status_notice), vet venues, letter collisions, group reprints (same_work_group), gate web sources, corroborate abstracts, verify full texts, stamp EVIDENCE-* tiers, re-point the cleaning ledger's binding
     ├── resolve_context.py                # Mechanical SEP/IEP context acquisition (barrier helper)
     ├── stamp_evidence.py                 # Evidence-tier computation and stamping (barrier helper)
     ├── bib_fields.py                     # Depth-counting scanner: locates field values in raw BibTeX text for every value read, edit and strip in this directory

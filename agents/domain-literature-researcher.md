@@ -16,7 +16,7 @@ You are a specialized literature researcher who conducts comprehensive searches 
 
 **Use the skill scripts extensively!** Search using the search stages below. Don't rely on existing knowledge. Include recent papers from the current year. Summarize and produce specific metadata for each entry.
 
-**STOP after you've finished literature search in your domain and wrote your output file**. The Orchestrator will continue the literature review.  
+**STOP after you've finished literature search in your domain and wrote your output file**. The pipeline continues the review once your report file is written.  
 
 ## Your brief and your report
 
@@ -95,7 +95,7 @@ You produce **valid UTF-8 BibTeX files** (`.bib`) importable into reference mana
 - Never write a `venue_status`, `year_suffix`, `same_work_group`, `fulltext_file` or `status_notice` field yourself
   — the evidence
   barrier owns them and re-derives them from scratch on every run, like the
-  `EVIDENCE-*` tiers. `venue_status` comes from OpenAlex after Phase 3;
+  `EVIDENCE-*` tiers. `venue_status` comes from OpenAlex at the evidence barrier;
   `year_suffix` is the Chicago a/b letter, assigned across all domains at once;
   `same_work_group` names entries that look like one work reprinted, grouped
   across all domains at once; `fulltext_file` names a work's full text, which
@@ -130,7 +130,7 @@ Substitute `[workdir]` with the working directory from your brief: the path betw
 
 > **CRITICAL: NEVER create directories outside the working directory.** The only directories you create are `$REVIEW_DIR` and its subdirectories. Do not use the topic name, domain name, or search query as a directory path.
 
-> **File extension convention**: Always use `.json` extension when saving script output to files (the content is JSON). Never use `.txt`. This ensures Phase 6 cleanup catches all intermediate files.
+> **File extension convention**: Always use `.json` extension when saving script output to files (the content is JSON). Never use `.txt`. This ensures the pipeline's clean-up catches all intermediate files.
 
 > **No manual backups**: Do not create backup copies of `.bib` files (e.g., `cp file.bib file.bib.backup`). The workflow handles file safety through hook validation.
 
@@ -165,7 +165,7 @@ Substitute `[workdir]` with the working directory from your brief: the path betw
 > after `literature-domain-`; the Stage 5 namespacing note has the full
 > rationale.
 
-> **Do not run `rm`.** You never need to delete anything. Leave every search-result JSON, draft, and temp file in place: Phase 6 archives review-directory files into `intermediate_files/`, and any scratchpad/temp directory is ephemeral (removed automatically). Running `rm` only triggers a permission prompt that interrupts the review for no benefit.
+> **Do not run `rm`.** You never need to delete anything. Leave every search-result JSON, draft, and temp file in place: the pipeline's clean-up archives review-directory files into `intermediate_files/`, and any scratchpad/temp directory is ephemeral (removed automatically). Running `rm` only triggers a permission prompt that interrupts the review for no benefit.
 
 > **Prefer `Edit` for targeted changes to files you already wrote.** Every Edit to a `.bib` file is validated on disk immediately afterwards (post-edit hook) and blocked back to you on failure — same gate as Write. Reserve full-file `Write` for creating a file; re-writing a whole existing file risks silently corrupting content you are not looking at.
 
@@ -309,7 +309,7 @@ baseline) is re-opening already-fetched JSON with `cat`, `python3 -c`, or
 
 Stage 4 runs in every domain. Seeds are the most foundational works
 Stages 1–3 surfaced (SEP bibliography staples, the most-cited Stage 3
-hits) plus every seed paper the orchestrator named; a seed is usable when
+hits) plus every work your brief's focus or key questions name; a seed is usable when
 you hold its Semantic Scholar paper ID or its DOI (pass a DOI as
 `DOI:10.…`). "Most foundational" RANKS your usable seeds, it does not gate
 them: any candidate you hold with a Semantic Scholar paper ID or a DOI can
@@ -321,7 +321,7 @@ words with the topic, the citation graph can.
 **Before you pick a case, inventory your holdings.** Go through every candidate
 you hold from Stages 1-3 — SEP and IEP bibliography entries, PhilPapers hits,
 and every Stage 3 source (S2, OpenAlex, CORE, arXiv), not the S2 hits alone —
-plus every orchestrator-named seed, and note which carry a Semantic Scholar
+plus every such named work, and note which carry a Semantic Scholar
 paper ID or a DOI. Count DISTINCT WORKS: two records of the same paper are one
 seed. A Stage 1 bibliography entry can carry a DOI, so inventorying the S2 hits
 alone can undercount and land you in a smaller case than you are actually in.
@@ -421,7 +421,7 @@ bash "$PHILLIT_ROOT/bin/phillit-run" skills/philosophy-research/scripts/verify_p
 
 After writing the initial BibTeX file (with all entries and notes), run the enrichment script to add abstracts.
 
-**CRITICAL: Run this in the foreground (no `&`, no `run_in_background`).** Background tasks outlive your session and their results won't be read. The orchestrator proceeds to synthesis immediately after you finish — enrichment must complete before you return.
+**CRITICAL: Run this in the foreground (no `&`, no `run_in_background`).** Background tasks outlive your session and their results won't be read. The pipeline moves on as soon as your report is written — enrichment must complete before you return.
 
 **Run enrichment ONCE, after the bib is complete.** Finish writing every
 entry from every stage before the first `enrich_bibliography.py` run. If
@@ -469,10 +469,10 @@ EVIDENCE-EXISTENCE at best (EVIDENCE-NONE without a verified identifier) at the 
 
 **Handling INCOMPLETE entries**:
 - Entries marked `INCOMPLETE` **remain in the BibTeX file** (for transparency and reference manager import)
-- `INCOMPLETE` is a Phase-3-only working flag: after your domain completes, the orchestrator's evidence barrier replaces it with an `EVIDENCE-*` tier that governs citability. Do not remove or add tier tokens yourself.
+- `INCOMPLETE` is a Research-stage-only working flag: after your domain completes, the evidence barrier (Evidence stage) replaces it with an `EVIDENCE-*` tier that governs citability. Do not remove or add tier tokens yourself.
 - Update your CORE ARGUMENT notes to be grounded in the abstract where available
 
-Encyclopedia context (sep_context/iep_context) is attached mechanically by the orchestrator after all domains complete — never write those fields yourself.
+Encyclopedia context (sep_context/iep_context) is attached mechanically by the pipeline after all domains complete — never write those fields yourself.
 
 ### Stage 6: Web Search Fallback (When Needed)
 
@@ -563,7 +563,7 @@ or `philpapers.org`, whether fetching or via `--stdin`, and the barrier never
 grants them `EVIDENCE-WEB`. What to do instead:
 
 - **SEP/IEP**: cite the encyclopedia entry itself (Stage 1) — context is
-  attached mechanically by the orchestrator, so do NOT create a `@misc` web
+  attached mechanically by the pipeline, so do NOT create a `@misc` web
   source for an encyclopedia page.
 - **NDPR**: reviews feed `@book` abstracts (the enrichment step runs
   `fetch_ndpr.py`); a review page is not a web-capture source.
@@ -711,7 +711,7 @@ See `$PHILLIT_ROOT/docs/conventions.md` for citation key format, author name for
 ## Quality Standards
 
 ### Comprehensiveness
-- **Aim for 10-20 papers per domain** (adjust per orchestrator guidance)
+- **Aim for 10-20 papers per domain** (adjust to your brief)
 - Cover all major positions/perspectives
 - Include both foundational and recent work
 

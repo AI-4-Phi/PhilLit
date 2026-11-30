@@ -756,7 +756,7 @@ def _length_checked(workspace: Path, name: str, mode: str) -> list[Path]:
 def suggest_name(workspace: Path, name: str, mode: str, sep: str = "-") -> str | None:
     """A free name that init accepts in `mode`: `<name><sep><n>` from n = 2,
     with the base cut short when the suffix would push a folder past the
-    Windows length limit (Full Autopilot takes the suggestion as given)."""
+    Windows length limit (a review asks nothing after the workflow starts, so the suggestion is taken as given)."""
     for n in range(2, 1000):
         suffix = f"{sep}{n}"
         base = name[:64 - len(suffix)]

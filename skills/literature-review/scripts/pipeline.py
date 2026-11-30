@@ -150,7 +150,7 @@ MAX_ATTEMPTS = 2            # per agent unit
 THIN_BIB_ENTRIES = 5        # a domain bib with fewer entries gets one more, broadened, attempt
 MAX_FIX_ROUNDS = 3
 PHASES = ("Plan", "Research", "Evidence", "Outline", "Write", "Build", "Check",
-          "Deliver", "Publish")   # titles shown in the progress view
+          "Deliver", "Publish")   # the pipeline's stages; the workflow shows six (Build, Deliver, Publish run inside the worker)
 
 DECISION_KINDS = ("agents", "run", "publish", "blocked", "done")
 RUN_STEPS = ("gaps", "barrier", "overrides", "build", "refs", "check", "split",
