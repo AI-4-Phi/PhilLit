@@ -117,7 +117,8 @@ def test_next_command_round_trips_through_the_shell(tmp_path, home):
 def test_start_takes_the_wait_from_the_environment(ws, home):
     w = ws / "reviews" / NAME
     data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
-                        env_extra={"PHILLIT_NEXT_WAIT": "1500"}))
+                        env_extra={"PHILLIT_NEXT_WAIT": "1500",
+                                   "BASH_MAX_TIMEOUT_MS": "1600000"}))
     assert data["step_timeout_ms"] == (1500 + pl.STEP_TIMEOUT_MARGIN) * 1000
     assert state(w)["launch"]["next_wait"] == 1500
     assert pl.stored_next_wait(state(w)) == 1500
@@ -130,6 +131,33 @@ def test_start_refuses_a_wait_out_of_range(ws, home, bad):
                         env_extra={"PHILLIT_NEXT_WAIT": bad}))
     assert data["status"] == "refused" and "PHILLIT_NEXT_WAIT" in data["error"]
     assert "owner" not in state(w)
+
+
+def test_start_refuses_a_wait_above_the_bash_maximum(ws, home):
+    """The default Bash maximum is 600 s: a wait of 600 s needs 680 s."""
+    w = ws / "reviews" / NAME
+    env = {"PHILLIT_NEXT_WAIT": "600"}
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START, env_extra=env))
+    assert data["status"] == "refused" and "BASH_MAX_TIMEOUT_MS" in data["error"]
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                        env_extra={**env, "BASH_MAX_TIMEOUT_MS": "680000"}))
+    assert data["step_timeout_ms"] == 680000
+
+
+def test_start_refuses_a_relative_cache_root(ws, home):
+    w = ws / "reviews" / NAME
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                        env_extra={"PHILLIT_CACHE_DIR": "rel/cache"}))
+    assert data["status"] == "refused" and "absolute" in data["error"]
+
+
+def test_a_refused_start_leaves_an_active_run_alone(ws, home):
+    w = ws / "reviews" / NAME
+    first = one_line(cli(ws, home, "start", w, "--topic", "t", *START))
+    before = state(w)
+    data = one_line(cli(ws, home, "start", w, env_extra={"PHILLIT_NEXT_WAIT": "abc"}))
+    assert data["status"] == "refused"
+    assert state(w)["owner"] == first["run"] and state(w)["launch"] == before["launch"]
 
 
 def test_start_uses_the_cache_root_for_its_locks(ws, tmp_path, monkeypatch):

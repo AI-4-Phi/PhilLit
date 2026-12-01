@@ -142,6 +142,7 @@ import pipeline_finish  # noqa: E402
 import pipeline_parse  # noqa: E402
 import pipeline_steps  # noqa: E402
 import pipeline_store  # noqa: E402
+import cache_root  # noqa: E402 - pipeline_store loads it from the philosophy-research scripts
 import pipeline_worker  # noqa: E402
 from assemble_review import _valid_title as title_rule  # noqa: E402
 from pipeline_store import PIPELINE_DIR, Store, StoreError, manifest, sha256_file  # noqa: E402
@@ -415,6 +416,10 @@ NEXT_WAIT = 480.0
 NEXT_WAIT_ENV = "PHILLIT_NEXT_WAIT"
 NEXT_WAIT_RANGE = (30, 7200)
 STEP_TIMEOUT_MARGIN = 80
+# The Bash tool's largest timeout: BASH_MAX_TIMEOUT_MS, else Claude Code's
+# standard 600 s. ``start`` refuses a wait whose timeout would exceed it.
+BASH_MAX_ENV = "BASH_MAX_TIMEOUT_MS"
+BASH_MAX_DEFAULT_MS = 600_000
 EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
                     "intermediate_files/pipeline/steps/")
 SUPERSEDED = {"action": "superseded"}
@@ -1621,6 +1626,8 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
         return _publish(workdir, state, publish, run_id)
     if timeout is None:
         timeout = stored_next_wait(state)
+    # The wait counts from the call's start, so the spawn below is inside it.
+    deadline = time.monotonic() + timeout
 
     def may_spawn(s: dict) -> bool:
         """Asked by ensure_worker under the state lock, before it spawns or
@@ -1660,7 +1667,6 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
                 or (_int(s.get("next_id")), bool(s.get("ready_to_publish"))) != before
                 or (isinstance(action, dict) and not action.get("settled")))
 
-    deadline = time.monotonic() + timeout
     while out != "refused" and not progressed() and time.monotonic() < deadline:
         if not pipeline_worker.worker_running(workdir) and not progressed():
             out = start()
@@ -1675,8 +1681,8 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
     reply, todo, state = _answer(store, workdir, run_id, None)
     if reply is not None:
         return reply
-    if todo == "publish":
-        return _publish(workdir, state, publish, run_id)
+    # A publish found after the wait goes to the next call, which starts it at
+    # once with its whole Bash timeout ahead: here only the margin is left.
     return _wait_reply(state)
 
 
@@ -1708,6 +1714,17 @@ def next_wait_setting() -> tuple[float | None, str | None]:
         return None, (f"{NEXT_WAIT_ENV} must be a whole number of seconds from {lo} "
                       f"to {hi}, not {raw!r}")
     return float(int(raw)), None
+
+
+def step_timeout_ms(wait: float) -> int:
+    """The step runner's Bash timeout for a ``next`` wait of ``wait`` seconds."""
+    return int((wait + STEP_TIMEOUT_MARGIN) * 1000)
+
+
+def bash_max_ms() -> int:
+    """The Bash tool's largest timeout, as the session sets it."""
+    raw = os.environ.get(BASH_MAX_ENV, "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else BASH_MAX_DEFAULT_MS
 
 
 def stored_next_wait(state: dict) -> float:
@@ -1890,6 +1907,13 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     wait, wait_error = next_wait_setting()
     if wait_error:
         return _refused(wait_error)
+    if step_timeout_ms(wait) > bash_max_ms():
+        return _refused(f"{NEXT_WAIT_ENV}={int(wait)} needs a Bash timeout of "
+                        f"{step_timeout_ms(wait)} ms, above the Bash tool's maximum of "
+                        f"{bash_max_ms()} ms; raise {BASH_MAX_ENV} to match")
+    root = cache_root.configured_root()
+    if root is not None and not root.is_absolute():
+        return _refused(f"{cache_root.ENV_VAR} must be an absolute path, not {str(root)!r}")
     launch["next_wait"] = wait
     req = _read_json(w / REQUEST_PATH)
     stored_topic = req.get("topic") if isinstance(req, dict) else None
@@ -1908,7 +1932,7 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     return {"workdir": w.as_posix(), "workspace": ws.as_posix(), "name": w.name, "run": run,
             "agent_prefix": launch["agent_prefix"], "skill_name": launch["skill_name"],
             "next_command": next_command,
-            "step_timeout_ms": int((wait + STEP_TIMEOUT_MARGIN) * 1000)}
+            "step_timeout_ms": step_timeout_ms(wait)}
 
 
 def find_workdir(workspace: Path, name: str) -> Path | None:

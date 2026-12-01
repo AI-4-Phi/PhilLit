@@ -30,6 +30,12 @@ def test_tilde_is_expanded(monkeypatch):
     assert cache_root() == Path.home() / "phillit-cache"
 
 
+def test_a_relative_value_is_ignored(monkeypatch):
+    """It would name a different folder from each working folder."""
+    monkeypatch.setenv("PHILLIT_CACHE_DIR", "rel/cache")
+    assert cache_root() == Path.home() / ".cache" / "phillit"
+
+
 def test_not_created(tmp_path, monkeypatch):
     monkeypatch.setenv("PHILLIT_CACHE_DIR", str(tmp_path / "nope"))
     cache_root()
