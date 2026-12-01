@@ -553,7 +553,29 @@ def test_digest_abstract_cut_sentence_is_the_full_reports(tmp_path):
     digest = sm.render_digest(data, "x")
     md = sm.render_markdown(data)
     sentence = sm._abstract_cut_sentence(data["barrier"]["summary"]["abstract_corroboration"])
-    assert sentence.startswith("163 entries were cut short")
+    # PL-55: one failed probe is noise, so no credentials advice.
+    assert sentence.startswith("163 entries did not fit the abstract check's time bound")
+    assert "S2_API_KEY" not in sentence
+    assert sentence in digest and sentence in md
+
+
+def test_a_stopped_source_is_named_with_its_key(tmp_path):
+    """PL-55: the advice to check a key goes with a source the check stopped
+    asking, named, and with that source's key only."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    summary = data["barrier"]["summary"]
+    summary["abstract_corroboration"] = {
+        "candidates": 220, "corroborated": 150, "corroboration_deadline": 0,
+        "transport_failed": 40, "probe_error": 0}
+    summary["abstract_sources_stopped"] = ["core"]
+    digest = sm.render_digest(data, "x")
+    md = sm.render_markdown(data)
+    sentence = sm._abstract_cut_sentence(summary["abstract_corroboration"], ["core"])
+    assert sentence.startswith("The abstract check stopped asking CORE")
+    assert "CORE_API_KEY" in sentence and "S2_API_KEY" not in sentence
+    assert "40 entries" in sentence
     assert sentence in digest and sentence in md
 
 
@@ -631,3 +653,39 @@ def test_digest_cut_and_narrowed_wording(tmp_path):
     data["sections"][0]["narrowed"] = ["a", "b", "c"]
     digest = sm.render_digest(data, "x")
     assert "Writers narrowed 3 claims (see Sections)." in digest and "cut 0" not in digest
+
+
+def test_a_failed_agent_shows_its_last_rejection_reason(tmp_path):
+    """PL-64: the journal's unit_rejected reason is the cause, so the summary
+    shows it verbatim instead of "cause unknown"."""
+    ctx = make_ctx(tmp_path)
+    write_json(ctx, f"{PIPE}/outline.json", {"sections": [{"n": 4, "heading": "H", "bib_files": []}]})
+    ctx.store.save_state({"attempts": {"write-4": 2}, "issued": {"write-4": 2}})
+    ctx.store.journal("unit_rejected", unit="write-4", attempt="write-4-1", reason="first reason")
+    ctx.store.journal("unit_rejected", unit="write-4", attempt="write-4-2",
+                      reason="claims_checked is 41 but support_lines has only 40 lines")
+    _data, md = sm.compose_summary(ctx, outcome="blocked", reason="write-4 failed")
+    assert f"write-4: {sm.AGENT_REJECTED}(attempts: 2); {sm.CONTINUE_SENTENCE}" in md
+    assert "```\nclaims_checked is 41 but support_lines has only 40 lines\n```" in md
+    assert "first reason" not in md
+    assert sm.AGENT_FAILED not in md
+
+
+def test_a_rejection_of_an_earlier_attempt_is_not_the_cause(tmp_path):
+    """The last attempt failed without a rejection line (no report at all):
+    an earlier attempt's reason is not this failure's cause."""
+    ctx = make_ctx(tmp_path)
+    write_json(ctx, f"{PIPE}/outline.json", {"sections": [{"n": 4, "heading": "H", "bib_files": []}]})
+    ctx.store.save_state({"attempts": {"write-4": 2}, "issued": {"write-4": 3}})
+    ctx.store.journal("unit_rejected", unit="write-4", attempt="write-4-2", reason="old reason")
+    _data, md = sm.compose_summary(ctx, outcome="blocked", reason="write-4 failed")
+    assert "old reason" not in md
+    assert f"write-4: {sm.AGENT_FAILED} (attempts: 2)." in md
+
+
+
+def test_a_probe_error_stop_is_not_called_a_time_bound():
+    """Kimi round 2: three plumbing exceptions stop the pass; the summary says
+    so instead of blaming the time bound."""
+    s = sm._abstract_cut_sentence({"corroboration_deadline": 5, "probe_error": 3})
+    assert "plumbing failed 3 times" in s and "time bound" not in s

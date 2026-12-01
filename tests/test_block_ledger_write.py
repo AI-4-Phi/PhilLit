@@ -193,6 +193,7 @@ class TestPipelineRecords:
         BASE + "records/sub/deeper.json",
         BASE + "state.json",
         BASE + "journal.jsonl",
+        BASE + "barrier_writes.json",                                    # the barrier's write plan
         "reviews/x/intermediate_files/pipeline/state.json",            # relative
         r"C:\ws\reviews\x\intermediate_files\pipeline\records\a.json",   # Windows
         r"C:\ws\reviews\x\intermediate_files\pipeline\state.json",

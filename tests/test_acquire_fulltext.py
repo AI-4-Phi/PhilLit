@@ -3404,3 +3404,22 @@ class TestSuggestions:
         assert now[0] <= af.SUGGESTION_SECONDS
         assert all(start + t <= af.SUGGESTION_SECONDS for start, t in zip(starts, timeouts))
         assert json.loads(out)["warnings"] == [warning]
+
+
+# --- PL-55: --until on a call-bound host ---
+
+def test_until_shortens_the_gap_deadline_and_the_hard_limit():
+    import acquire_fulltext as af
+    assert af.until_limits(None, 0.0) == (float(af.GAPS_DEADLINE), float(af.HARD_LIMIT_SECONDS))
+    assert af.until_limits(1000.0 + 200, 1000.0) == (170.0, 200.0)
+    assert af.until_limits(1000.0 + 5000, 1000.0) == (float(af.GAPS_DEADLINE),
+                                                     float(af.HARD_LIMIT_SECONDS))
+    assert af.until_limits(1000.0 - 5, 1000.0) == (0.0, 1.0)
+
+
+def test_until_needs_gaps(tmp_path, capsys):
+    import acquire_fulltext as af
+    import pytest as _pt
+    with _pt.raises(SystemExit):
+        af.main([str(tmp_path), "--doi", "10.1/x", "--until", "1"])
+    assert "--until goes with --gaps" in capsys.readouterr().err

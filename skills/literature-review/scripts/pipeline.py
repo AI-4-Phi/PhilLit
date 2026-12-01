@@ -428,6 +428,33 @@ STEP_TIMEOUT_MARGIN = 80
 # and still does not raise the Bash tool's limit (the docs say where it goes).
 BASH_MAX_ENV = "BASH_MAX_TIMEOUT_MS"
 BASH_MAX_DEFAULT_MS = 600_000
+# Call-bound hosts (PL-55). Where the worker dies with the Bash call that
+# started it (Claude Code's Linux sandbox), a step must not start unless it
+# fits the rest of the call, and the long steps bound their network passes by
+# the call's end. ``call_bound`` decides: PHILLIT_CALL_BOUND=1/0 forces it;
+# unset, it holds on Linux when the CLI marked the command sandboxed
+# (``SANDBOX_RUNTIME=1``, set by Claude Code 2.1.333 for every sandboxed
+# Bash command). Not call-bound, nothing below applies.
+CALL_BOUND_ENV = "PHILLIT_CALL_BOUND"
+# Seconds of the call a step needs left to start, measured over 11 local run
+# journals (2026-12-01): barrier max 393 s, gaps max 139 s, every other step
+# 6 s or less.
+STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0}
+STEP_FLOOR_DEFAULT = 30.0
+# The long steps get ``--until`` = the call's end minus this.
+UNTIL_MARGIN = 30.0
+# The least wait ``start`` accepts on a call-bound host: the barrier's floor
+# plus 60 s for the call's own work before the step (start-up, spawn,
+# gathering the facts), so the barrier fits a fresh call.
+CALL_BOUND_MIN_WAIT = 480
+# A step that yielded this many calls in a row runs anyway, bounded by
+# --until: a call whose own overhead always leaves less than the floor must
+# not stall the review on endless yields.
+MAX_YIELDS = 2
+# ... but only with at least this much of the call left (UNTIL_MARGIN plus a
+# minute for parsing and the writes); with less, the run blocks and says to
+# raise the wait, since a step started then would be killed mid-way.
+ESCALATE_MIN_SECONDS = 90.0
 EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
                     "intermediate_files/pipeline/steps/")
 SUPERSEDED = {"action": "superseded"}
@@ -907,10 +934,43 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
 # ----------------------------------------------------------------- facts
 
 
-def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None) -> bool:
+def _barrier_plan(ctx) -> dict:
+    """``{bib: [(before, after), ...]}`` from the barrier's write plan, or {}:
+    the hashes each barrier run announced just before its bib writes."""
+    data = _read_json(ctx.workdir / pipeline_steps.BARRIER_PLAN_PATH)
+    bibs = data.get("bibs") if isinstance(data, dict) and data.get("version") == 2 else None
+    out = {}
+    for rel, chain in (bibs or {}).items() if isinstance(bibs, dict) else ():
+        if isinstance(chain, list):
+            out[rel] = [(p[0], p[1]) for p in chain
+                        if isinstance(p, list) and len(p) == 2
+                        and isinstance(p[0], str) and isinstance(p[1], str)]
+    return out
+
+
+def _planned_from(chain, start: str, end: str) -> bool:
+    """Does the plan's chain of barrier writes lead from ``start`` to ``end``
+    (one or more announced writes, along any branch)?"""
+    seen, frontier = set(), [start]
+    while frontier:
+        cur = frontier.pop()
+        for b, a in chain:
+            if b == cur and a not in seen:
+                if a == end:
+                    return True
+                seen.add(a)
+                frontier.append(a)
+    return False
+
+
+def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None,
+                  planned: dict | None = None) -> bool:
     """The unit has a record and every bound file still has its hash. A
     domain bib also counts as current at the hash the barrier left it at:
-    the barrier stamps the bibs by design (it runs after Research)."""
+    the barrier stamps the bibs by design (it runs after Research). So does
+    one at the hash the barrier's write plan announced for it, coming from
+    the hash this record bound (``planned``): a worker killed between the
+    barrier's bib writes and its record must not cost a new research run."""
     rec = _record(ctx, unit)
     if rec is None or not isinstance(rec.get("inputs"), dict) \
             or not isinstance(rec.get("outputs"), dict):
@@ -924,6 +984,9 @@ def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None) -> bool:
             continue
         if barrier_outputs and rel.startswith("literature-domain-") \
                 and barrier_outputs.get(rel) == now:
+            continue
+        if planned and rel.startswith("literature-domain-") \
+                and _planned_from(planned.get(rel) or [], digest, now):
             continue
         return False
     return True
@@ -995,9 +1058,10 @@ def gather_facts(ctx, state: dict) -> Facts:
     barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
         barrier_rec.get("outputs"), dict) else None
     research_ok, thin = set(), set()
+    planned = _barrier_plan(ctx)
     for n in domains:
         unit = f"research-{n}"
-        if _unit_current(ctx, unit, barrier_out):
+        if _unit_current(ctx, unit, barrier_out, planned):
             research_ok.add(n)
             if _int(_result(_record(ctx, unit)).get("entries"), THIN_BIB_ENTRIES) < THIN_BIB_ENTRIES:
                 thin.add(n)
@@ -1037,8 +1101,8 @@ def default_steps() -> dict[str, Callable]:
     """Step name -> ``(ctx, args) -> StepResult``. Tests replace entries."""
     st, fin = pipeline_steps, pipeline_finish
     return {
-        "gaps": lambda ctx, a: st.step_gaps(ctx, a["n_domains"]),
-        "barrier": lambda ctx, a: st.step_barrier(ctx, a["n_domains"]),
+        "gaps": lambda ctx, a: st.step_gaps(ctx, a["n_domains"], until=a.get("until")),
+        "barrier": lambda ctx, a: st.step_barrier(ctx, a["n_domains"], until=a.get("until")),
         "overrides": lambda ctx, a: st.step_overrides(ctx),
         "build": lambda ctx, a: st.step_build(ctx, a["title"]),
         "refs": lambda ctx, a: st.step_refs(ctx, a["n"]),
@@ -1057,8 +1121,11 @@ _BLOCK_ON_FAILURE = ("overrides", "build", "refs", "split", "cleanup", "render",
 
 
 def _step_args(ctx, state: dict, facts: Facts, step: str) -> dict:
+    ends = _call_ends_at(state)
     args: dict = {"n_domains": len(facts.domains), "title": review_title(ctx),
-                  "round": facts.assemble_ok_rounds}
+                  "round": facts.assemble_ok_rounds,
+                  "until": (ends - UNTIL_MARGIN
+                            if ends is not None and call_bound() else None)}
     if step in ("refs", "check"):
         counts = state.setdefault("step_counts", {})
         counts[step] = _int(counts.get(step)) + 1
@@ -1256,6 +1323,36 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
                 state["worker_active"] = False
                 store.save_state(state)
                 return
+            ends = _call_ends_at(state)
+            if ends is not None and call_bound():
+                left = ends - time.time()
+                streak = state.get("yield_streak") if isinstance(state.get("yield_streak"), dict) else {}
+                short = left < STEP_FLOOR.get(d.step, STEP_FLOOR_DEFAULT)
+                if short and _int(streak.get(d.step)) >= MAX_YIELDS and left < ESCALATE_MIN_SECONDS:
+                    d = _blocked(d.phase, f"The {d.step} step needs more of each `next` call "
+                                          f"than this host leaves ({int(left)} s left after "
+                                          f"{MAX_YIELDS} fresh calls); raise {NEXT_WAIT_ENV} "
+                                          "and the Bash tool's timeout to match.")
+                    state["done"] = {"status": "blocked", "reason": d.reason, "phase": d.phase}
+                    state["worker_active"] = False
+                    store.save_state(state)
+                    pipeline_finish.step_summary(ctx, outcome="blocked", reason=d.reason)
+                    store.journal("blocked", reason=d.reason)
+                    write_progress(ctx, state)
+                    return
+                if short and _int(streak.get(d.step)) < MAX_YIELDS:
+                    # Yield: this step would not fit the rest of the call, and
+                    # a worker killed mid-step counts as a restart. A clean
+                    # exit with worker_active cleared is none; the next call
+                    # starts a fresh worker with its whole wait ahead.
+                    state["worker_active"] = False
+                    state["yielded_at"] = ends
+                    state["yield_streak"] = {d.step: _int(streak.get(d.step)) + 1}
+                    store.journal("yield", step=d.step, left=round(left, 1))
+                    store.save_state(state)
+                    write_progress(ctx, state)
+                    return
+            state.pop("yield_streak", None)
             step = last_run = d.step
             args = _step_args(ctx, state, facts, step)
             store.journal("stage", step=step, phase=d.phase)
@@ -1357,8 +1454,11 @@ def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target
         _write_json_atomic(workdir / REQUEST_PATH, req)
 
         run = f"{time.time_ns():x}"
+        # last_next_at counts from the start too: `outcome` reads a review
+        # whose workflow has not called `next` for STOPPED_AFTER_SECONDS as
+        # stopped, and one asked right after `start` has not waited at all.
         state.update(owner=run, name=name, workspace=workspace.resolve().as_posix(),
-                     worker_restarts=0, worker_active=False)
+                     worker_restarts=0, worker_active=False, last_next_at=_now())
         if isinstance(state.get("done"), dict) and state["done"].get("status") == "blocked":
             # Continuing a blocked review continues its fix loop (the summary
             # says so): the limits count the rounds from here.
@@ -1381,10 +1481,11 @@ def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target
         barrier_rec = _record(ctx, "barrier")
         barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
             barrier_rec.get("outputs"), dict) else None
+        planned = _barrier_plan(ctx)
         for unit in list(attempts):
             if _record(ctx, unit) is None:
                 attempts[unit] = 0
-            elif not delivering and not _unit_current(ctx, unit, barrier_out):
+            elif not delivering and not _unit_current(ctx, unit, barrier_out, planned):
                 # A stale record is redone: drop it, and the limit starts again.
                 store.drop_record(unit)
                 attempts[unit] = 0
@@ -1636,12 +1737,26 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
         timeout = stored_next_wait(state)
     # The wait counts from the call's start, so the spawn below is inside it.
     deadline = time.monotonic() + timeout
+    # When this call ends, for a call-bound worker's floors and --until
+    # (PL-55). Written before any spawn, so the worker reads this call's end.
+    ends = time.time() + timeout
+    with store.state_lock():
+        s0 = store.load_state()
+        if s0.get("owner") == run_id:
+            s0["call_ends_at"] = ends
+            store.save_state(s0)
+
+    def yielded(s: dict) -> bool:
+        """The worker yielded for this call: it needs a fresh call."""
+        return s.get("yielded_at") == ends
 
     def may_spawn(s: dict) -> bool:
         """Asked by ensure_worker under the state lock, before it spawns or
         opens the worker log: still this run's, with work for a worker, and
         no publish has begun."""
         if s.get("owner") != run_id or s.get("ready_to_publish") or s.get("done"):
+            return False
+        if yielded(s):
             return False
         if not workdir.is_dir():
             return False
@@ -1671,7 +1786,7 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
         action = s.get("action")
         if s.get("ready_to_publish") and not pipeline_worker.worker_running(workdir):
             return True
-        return (s.get("owner") != run_id or bool(s.get("done"))
+        return (s.get("owner") != run_id or bool(s.get("done")) or yielded(s)
                 or (_int(s.get("next_id")), bool(s.get("ready_to_publish"))) != before
                 or (isinstance(action, dict) and not action.get("settled")))
 
@@ -1734,6 +1849,30 @@ def bash_max_ms() -> int:
     raw = os.environ.get(BASH_MAX_ENV, "").strip()
     ok = raw.isascii() and raw.isdigit() and int(raw) > 0
     return int(raw) if ok else BASH_MAX_DEFAULT_MS
+
+
+def call_bound_mode(env=None) -> tuple[bool, str]:
+    """(call-bound?, why), for ``call_bound`` and for ``start``'s output."""
+    env = os.environ if env is None else env
+    raw = (env.get(CALL_BOUND_ENV) or "").strip()
+    if raw in ("0", "1"):
+        return raw == "1", f"{CALL_BOUND_ENV}={raw}"
+    if sys.platform.startswith("linux") and env.get("SANDBOX_RUNTIME") == "1":
+        return True, "Linux with SANDBOX_RUNTIME=1"
+    return False, f"{CALL_BOUND_ENV} unset and no Linux sandbox"
+
+
+def call_bound(env=None) -> bool:
+    """Does the worker die with the Bash call that started it? See
+    CALL_BOUND_ENV. Read per call, after ``.env`` loads."""
+    return call_bound_mode(env)[0]
+
+
+def _call_ends_at(state: dict) -> float | None:
+    value = state.get("call_ends_at")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
 
 
 def stored_next_wait(state: dict) -> float:
@@ -1916,6 +2055,11 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     wait, wait_error = next_wait_setting()
     if wait_error:
         return _refused(wait_error)
+    bound, bound_why = call_bound_mode()
+    if bound and wait < CALL_BOUND_MIN_WAIT:
+        return _refused(f"{NEXT_WAIT_ENV}={int(wait)} is below {CALL_BOUND_MIN_WAIT} s: on a "
+                        "host where the worker ends with each call, the evidence barrier "
+                        "needs a call that long")
     if step_timeout_ms(wait) > bash_max_ms():
         return _refused(f"{NEXT_WAIT_ENV}={int(wait)} needs a Bash timeout of "
                         f"{step_timeout_ms(wait)} ms, above the Bash tool's maximum of "
@@ -1940,6 +2084,9 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
         run = init_run(w, ws, w.name, topic=topic, target_length=target_length, launch=launch)
     except PublishInProgress:
         return _refused(f"{PUBLISH_BUSY}; run pipeline.py outcome to see how it ended")
+    # Which mode the run took, and why, so a host's run shows it without
+    # reading the environment (PL-55).
+    Store(w).journal("call_mode", call_bound=bound, why=bound_why, next_wait=wait)
     script = Path(__file__).resolve().relative_to(PLUGIN_ROOT).as_posix()
     next_command = " ".join([launch["wrapper"], shlex.quote(script), "next",
                              shlex.quote(w.as_posix()), "--run", shlex.quote(run),

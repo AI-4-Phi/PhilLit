@@ -2245,7 +2245,7 @@ class TestFulltextRestamp:
         return fulltext
 
     def _entry(self, key, *, doi=None, abstract=False, ff=None, year="2019",
-               title="Justified Harm and Its Limits"):
+               title="Justified Harm and Its Limits", tier=None):
         lines = [f"@incollection{{{key},", "  author = {Gardner, John},",
                  f"  title = {{{title}}},", f"  year = {{{year}}},"]
         if doi:
@@ -2254,7 +2254,7 @@ class TestFulltextRestamp:
             lines.append(f"  fulltext_file = {{{ff}}},")
         if abstract:
             lines.append("  abstract = {A sufficiently long abstract to count as present.},")
-        lines += ["  keywords = {harm, High}", "}"]
+        lines += [f"  keywords = {{harm, High{', ' + tier if tier else ''}}}", "}"]
         return "\n".join(lines) + "\n"
 
     def _review(self, tmp_path, bibs, blobs, text=None, crlf=False):
@@ -2334,6 +2334,40 @@ class TestFulltextRestamp:
         assert f"fulltext_file = {{intermediate_files/fulltext/{slug}.txt}}" in merged
         assert "EVIDENCE-FULLTEXT" in merged
         assert "copied fulltext_file from loser" in cap.out
+
+    def test_a_fulltext_copy_wins_over_an_abstract_copy_with_another_doi(self, tmp_path, capsys):
+        """PL-58, the anderljung2023frontier shape: the domain-1 copy has no
+        DOI and a verified full text; the domain-2 copy has an abstract and an
+        arXiv DOI. The full-text copy must survive with its own identity, so
+        the tier is not lost to a changed identity."""
+        bibs = {"literature-domain-1.bib": self._entry(
+                    "gardner2019", ff=self.FF, tier="EVIDENCE-FULLTEXT"),
+                "literature-domain-2.bib": self._entry(
+                    "gardner2019", doi="10.48550/arXiv.1901.00001", abstract=True,
+                    tier="EVIDENCE-ABSTRACT")}
+        merged, cap, _ = self._run(tmp_path, capsys, bibs,
+                                   {"literature-domain-1.bib": ["gardner2019"]})
+        assert "EVIDENCE-FULLTEXT" in merged
+        assert "arXiv" not in merged
+        assert "[FULLTEXT-LOST]" not in cap.out
+        assert "kept entry with verified full text" in cap.out
+
+    def test_the_fulltext_rule_needs_the_tier_token_not_a_copied_field(self, capsys):
+        """A fulltext_file alone (carried up from an earlier loser in a merge
+        chain) is not a verified full-text copy: without the EVIDENCE-FULLTEXT
+        token the abstract rule decides, as before."""
+        ff_only = self._entry("k", ff="intermediate_files/fulltext/a.txt",
+                              tier="EVIDENCE-EXISTENCE")
+        with_abs = self._entry("k", abstract=True, tier="EVIDENCE-ABSTRACT")
+        _merged, _reason, winner = merge_entries(ff_only, with_abs)
+        assert winner == 2
+
+    def test_both_fulltext_copies_fall_back_to_the_abstract_rule(self, capsys):
+        a = self._entry("k", ff="intermediate_files/fulltext/a.txt", tier="EVIDENCE-FULLTEXT")
+        b = self._entry("k", abstract=True, ff="intermediate_files/fulltext/a.txt",
+                        tier="EVIDENCE-FULLTEXT")
+        _merged, _reason, winner = merge_entries(a, b)
+        assert winner == 2
 
     def test_merge_entries_keeps_the_winners_differing_value_and_warns(self, capsys):
         win = self._entry("k", abstract=True, ff="intermediate_files/fulltext/a.txt")

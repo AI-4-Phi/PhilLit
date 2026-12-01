@@ -292,11 +292,15 @@ def validate_report(role: str, data: object, *,
     if role == "writer":
         lines = data["support_lines"]
         errors.extend(_support_line_errors(lines))
-        if data["claims_checked"] != len(lines):
+        # More lines than claims is more evidence, not less (PL-64: a writer
+        # listed 38 lines for 36 claims, then 43 for 41, and the exact check
+        # blocked the review). Fewer lines than claims means claims without
+        # a line, which is a check not shown.
+        if data["claims_checked"] > len(lines):
             errors.append(
                 f"claims_checked is {data['claims_checked']} but support_lines "
-                f"has {len(lines)} lines: one line per claim, and a count alone "
-                "is not a source check")
+                f"has only {len(lines)} lines: every checked claim needs its "
+                "line, and a count alone is not a source check")
     field = _PATH_FIELD.get(role)
     if field and expected_output is not None:
         if not _same_file(data[field], expected_output):

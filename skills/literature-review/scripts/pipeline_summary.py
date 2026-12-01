@@ -21,7 +21,8 @@ Rules:
   ``CONTINUE_SENTENCE``. The opening lines for named works below
   ``EVIDENCE-ABSTRACT`` come next (first, in a ready summary).
 - An agent unit that used every attempt without a valid report is described
-  as ``AGENT_FAILED``; the summary never guesses why.
+  by the journal's last ``unit_rejected`` reason for it, verbatim, when there
+  is one, else as ``AGENT_FAILED``; the summary never guesses why.
 - Paths that Deliver moves are read where they are now: the original path,
   else ``pipeline_steps.relocated`` (imported lazily, with the same mapping
   as a fallback).
@@ -58,6 +59,7 @@ from pipeline_store import PIPELINE_DIR, StoreError  # noqa: E402
 
 CONTINUE_SENTENCE = "Starting the review again continues it."
 AGENT_FAILED = "agent failed; cause unknown; starting the review again continues it"
+AGENT_REJECTED = "agent failed; its last report was rejected: "
 NAMED_WORK_RISK = ("the review did not verify what it argues, so any conclusion "
                    "that depends on it needs your check against the text.")
 OVERRIDE_TAG = " [user-requested override]"
@@ -380,7 +382,33 @@ def _quotes_summary_line(ctx, check: dict) -> str | None:
     return None
 
 
+def _last_rejections(ctx, state: dict) -> dict:
+    """``{unit: reason}``: the journal's ``unit_rejected`` reason for each
+    unit's LAST attempt (``f"{unit}-{issued[unit]}"``; PL-64: a failed
+    writer read "cause unknown" while the journal named the exact reason).
+    A rejection of an earlier attempt, perhaps of an earlier run, is not
+    this failure's cause, so it is not used. Unreadable lines are skipped."""
+    issued = state.get("issued") if isinstance(state.get("issued"), dict) else {}
+    last = {u: f"{u}-{n}" for u, n in issued.items() if isinstance(n, int)}
+    out: dict = {}
+    try:
+        text = ctx.store.journal_path.read_text(encoding="utf-8")
+    except (OSError, AttributeError):
+        return out
+    for line in text.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(ev, dict) and ev.get("event") == "unit_rejected"
+                and isinstance(ev.get("unit"), str) and isinstance(ev.get("reason"), str)
+                and ev.get("attempt") == last.get(ev["unit"])):
+            out[ev["unit"]] = ev["reason"]
+    return out
+
+
 def _agents(ctx, state: dict) -> dict:
+    rejections = _last_rejections(ctx, state)
     roles: dict = {}
     failed, unfinished = [], []
     broadened = set(state.get("broadened") or [])
@@ -398,7 +426,8 @@ def _agents(ctx, state: dict) -> dict:
             roles[role]["retried"].append({"unit": unit, "attempts": n, "accepted": accepted})
         if not accepted:
             limit = MAX_ATTEMPTS + (1 if unit in broadened else 0)
-            (failed if n >= limit else unfinished).append({"unit": unit, "attempts": n})
+            (failed if n >= limit else unfinished).append(
+                {"unit": unit, "attempts": n, "rejected": rejections.get(unit)})
     try:
         restarts = int(state.get("worker_restarts", 0) or 0)
     except (TypeError, ValueError):
@@ -611,21 +640,39 @@ def _md_gaps(data: dict) -> list[str]:
     return parts
 
 
-def _abstract_cut_sentence(ac: dict) -> str | None:
-    """The one sentence for an abstract check its bounds cut short, shared by
-    the full report and the digest."""
+_SOURCE_NAMES = {"s2": ("Semantic Scholar", "S2_API_KEY"), "core": ("CORE", "CORE_API_KEY"),
+                 "openalex": ("OpenAlex", None), "ndpr": ("NDPR", None)}
+
+
+def _abstract_cut_sentence(ac: dict, stopped=()) -> str | None:
+    """The sentences for an abstract check cut short, shared by the full
+    report and the digest. ``stopped`` is the barrier summary's
+    ``abstract_sources_stopped``: the sources the check stopped asking after
+    their own run of transport failures. The advice to check a key or an
+    outage goes with a stopped source only; a single failed probe is noise,
+    and advising on it misled a run whose keys were fine."""
+    parts = []
+    names = [str(x) for x in stopped or () if isinstance(x, str)]
+    if names:
+        shown = [_SOURCE_NAMES.get(n, (n, None))[0] for n in names]
+        keys = [k for n in names for k in [_SOURCE_NAMES.get(n, (n, None))[1]] if k]
+        failed = ac.get("transport_failed") or 0
+        text = (f"The abstract check stopped asking {' and '.join(shown)} after repeated "
+                f"connection failures; {failed} entries no other source could confirm stay "
+                "citable, without claims about what they argue.")
+        text += (f" Check {' and '.join(keys)} and the service's status before the next review."
+                 if keys else " Check the service's status before the next review.")
+        parts.append(text)
     deadline = ac.get("corroboration_deadline") or 0
-    errors = (ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)
+    errors = ac.get("probe_error") or 0
     if deadline and errors:
-        return (f"{deadline} entries were cut short by the abstract check's bounds while "
-                f"its probes were failing ({ac.get('transport_failed') or 0} transport "
-                f"failures, {ac.get('probe_error') or 0} probe errors): check credentials "
-                "and connectivity (a missing or invalid S2_API_KEY, or an API outage) "
-                "before the next review.")
-    if deadline:
-        return (f"{deadline} entries did not fit the abstract check's time bound: those "
-                "works stay citable, without claims about what they argue.")
-    return None
+        parts.append(f"{deadline} entries were not checked after the abstract check's own "
+                     f"plumbing failed {errors} times (see the barrier's step output): those "
+                     "works stay citable, without claims about what they argue.")
+    elif deadline:
+        parts.append(f"{deadline} entries did not fit the abstract check's time bound: those "
+                     "works stay citable, without claims about what they argue.")
+    return " ".join(parts) or None
 
 
 def _md_barrier(data: dict) -> list[str]:
@@ -655,7 +702,7 @@ def _md_barrier(data: dict) -> list[str]:
     ac = s.get("abstract_corroboration") if isinstance(s.get("abstract_corroboration"), dict) else None
     if ac:
         parts.append("Abstract check: " + ", ".join(f"{k} {v}" for k, v in ac.items()) + ".")
-        sentence = _abstract_cut_sentence(ac)
+        sentence = _abstract_cut_sentence(ac, s.get("abstract_sources_stopped") or ())
         if sentence:
             parts.append(sentence)
     ft = s.get("fulltext") if isinstance(s.get("fulltext"), dict) else None
@@ -813,7 +860,12 @@ def _md_agents(data: dict) -> list[str]:
     a = data["agents"]
     parts = []
     for row in a["failed"]:
-        parts.append(f"{row['unit']}: {AGENT_FAILED} (attempts: {row['attempts']}).")
+        if row.get("rejected"):
+            parts.append(f"{row['unit']}: {AGENT_REJECTED}(attempts: {row['attempts']}); "
+                         f"{CONTINUE_SENTENCE}")
+            parts.append(_fence(row["rejected"]))
+        else:
+            parts.append(f"{row['unit']}: {AGENT_FAILED} (attempts: {row['attempts']}).")
     for row in a["unfinished"]:
         parts.append(f"{row['unit']}: no valid report yet (attempts: {row['attempts']}).")
     for role in sorted(a["roles"]):
@@ -909,7 +961,8 @@ def render_digest(data: dict, summary_rel: str) -> str:
     elif b.get("degraded_by"):
         lines.append("The evidence barrier ran degraded (see Evidence barrier).")
     ac = summary.get("abstract_corroboration")
-    sentence = _abstract_cut_sentence(ac) if isinstance(ac, dict) else None
+    sentence = (_abstract_cut_sentence(ac, summary.get("abstract_sources_stopped") or ())
+                if isinstance(ac, dict) else None)
     if sentence:
         lines.append(sentence)
     elif isinstance(ac, dict) and ((ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)):

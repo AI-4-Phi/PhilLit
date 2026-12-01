@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pipeline_harness import NAME, PIPE, ROOT, fin, pl, ps, pw, state  # noqa: E402
+from pipeline_harness import NAME, PIPE, ROOT, fin, journal, pl, ps, pw, state  # noqa: E402
 
 SCRIPT = Path(pl.__file__).resolve()
 FIX = Path(__file__).parent / "fixtures" / "pipeline"
@@ -437,6 +437,14 @@ def test_outcome_of_a_waiting_review_writes_no_summary(ws, home):
     assert not (w / fin.RUN_SUMMARY_PATH).exists()
 
 
+def test_outcome_right_after_start_is_waiting_not_stopped(ws, home):
+    """`start` counts as the workflow's last word: an `outcome` asked before
+    the first `next` must not report a stop."""
+    w = ws / "reviews" / NAME
+    one_line(cli(ws, home, "start", w, "--topic", "t", *START))
+    assert pl.cmd_outcome(NAME, ws)["status"] == "waiting"
+
+
 def test_outcome_of_a_blocked_review_writes_a_blocked_summary(ws, home):
     w = ws / "reviews" / NAME
     pl.init_run(w, ws, NAME, topic="t")
@@ -596,6 +604,10 @@ def test_revision_commands_print_one_line(ws, home, args):
 def test_outcome_replaces_a_ready_summary_when_the_run_stopped(ws, home):
     w = ws / "reviews" / NAME
     pl.init_run(w, ws, NAME, topic="t")
+    with ps.Store(w).state_lock():
+        s = state(w)
+        s["last_next_at"] = "2020-01-01T00:00:00.000000Z"
+        ps.Store(w).save_state(s)
     ctx = pl.pipeline_steps.make_ctx(w, ws, NAME)
     fin.step_summary(ctx, outcome="ready", reason=None)
     assert fin.summary_is_ready(ctx)
@@ -670,3 +682,21 @@ def test_next_waits_as_long_as_start_stored(ws, home, monkeypatch):
     elapsed = time.monotonic() - began
     assert reply["action"] == "wait"
     assert 0.6 <= elapsed < 0.6 + 2.0, elapsed
+
+
+def test_start_journals_the_call_mode(ws, home, monkeypatch):
+    """PL-55: a host's run shows whether it took the call-bound mode, and why."""
+    w = ws / "reviews" / NAME
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "0")
+    pl.cmd_start(w, topic="t", wrapper="bash x", agent_prefix="p:", skill_name="p:s")
+    ev = [e for e in journal(w) if e["event"] == "call_mode"][-1]
+    assert ev["call_bound"] is False and ev["why"] == "PHILLIT_CALL_BOUND=0"
+    assert ev["next_wait"] == pl.NEXT_WAIT
+
+
+def test_a_call_bound_start_refuses_a_short_wait(ws, home, monkeypatch):
+    w = ws / "reviews" / NAME
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    monkeypatch.setenv("PHILLIT_NEXT_WAIT", "300")
+    out = pl.cmd_start(w, topic="t", wrapper="bash x", agent_prefix="p:", skill_name="p:s")
+    assert out["status"] == "refused" and str(pl.CALL_BOUND_MIN_WAIT) in out["error"]

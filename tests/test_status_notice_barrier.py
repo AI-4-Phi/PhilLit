@@ -246,7 +246,7 @@ def test_metadata_window_stays_inside_the_pinned_budget():
     status pass uses venue vetting's request timeout."""
     after = (eb.CORROBORATION_RUN_CEILING_SECONDS + vv.PASS_DEADLINE_SECONDS
              + vv.REQUEST_TIMEOUT + eb.FULLTEXT_PASS_SECONDS)
-    assert after <= eb.FULLTEXT_RUN_CEILING_SECONDS < 600
+    assert after <= eb.FULLTEXT_RUN_CEILING_SECONDS
     assert sn.REQUEST_TIMEOUT == vv.REQUEST_TIMEOUT
 
 

@@ -55,8 +55,8 @@ same-named file elsewhere is the cheaper error.
 
 **The pipeline's records.** The same gate denies native file-tool writes to the
 state the review pipeline keeps under `intermediate_files/pipeline/`: everything
-below `records/` (one hash-bound record per finished unit), `state.json` and
-`journal.jsonl`. A record is what tells the pipeline a unit is done, so an agent
+below `records/` (one hash-bound record per finished unit), `state.json`,
+`journal.jsonl` and `barrier_writes.json` (the barrier's write plan). A record is what tells the pipeline a unit is done, so an agent
 that wrote one by hand would mark work as finished that never ran. Agents
 write `reports/`, `plan.json` and `outline.json` in that folder, and those stay
 allowed. The match is on the path's segments (`intermediate_files`, `pipeline`,
@@ -104,14 +104,15 @@ _LEDGER_ANYWHERE_RE = re.compile(
 # Raw-stdin backstop for the records folder (separators may be JSON-escaped).
 _RECORDS_ANYWHERE_RE = re.compile(
     r"intermediate_files(?:\\\\|\\|/)+pipeline(?:\\\\|\\|/)+"
-    r"(?:records|state\.json|journal\.jsonl)",
+    r"(?:records|state\.json|journal\.jsonl|barrier_writes\.json)",
     re.IGNORECASE,
 )
 
 _RECORDS_REASON = (
     "PhilLit: refusing to write {name} through a file tool. Files under "
-    "intermediate_files/pipeline/records/, and the pipeline's state.json and "
-    "journal.jsonl, are written only by the review pipeline itself: a record "
+    "intermediate_files/pipeline/records/, and the pipeline's state.json, "
+    "journal.jsonl and barrier_writes.json, are written only by the review "
+    "pipeline and its scripts: a record "
     "is what marks a unit as finished. Agents write only the report file their "
     "brief names (and plan.json or outline.json when the brief says so)."
 )
@@ -165,8 +166,10 @@ def is_ledger_path(file_path) -> bool:
 def is_pipeline_record_path(file_path) -> bool:
     """True when file_path is pipeline state that only the pipeline writes.
 
-    That is anything below `intermediate_files/pipeline/records/`, and the two
-    files `intermediate_files/pipeline/state.json` and `.../journal.jsonl`.
+    That is anything below `intermediate_files/pipeline/records/`, and the
+    files `intermediate_files/pipeline/state.json`, `.../journal.jsonl` and
+    `.../barrier_writes.json` (the barrier's write plan, which can make a
+    changed domain bib count as current).
     Backslashes become `/`, `.` and `..` segments are resolved before the
     segments are compared, and the comparison ignores case, so a Windows path,
     `pipeline/../pipeline/records/x.json` and `PIPELINE/Records/x.json` do not
@@ -183,7 +186,8 @@ def is_pipeline_record_path(file_path) -> bool:
         rest = parts[i + 2:]
         if rest[0] == "records":
             return True
-        if len(rest) == 1 and rest[0] in ("state.json", "journal.jsonl"):
+        if len(rest) == 1 and rest[0] in ("state.json", "journal.jsonl",
+                                          "barrier_writes.json"):
             return True
     return False
 

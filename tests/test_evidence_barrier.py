@@ -2981,7 +2981,7 @@ def _corroboration_domain(review_dir, *, abstract=CORROB_TEXT, source="s2",
 def _stub_corroborator(monkeypatch, eb_mod, result, calls, articles=None):
     """Mock the corroborator (recording every call) and the SEP/IEP fetch."""
     def _fake(fields, s2_api_key=None, openalex_email=None, core_api_key=None,
-              debug=False):
+              debug=False, health=None, stop_at=None):
         calls.append({"fields": dict(fields), "s2": s2_api_key,
                       "email": openalex_email, "core": core_api_key})
         return result
@@ -3663,24 +3663,51 @@ def _multi_candidate_domain(review_dir, keys, *, source="s2"):
     return entries
 
 
+def _raising_corroborator(monkeypatch, eb_mod, calls):
+    """A corroborator whose plumbing raises: every call is a PROBE_ERROR."""
+    def _boom(fields, *a, **k):
+        calls.append(dict(fields))
+        raise RuntimeError("limiter lock dir unwritable")
+    monkeypatch.setattr(eb_mod.eb, "corroborate_abstract", _boom)
+    monkeypatch.setattr(eb_mod.rc, "fetch_articles",
+                        lambda union, debug=False: ({}, []))
+
+
 def test_the_consecutive_error_breaker_stops_the_corroboration_pass(tmp_path, monkeypatch):
     """MAX_CONSECUTIVE_ERRORS = 3, mirroring venue_vetting: after three
-    non-answers in a row the pass stops probing and the remaining candidates
-    bucket `corroboration_deadline` instead of costing four more fetches
-    each. Uses the REAL constant, so a change to it turns this red."""
+    probe errors in a row (the corroborator's own plumbing failing) the pass
+    stops probing and the remaining candidates bucket
+    `corroboration_deadline`. Uses the REAL constant, so a change to it
+    turns this red."""
+    eb_mod = _barrier(monkeypatch)
+    keys = ["a2020", "b2020", "c2020", "d2020", "e2020"]
+    _multi_candidate_domain(tmp_path, keys)
+    calls = []
+    _raising_corroborator(monkeypatch, eb_mod, calls)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    report = _report(tmp_path)
+    buckets = report["abstract_corroboration"]["literature-domain-1.bib"]
+    assert len(calls) == eb_mod.CORROBORATION_MAX_CONSECUTIVE_ERRORS == 3
+    outcomes = [buckets[k]["outcome"] for k in keys]
+    assert outcomes == ["probe_error"] * 3 + ["corroboration_deadline"] * 2
+    stamps = report["stamps"]["literature-domain-1.bib"]
+    assert all(t != "EVIDENCE-ABSTRACT" for t in stamps.values())
+
+
+def test_transport_failures_never_stop_the_pass(tmp_path, monkeypatch):
+    """PL-55: outages are per source (enrich_bibliography.SourceHealth), so a
+    run of transport_failed candidates must not stop the pass for every
+    source -- in wf-t2-run1 a CORE outage did, and 202 of 220 candidates
+    kept a lower tier while Semantic Scholar and OpenAlex answered."""
     eb_mod = _barrier(monkeypatch)
     keys = ["a2020", "b2020", "c2020", "d2020", "e2020"]
     _multi_candidate_domain(tmp_path, keys)
     calls = []
     _stub_corroborator(monkeypatch, eb_mod, ("transport_failed", None), calls)
     assert eb_mod.execute(tmp_path, 1) == 0
-    report = _report(tmp_path)
-    buckets = report["abstract_corroboration"]["literature-domain-1.bib"]
-    assert len(calls) == eb_mod.CORROBORATION_MAX_CONSECUTIVE_ERRORS == 3
-    outcomes = [buckets[k]["outcome"] for k in keys]
-    assert outcomes == ["transport_failed"] * 3 + ["corroboration_deadline"] * 2
-    stamps = report["stamps"]["literature-domain-1.bib"]
-    assert all(t != "EVIDENCE-ABSTRACT" for t in stamps.values())
+    buckets = _report(tmp_path)["abstract_corroboration"]["literature-domain-1.bib"]
+    assert len(calls) == 5
+    assert [buckets[k]["outcome"] for k in keys] == ["transport_failed"] * 5
 
 
 def test_an_answer_resets_the_consecutive_error_streak(tmp_path, monkeypatch):
@@ -3841,15 +3868,15 @@ def test_a_skipped_candidate_neither_counts_nor_resets_the_streak(tmp_path, monk
     _domain(tmp_path, 1, "\n\n".join(chunks), cleaning=_cleaning(1, {}),
             enrichment=_enrichment(1, entries))
     calls = []
-    _stub_corroborator(monkeypatch, eb_mod, ("transport_failed", None), calls)
+    _raising_corroborator(monkeypatch, eb_mod, calls)
     assert eb_mod.execute(tmp_path, 1) == 0
     buckets = _report(tmp_path)["abstract_corroboration"]["literature-domain-1.bib"]
     # three real non-answers trip the breaker even though two skips sat
     # between them; the sixth candidate is never probed
     assert len(calls) == 3
     assert [buckets[k]["outcome"] for k in order] == [
-        "transport_failed", "probe_unavailable", "transport_failed",
-        "probe_unavailable", "transport_failed", "corroboration_deadline"]
+        "probe_error", "probe_unavailable", "probe_error",
+        "probe_unavailable", "probe_error", "corroboration_deadline"]
 
 
 def test_a_doiless_openalex_claim_does_not_reset_the_streak(tmp_path, monkeypatch):
@@ -3861,7 +3888,7 @@ def test_a_doiless_openalex_claim_does_not_reset_the_streak(tmp_path, monkeypatc
     (calls == 6), the two source_empty resets keep the breaker from ever
     tripping. Post-fix: the two skips are pre-classified (never probed,
     neither count nor reset), f3 trips the breaker at the third consecutive
-    transport failure, f4 buckets corroboration_deadline without a probe."""
+    probe error, f4 buckets corroboration_deadline without a probe."""
     eb_mod = _barrier(monkeypatch)
     monkeypatch.delenv("CORE_API_KEY", raising=False)
     import stamp_evidence as se
@@ -3887,11 +3914,11 @@ def test_a_doiless_openalex_claim_does_not_reset_the_streak(tmp_path, monkeypatc
     calls = []
 
     def _outage_stub(fields, s2_api_key=None, openalex_email=None,
-                     core_api_key=None, debug=False):
+                     core_api_key=None, debug=False, health=None, stop_at=None):
         calls.append(dict(fields))
         if not fields.get("doi"):
             return ("source_empty", None)   # zero-network empty, pre-fix
-        return ("transport_failed", None)   # the live outage
+        raise RuntimeError("plumbing outage")   # a probe error
     monkeypatch.setattr(eb_mod.eb, "corroborate_abstract", _outage_stub)
     monkeypatch.setattr(eb_mod.rc, "fetch_articles",
                         lambda union, debug=False: ({}, []))
@@ -3900,8 +3927,8 @@ def test_a_doiless_openalex_claim_does_not_reset_the_streak(tmp_path, monkeypatc
     report = _report(tmp_path)
     buckets = report["abstract_corroboration"]["literature-domain-1.bib"]
     assert [buckets[k]["outcome"] for k in order] == [
-        "transport_failed", "probe_unavailable", "transport_failed",
-        "probe_unavailable", "transport_failed", "corroboration_deadline"]
+        "probe_error", "probe_unavailable", "probe_error",
+        "probe_unavailable", "probe_error", "corroboration_deadline"]
     assert len(calls) == 3
 
 
@@ -3913,7 +3940,7 @@ def test_an_unrecognized_outcome_neither_counts_nor_resets(tmp_path, monkeypatch
     sys.path.insert(0, str(SCRIPTS_DIR))
     import evidence_barrier as eb_mod
     budget = eb_mod._CorroborationBudget()
-    budget.record(eb_mod.eb.TRANSPORT_FAILED)
+    budget.record(eb_mod.PROBE_ERROR)
     budget.record("something_new")
     assert budget.consecutive_errors == 1     # not reset, not incremented
     budget.record(eb_mod.eb.MISMATCH)
@@ -3967,14 +3994,65 @@ def test_a_first_probe_after_the_ceiling_is_refused(monkeypatch):
 
 def test_run_ceiling_leaves_room_for_the_later_passes():
     """Venue vetting (its deadline plus one request timeout) and the full-text
-    pass still have to fit before the full-text run ceiling, inside the
-    600 s Bash limit SKILL.md runs the barrier under."""
+    pass still have to fit before the full-text run ceiling."""
     sys.path.insert(0, str(SCRIPTS_DIR))
     import evidence_barrier as eb_mod
     import venue_vetting as vv
     after = (eb_mod.CORROBORATION_RUN_CEILING_SECONDS + vv.PASS_DEADLINE_SECONDS
              + vv.REQUEST_TIMEOUT + eb_mod.FULLTEXT_PASS_SECONDS)
-    assert after <= eb_mod.FULLTEXT_RUN_CEILING_SECONDS < 600
+    assert after <= eb_mod.FULLTEXT_RUN_CEILING_SECONDS
+
+
+def test_until_shares_are_ordered_and_leave_the_writes_room():
+    """PL-55: the tail passes end in their order, each before the next, and
+    the status/venue pass's in-flight request fits before the web share."""
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import evidence_barrier as eb_mod
+    import venue_vetting as vv
+    assert (eb_mod.UNTIL_TAIL_SECONDS > eb_mod.UNTIL_METADATA_SECONDS
+            > eb_mod.UNTIL_WEB_SECONDS > eb_mod.UNTIL_FULLTEXT_SECONDS > 0)
+    assert eb_mod.UNTIL_METADATA_SECONDS - vv.REQUEST_TIMEOUT >= eb_mod.UNTIL_WEB_SECONDS
+    assert eb_mod.UNTIL_TAIL_SECONDS - eb_mod.UNTIL_METADATA_SECONDS >= vv.PASS_DEADLINE_SECONDS
+
+
+def test_an_until_already_spent_fails_every_pass_closed(tmp_path, monkeypatch):
+    """PL-55: with --until at hand, no probe and no heal starts, the full-text
+    pass gets no time, and the run still completes (lower tiers only)."""
+    eb_mod = _barrier(monkeypatch)
+    keys = ["a2020", "b2020"]
+    _multi_candidate_domain(tmp_path, keys)
+    calls = []
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
+    seen = {}
+
+    def _fetch(union, debug=False, deadline_seconds=None):
+        seen["deadline"] = deadline_seconds
+        return ({}, [])
+    monkeypatch.setattr(eb_mod.rc, "fetch_articles", _fetch)
+    import time as _t
+    assert eb_mod.execute(tmp_path, 1, until=_t.time() + 10) == 0
+    report = _report(tmp_path)
+    buckets = report["abstract_corroboration"]["literature-domain-1.bib"]
+    assert calls == []
+    assert [buckets[k]["outcome"] for k in keys] == ["corroboration_deadline"] * 2
+    assert seen["deadline"] == 0.0
+    assert report["status"] == "complete"       # no article to cut in this fixture
+    assert "EVIDENCE-ABSTRACT" not in (tmp_path / "literature-domain-1.bib").read_text(
+        encoding="utf-8")                        # the written bib, not only the report
+
+
+def test_without_until_the_article_fetch_keeps_its_own_bound(tmp_path, monkeypatch):
+    eb_mod = _barrier(monkeypatch)
+    _multi_candidate_domain(tmp_path, ["a2020"])
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), [])
+    seen = {}
+
+    def _fetch(union, debug=False, **kw):
+        seen.update(kw)
+        return ({}, [])
+    monkeypatch.setattr(eb_mod.rc, "fetch_articles", _fetch)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    assert seen == {}
 
 
 # ---------------------------------------------------------------------------
@@ -5108,7 +5186,8 @@ def test_texts_are_written_before_the_report(tmp_path, monkeypatch):
     monkeypatch.setattr(eb_mod, "_atomic_write",
                         lambda p, c: (order.append(Path(p).name), real_atomic(p, c)))
     assert eb_mod.execute(rd, 1) == 0
-    assert order[:3] == [f"{slug}.txt", "evidence_report.json", "literature-domain-1.bib"]
+    assert order[:4] == [f"{slug}.txt", "evidence_report.json", "barrier_writes.json",
+                         "literature-domain-1.bib"]
 
 
 def test_a_rerun_rewrites_no_unchanged_text_and_keeps_the_tier(tmp_path, monkeypatch):
@@ -5315,3 +5394,130 @@ def test_an_editor_only_entry_with_a_particle_surname_binds_and_stamps(tmp_path,
     report2, _, _ = eb_mod.run_barrier(rd2, 1)
     assert report2["fulltext"]["rejected"]["identity_failed"] == [
         "literature-domain-1.bib:vanfraassen1980image"]
+
+
+def test_a_core_outage_leaves_the_other_sources_attesting(tmp_path, monkeypatch):
+    """PL-55, the wf-t2-run1 shape with the REAL corroborator: four DOI-less
+    claimed-core entries first (only CORE can be asked about them), CORE
+    down on transport, then five claimed-s2 entries with DOIs that Semantic
+    Scholar serves. CORE stops after its own streak; every s2 entry still
+    reaches EVIDENCE-ABSTRACT, and the report names CORE as stopped."""
+    eb_mod = _barrier(monkeypatch)
+    monkeypatch.setenv("CORE_API_KEY", "core-key")
+    import get_abstract as ga
+    import stamp_evidence as se
+    chunks, entries, texts = [], {}, {}
+    keys = [f"core{n}" for n in range(4)] + [f"s2x{n}" for n in range(5)]
+    for n, key in enumerate(keys):
+        source = "core" if key.startswith("core") else "s2"
+        text = f"Outage abstract {n}." + _PROSE
+        doi = f"10.1/{key}"
+        texts[doi] = text
+        chunks.append('@article{' + key + ',\n'
+                      '  author = {Doe, Jane},\n'
+                      f'  title = {{Study {n}}},\n'
+                      + (f'  doi = {{{doi}}},\n' if source == "s2" else "") +
+                      '  year = {2020},\n'
+                      f'  abstract = {{{text}}},\n'
+                      f'  abstract_source = {{{source}}},\n'
+                      '  keywords = {topic, High}\n'
+                      '}')
+        entries[key] = {"abstract_source": source,
+                        "abstract_sha256": se.abstract_hash(text)}
+    _domain(tmp_path, 1, "\n\n".join(chunks), cleaning=_cleaning(1, {}),
+            enrichment=_enrichment(1, entries))
+    core_calls = []
+
+    def _core(**kw):
+        core_calls.append(kw.get("title"))
+        return ga.PROBE_TRANSPORT, None
+
+    def _s2(**kw):
+        return ga.PROBE_OK, texts[kw["doi"]]
+    monkeypatch.setattr(ga, "probe_core", _core)
+    monkeypatch.setattr(ga, "probe_s2", _s2)
+    monkeypatch.setattr(ga, "probe_openalex", lambda **kw: (ga.PROBE_EMPTY, None))
+    monkeypatch.setattr(eb_mod.rc, "fetch_articles",
+                        lambda union, debug=False: ({}, []))
+    assert eb_mod.execute(tmp_path, 1) == 0
+    report = _report(tmp_path)
+    buckets = report["abstract_corroboration"]["literature-domain-1.bib"]
+    assert [buckets[k]["outcome"] for k in keys] == (
+        ["transport_failed"] * 4 + ["corroborated"] * 5)
+    assert len(core_calls) == 4               # 2 + 1 + 1: no retry once failing
+    stamps = report["stamps"]["literature-domain-1.bib"]
+    assert all(stamps[k] == "EVIDENCE-ABSTRACT" for k in keys[4:])
+    assert report["abstract_sources"]["core"]["stopped"] is True
+    assert report["abstract_sources"]["core"]["stopped_after_probes"] == 3
+    assert report["abstract_sources"]["s2"]["answers"] == 5
+
+
+def test_the_write_plan_names_the_bytes_the_barrier_writes(tmp_path, monkeypatch):
+    """PL-55: the plan written before the bib writes holds each bib's hash
+    before and the hash of the bytes then written, so the pipeline can tell
+    a barrier-stamped bib from a changed one after a kill."""
+    import hashlib
+    eb_mod = _barrier(monkeypatch)
+    _multi_candidate_domain(tmp_path, ["a2020"])
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), [])
+    bib = tmp_path / "literature-domain-1.bib"
+    before = hashlib.sha256(bib.read_bytes()).hexdigest()
+    assert eb_mod.execute(tmp_path, 1) == 0
+    plan = json.loads((tmp_path / "intermediate_files" / "pipeline" / "barrier_writes.json")
+                      .read_text(encoding="utf-8"))
+    assert plan["version"] == 2
+    assert plan["bibs"]["literature-domain-1.bib"] == [
+        [before, hashlib.sha256(bib.read_bytes()).hexdigest()]]
+    # A second run appends its own pair, so a kill during it still links the
+    # research record's hash to the bytes on disk.
+    once = hashlib.sha256(bib.read_bytes()).hexdigest()
+    assert eb_mod.execute(tmp_path, 1) == 0
+    plan = json.loads((tmp_path / "intermediate_files" / "pipeline" / "barrier_writes.json")
+                      .read_text(encoding="utf-8"))
+    chain = plan["bibs"]["literature-domain-1.bib"]
+    assert chain[0] == [before, once] and chain[-1][0] == once
+
+
+def test_an_until_already_spent_starts_no_heal_and_grants_no_tier(tmp_path, monkeypatch):
+    """PL-55 (Kimi round 2): the heal branch under a spent --until. The same
+    entry that test_barrier_heals_a_mutated_abstract restores: here no heal
+    may start, and the WRITTEN bib must not reach EVIDENCE-ABSTRACT."""
+    import sys as _sys
+    import time as _t
+    _sys.path.insert(0, str(SCRIPTS_DIR))
+    import evidence_barrier
+    import stamp_evidence as se
+    true_text = ("Open access to data is predicated on assumptions "
+                 "that data can be reused. (See Supplementary Materials.)")
+    mutated = ("Open access to data is predicated on assumptions "
+               "that data can be reused.")
+    bib = ('@article{pasq2019,\n'
+           '  abstract_source = {s2},\n'
+           f'  abstract = {{{mutated}}},\n'
+           '  author = {Pasquetto, Irene V.},\n'
+           '  title = {Uses and Reuses},\n'
+           '  doi = {10.1162/99608f92.fc14bf2d},\n'
+           '  year = {2019},\n'
+           '  keywords = {data-reuse, Medium}\n'
+           '}')
+    enrichment = {"schema_version": 1, "bib_file": "literature-domain-1.bib",
+                  "entries": {"pasq2019": {
+                      "abstract_source": "s2",
+                      "abstract_sha256": se.abstract_hash(true_text)}}}
+    cleaning = _cleaning(1, {"pasq2019": {
+        "api_matched": True, "verified_identifier": "doi",
+        "verified_identifier_value": "10.1162/99608f92.fc14bf2d",
+        "entry_type": "article"}})
+    _domain(tmp_path, 1, bib, cleaning=cleaning, enrichment=enrichment)
+    monkeypatch.setattr(evidence_barrier.rc, "fetch_articles",
+                        lambda slugs, debug=False, deadline_seconds=None: ({}, []))
+
+    def _never(*a, **k):
+        raise AssertionError("a heal started after --until's share")
+    monkeypatch.setattr(evidence_barrier, "_heal_abstract", _never)
+    assert evidence_barrier.execute(tmp_path, 1, until=_t.time() + 5) == 0
+    report = json.loads((tmp_path / "intermediate_files" / "json"
+                         / "evidence_report.json").read_text(encoding="utf-8"))
+    assert report["heal_deadline"]["literature-domain-1.bib"] == ["pasq2019"]
+    out = (tmp_path / "literature-domain-1.bib").read_text(encoding="utf-8")
+    assert "EVIDENCE-ABSTRACT" not in out and true_text not in out

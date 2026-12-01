@@ -329,6 +329,7 @@ def test_a_superseded_worker_mid_step_exits_without_writing(review):
     s_after = state(w)
     for s in (s_before, s_after):
         s.pop("last_next_at", None)
+        s.pop("call_ends_at", None)      # each `next` call records its own end
     assert s_after == s_before
     assert not [e for e in journal(w)[j_before:] if e["event"] in ("stage_end", "end")]
     # the new run continues and runs the step itself
@@ -880,3 +881,158 @@ def test_cli_next_prints_one_compact_json_line(review, real_home):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == '{"action":"superseded"}\n'
+
+
+# ------------------------------------------- PL-55: call-bound hosts
+
+def _to_evidence(review, ensure, agents):
+    """Drive the review until the next action after Research settles."""
+    w, ws, run = review
+    r = nxt(w, run, 0, ensure)                      # plan
+    settled = play(w, agents)
+    r = nxt(w, run, settled, ensure)                # research
+    return r, play(w, agents)
+
+
+def test_call_bound_mode_follows_the_override_and_the_sandbox(monkeypatch):
+    monkeypatch.setattr(pl.sys, "platform", "linux")
+    assert pl.call_bound({"SANDBOX_RUNTIME": "1"}) is True
+    assert pl.call_bound({}) is False
+    assert pl.call_bound({"SANDBOX_RUNTIME": "1", "PHILLIT_CALL_BOUND": "0"}) is False
+    monkeypatch.setattr(pl.sys, "platform", "darwin")
+    assert pl.call_bound({"SANDBOX_RUNTIME": "1"}) is False
+    assert pl.call_bound({"PHILLIT_CALL_BOUND": "1"}) is True
+
+
+def test_a_call_bound_worker_yields_before_a_step_that_cannot_fit(review, monkeypatch):
+    """The barrier needs STEP_FLOOR['barrier'] seconds of the call: with a
+    short call the worker yields instead of starting it, the yield is no
+    restart, and `next` answers `wait` at once instead of waiting out the
+    call or respawning the worker."""
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _to_evidence(review, ensure, agents)
+    import time as _t
+    t0 = _t.monotonic()
+    r = nxt(w, run, settled, ensure, timeout=300.0)  # gaps fits, the barrier does not
+    assert _t.monotonic() - t0 < 30
+    assert r["action"] == "wait" and r["phase"] == "Evidence"
+    assert "barrier" not in steps.calls and "gaps" in steps.calls
+    s = state(w)
+    assert s["worker_active"] is False and s.get("worker_restarts", 0) == 0
+    assert s["yielded_at"] == s["call_ends_at"]
+    assert [e for e in journal(w) if e["event"] == "yield"][-1]["step"] == "barrier"
+    # A call long enough for the barrier runs it, with --until in its args.
+    r = nxt(w, run, r["id"], ensure, timeout=1000.0)
+    assert "barrier" in steps.calls
+    assert r["action"] == "agents" and r["phase"] == "Outline"
+    assert state(w).get("worker_restarts", 0) == 0
+
+
+def test_a_worker_that_is_not_call_bound_never_yields(review, monkeypatch):
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "0")
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _to_evidence(review, ensure, agents)
+    r = nxt(w, run, settled, ensure, timeout=5.0)
+    assert "barrier" in steps.calls
+    assert not [e for e in journal(w) if e["event"] == "yield"]
+
+
+def test_step_args_carry_until_only_when_call_bound(review, monkeypatch):
+    w, ws, run = review
+    ctx = fake_ctx(w, ws)
+    st_ = {"call_ends_at": 1_000_000.0}
+    facts = pl.gather_facts(ctx, state(w))
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    assert pl._step_args(ctx, st_, facts, "barrier")["until"] == 1_000_000.0 - pl.UNTIL_MARGIN
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "0")
+    assert pl._step_args(ctx, st_, facts, "barrier")["until"] is None
+
+
+def test_a_bib_at_the_barriers_planned_hash_keeps_its_research_unit_current(review):
+    """PL-55 / the service's finding: a worker killed after the barrier wrote
+    a domain bib but before its record must not cost a new research run."""
+    w, ws, run = review
+    ctx = fake_ctx(w, ws)
+    bib = w / "literature-domain-1.bib"
+    bib.write_text("@article{a,\n  title = {T}\n}\n", encoding="utf-8")
+    h0 = ps.sha256_file(bib)
+    ctx.store.write_record("research-1", inputs={}, outputs={"literature-domain-1.bib": h0},
+                           result={})
+    bib.write_text("@article{a,\n  title = {T},\n  keywords = {EVIDENCE-NONE}\n}\n",
+                   encoding="utf-8")
+    h1 = ps.sha256_file(bib)
+    assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    plan = w / "intermediate_files" / "pipeline" / "barrier_writes.json"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(json.dumps({"version": 2, "bibs": {
+        "literature-domain-1.bib": [[h0, h1]]}}), encoding="utf-8")
+    assert pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    plan.write_text(json.dumps({"version": 2, "bibs": {
+        "literature-domain-1.bib": [["other", h1]]}}), encoding="utf-8")
+    assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    # a second barrier run killed mid-write: h0 -> h1 -> h2 still links
+    plan.write_text(json.dumps({"version": 2, "bibs": {
+        "literature-domain-1.bib": [[h0, h1], [h1, "h2"]]}}), encoding="utf-8")
+    assert pl._planned_from(pl._barrier_plan(ctx)["literature-domain-1.bib"], h0, "h2")
+    assert not pl._planned_from([["a", "b"], ["b", "a"]], "a", "c")   # a cycle ends
+    assert pl._planned_from([("A", "B"), ("A", "C"), ("B", "D")], "A", "D")   # any branch
+
+
+
+def test_a_step_that_yielded_twice_runs_anyway(review, monkeypatch):
+    """A call whose own overhead always leaves less than the floor must not
+    stall the review: after MAX_YIELDS yields in a row the step runs,
+    bounded by --until."""
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _to_evidence(review, ensure, agents)
+    for _ in range(pl.MAX_YIELDS):
+        r = nxt(w, run, settled, ensure, timeout=300.0)
+        assert r["action"] == "wait" and "barrier" not in steps.calls
+    r = nxt(w, run, settled, ensure, timeout=300.0)
+    assert "barrier" in steps.calls
+    assert "yield_streak" not in state(w)
+
+
+def test_until_reaches_the_scripts_argv(review):
+    """The real steps put --until on the gaps and barrier command lines."""
+    w, ws, run = review
+    from pipeline_harness import ScriptSim  # noqa: PLC0415
+    import pipeline_steps as st  # noqa: PLC0415
+    runner = ScriptSim(w)
+    ctx = st.Ctx(workdir=w, workspace=ws, name=NAME, store=ps.Store(w),
+                 scripts=Path(st.__file__).parent, run=runner)
+    st.step_gaps(ctx, 1, until=1234.5)
+    st.step_barrier(ctx, 1, until=1234.5)
+    for argv in runner.argvs[:2]:
+        assert argv[-2:] == ["--until", "1234.500"]
+    st.step_gaps(ctx, 1)
+    assert "--until" not in runner.argvs[-1]
+
+
+
+def test_escalation_blocks_when_even_a_fresh_call_leaves_too_little(review, monkeypatch):
+    """After MAX_YIELDS yields, a step with less than ESCALATE_MIN_SECONDS of
+    the call left is not started (it would be killed mid-way): the run
+    blocks and says to raise the wait."""
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _to_evidence(review, ensure, agents)
+    r = nxt(w, run, settled, ensure, timeout=300.0)          # gaps runs, barrier yields
+    for _ in range(pl.MAX_YIELDS):
+        r = nxt(w, run, settled, ensure, timeout=60.0)
+    assert r["action"] == "done" and "barrier" not in steps.calls
+    assert "PHILLIT_NEXT_WAIT" in state(w)["done"]["reason"]

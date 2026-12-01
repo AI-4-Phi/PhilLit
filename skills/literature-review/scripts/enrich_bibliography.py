@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -379,6 +380,8 @@ def corroborate_abstract(
     openalex_email: Optional[str],
     core_api_key: Optional[str],
     debug: bool = False,
+    health: Optional["SourceHealth"] = None,
+    stop_at: Optional[float] = None,
 ) -> tuple[str, Optional[str]]:
     """Does a live fetch still return THIS entry's abstract text?
 
@@ -400,6 +403,16 @@ def corroborate_abstract(
     Identity comes ONLY from the entry's own fields (doi/title/author/
     year): there is no caller-supplied URL or identifier surface, so a
     forged bib cannot point corroboration at a document of its choosing.
+
+    `health`, when given, is the sweep's SourceHealth (PL-55): a source it
+    has stopped is not asked, and counts as a transport non-answer for
+    this entry -- never as an empty, since nobody was asked. Only a probe
+    that sends a request is recorded there (`_probe_askable`).
+
+    `stop_at` (time.monotonic) is the sweep's deadline: no further source is
+    asked after it, and the entry reads as a transport non-answer (pending,
+    not disproven). It bounds an in-flight entry to the probe already
+    running, instead of up to four sources with a retry each.
     """
     import get_abstract  # local import: mirrors resolve_abstract_for_entry
 
@@ -434,17 +447,34 @@ def corroborate_abstract(
     saw_transport = False
 
     for source in candidates:
-        for _attempt in range(2):  # one retry on transport, then give up
+        source_author = get_ndpr_surname(view) if source == 'ndpr' else author
+        if not _probe_askable(source, doi=doi, title=title,
+                              author=source_author, core_api_key=core_api_key):
+            continue       # PROBE_EMPTY without a request: nothing to record
+        if health is not None and health.is_stopped(source):
+            saw_transport = True
+            continue
+        if stop_at is not None and time.monotonic() >= stop_at:
+            saw_transport = True
+            break
+        started = time.monotonic()
+        # One retry on transport, then give up; none for a source already
+        # failing (its streak has begun), so a dead source costs four
+        # requests before it is stopped, not six.
+        tries = 1 if health is not None and health.streak(source) else 2
+        for _attempt in range(tries):
             status, fetched = _probe_candidate(
                 source, get_abstract, ctx,
                 doi=doi, title=title,
-                author=get_ndpr_surname(view) if source == 'ndpr' else author,
+                author=source_author,
                 year=year,
                 s2_api_key=s2_api_key, openalex_email=openalex_email,
                 core_api_key=core_api_key, debug=debug,
             )
             if status != get_abstract.PROBE_TRANSPORT:
                 break
+        if health is not None:
+            health.record(source, status, time.monotonic() - started)
         if status == get_abstract.PROBE_OK:
             if abstract_texts_agree(fetched or '', existing):
                 return CORROBORATED, source
@@ -459,6 +489,88 @@ def corroborate_abstract(
     if saw_transport:
         return TRANSPORT_FAILED, None
     return SOURCE_EMPTY, None
+
+
+def _probe_askable(source: str, *, doi: Optional[str], title: str,
+                   author: Optional[str], core_api_key: Optional[str]) -> bool:
+    """Would `_probe_candidate` send a request for this source? The one
+    owner of the probes' preconditions: no Semantic Scholar or OpenAlex
+    probe without a DOI (a bib entry carries no other id for them), no CORE
+    probe without a key or without a DOI or title, no NDPR probe without a
+    title and a surname. A False here is PROBE_EMPTY with no request, which
+    says nothing about whether the source is up -- so SourceHealth never
+    hears of it."""
+    if source in ('s2', 'openalex'):
+        return bool(doi)
+    if source == 'core':
+        return bool(core_api_key) and bool(doi or title)
+    if source == 'ndpr':
+        return bool(title) and bool(author)
+    return False
+
+
+class SourceHealth:
+    """Per-source state for one corroboration sweep (PL-55).
+
+    Each source has its own streak of consecutive transport non-answers
+    (after the per-probe retry); MAX_CONSECUTIVE of them stop THAT source
+    for the rest of the sweep, and every other source goes on being asked.
+    Before this, one streak counted whole candidates, so a CORE outage on
+    three DOI-less claimed-core entries in a row stopped the check for
+    every source (wf-t2-run1: 202 of 220 candidates kept a lower tier while
+    Semantic Scholar and OpenAlex answered). An answer -- text or an empty
+    from a request actually sent -- resets the source's streak. Stopping is
+    sticky, so the outcome cannot flip entry by entry within one sweep.
+
+    `report()` is what the evidence report records per source: probes,
+    answers, transport failures, the seconds the probes took, and whether
+    and after how many probes the source was stopped.
+    """
+
+    MAX_CONSECUTIVE = 3
+
+    def __init__(self, max_consecutive: Optional[int] = None):
+        self.max_consecutive = (self.MAX_CONSECUTIVE if max_consecutive is None
+                                else max_consecutive)
+        self._stats: dict = {}
+
+    def _stat(self, source: str) -> dict:
+        return self._stats.setdefault(source, {
+            "probes": 0, "answers": 0, "transport_failures": 0,
+            "seconds": 0.0, "streak": 0, "stopped_after": None})
+
+    def streak(self, source: str) -> int:
+        return self._stats.get(source, {}).get("streak", 0)
+
+    def is_stopped(self, source: str) -> bool:
+        return self._stats.get(source, {}).get("stopped_after") is not None
+
+    def record(self, source: str, status: str, seconds: float) -> None:
+        import get_abstract
+        st = self._stat(source)
+        st["probes"] += 1
+        st["seconds"] += float(seconds)
+        if status == get_abstract.PROBE_TRANSPORT:
+            st["transport_failures"] += 1
+            st["streak"] += 1
+            if st["streak"] >= self.max_consecutive and st["stopped_after"] is None:
+                st["stopped_after"] = st["probes"]
+                log_progress(f"  corroboration: {source} stopped after "
+                             f"{st['streak']} consecutive transport failures")
+        else:
+            st["answers"] += 1
+            st["streak"] = 0
+
+    def stopped(self) -> list:
+        return sorted(s for s in self._stats if self.is_stopped(s))
+
+    def report(self) -> dict:
+        return {s: {"probes": st["probes"], "answers": st["answers"],
+                    "transport_failures": st["transport_failures"],
+                    "seconds": round(st["seconds"], 1),
+                    "stopped": st["stopped_after"] is not None,
+                    "stopped_after_probes": st["stopped_after"]}
+                for s, st in sorted(self._stats.items())}
 
 
 def _probe_candidate(
@@ -490,31 +602,25 @@ def _probe_candidate(
     corroboration runs inside the evidence barrier, where a crash would
     take down a whole bib's stamping run.
     """
+    if not _probe_askable(source, doi=doi, title=title, author=author,
+                          core_api_key=core_api_key):
+        return ga.PROBE_EMPTY, None
     try:
         if source == 's2':
-            # No s2_id surface: a bib entry carries no Semantic Scholar id.
-            if not doi:
-                return ga.PROBE_EMPTY, None
             return ga.probe_s2(
                 api_key=s2_api_key, limiter=ctx['s2_limiter'],
                 backoff=ctx['s2_backoff'], debug=debug, doi=doi)
         if source == 'openalex':
-            if not doi:
-                return ga.PROBE_EMPTY, None
             return ga.probe_openalex(
                 doi=doi, email=openalex_email, limiter=ctx['openalex_limiter'],
                 backoff=ctx['other_backoff'], debug=debug)
         if source == 'core':
-            if not core_api_key or not (doi or title):
-                return ga.PROBE_EMPTY, None
             return ga.probe_core(
                 doi=doi, title=title or None, author=author, year=year,
                 api_key=core_api_key, limiter=ctx['core_limiter'],
                 backoff=ctx['other_backoff'], debug=debug)
         if source == 'ndpr':
             # `author` is get_ndpr_surname's here (author, else editor).
-            if not title or not author:
-                return ga.PROBE_EMPTY, None
             # resolve_ndpr_abstract propagates transport errors
             # (RuntimeError from the sitemap or review fetch), so an NDPR
             # outage escapes to this function's own except and reads as

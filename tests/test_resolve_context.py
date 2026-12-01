@@ -780,3 +780,19 @@ class TestSurnameRuleGatesContextAcquisition:
             tie_art, build_citation_patterns("van~Fraassen", "1980"))) == 1
         assert len(find_citations(
             tie_art, build_citation_patterns("van Fraassen", "1980"))) == 1
+
+
+
+def test_a_zero_deadline_fetches_nothing_and_reports_every_slug():
+    """The barrier passes deadline_seconds=0.0 when --until is spent: the real
+    fetch must start nothing and report each slug as failed (fail-closed)."""
+    import resolve_context as rc
+    import fetch_sep
+    called = []
+    orig = fetch_sep.fetch_sep_article
+    fetch_sep.fetch_sep_article = lambda *a, **k: called.append(a) or {}
+    try:
+        articles, failed = rc.fetch_articles({"sep": {"x", "y"}}, deadline_seconds=0.0)
+    finally:
+        fetch_sep.fetch_sep_article = orig
+    assert called == [] and articles == {} and sorted(failed) == ["sep:x", "sep:y"]
