@@ -1,9 +1,10 @@
 ---
 id: PL-63
 title: 'The worker survives a Linux sandbox: longer wait, one cache root'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-01T08:38:37Z'
+updated_date: '2026-12-01T10:36:32Z'
 labels:
   - workdir
 dependencies: []
