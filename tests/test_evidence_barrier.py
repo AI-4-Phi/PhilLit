@@ -3994,14 +3994,65 @@ def test_a_first_probe_after_the_ceiling_is_refused(monkeypatch):
 
 def test_run_ceiling_leaves_room_for_the_later_passes():
     """Venue vetting (its deadline plus one request timeout) and the full-text
-    pass still have to fit before the full-text run ceiling, inside the
-    600 s Bash limit SKILL.md runs the barrier under."""
+    pass still have to fit before the full-text run ceiling."""
     sys.path.insert(0, str(SCRIPTS_DIR))
     import evidence_barrier as eb_mod
     import venue_vetting as vv
     after = (eb_mod.CORROBORATION_RUN_CEILING_SECONDS + vv.PASS_DEADLINE_SECONDS
              + vv.REQUEST_TIMEOUT + eb_mod.FULLTEXT_PASS_SECONDS)
-    assert after <= eb_mod.FULLTEXT_RUN_CEILING_SECONDS < 600
+    assert after <= eb_mod.FULLTEXT_RUN_CEILING_SECONDS
+
+
+def test_until_shares_are_ordered_and_leave_the_writes_room():
+    """PL-55: the tail passes end in their order, each before the next, and
+    the status/venue pass's in-flight request fits before the web share."""
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import evidence_barrier as eb_mod
+    import venue_vetting as vv
+    assert (eb_mod.UNTIL_TAIL_SECONDS > eb_mod.UNTIL_METADATA_SECONDS
+            > eb_mod.UNTIL_WEB_SECONDS > eb_mod.UNTIL_FULLTEXT_SECONDS > 0)
+    assert eb_mod.UNTIL_METADATA_SECONDS - vv.REQUEST_TIMEOUT >= eb_mod.UNTIL_WEB_SECONDS
+    assert eb_mod.UNTIL_TAIL_SECONDS - eb_mod.UNTIL_METADATA_SECONDS >= vv.PASS_DEADLINE_SECONDS
+
+
+def test_an_until_already_spent_fails_every_pass_closed(tmp_path, monkeypatch):
+    """PL-55: with --until at hand, no probe and no heal starts, the full-text
+    pass gets no time, and the run still completes (lower tiers only)."""
+    eb_mod = _barrier(monkeypatch)
+    keys = ["a2020", "b2020"]
+    _multi_candidate_domain(tmp_path, keys)
+    calls = []
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
+    seen = {}
+    real = eb_mod.rc.fetch_articles
+
+    def _fetch(union, debug=False, deadline_seconds=None):
+        seen["deadline"] = deadline_seconds
+        return ({}, [])
+    monkeypatch.setattr(eb_mod.rc, "fetch_articles", _fetch)
+    import time as _t
+    assert eb_mod.execute(tmp_path, 1, until=_t.time() + 10) == 0
+    report = _report(tmp_path)
+    buckets = report["abstract_corroboration"]["literature-domain-1.bib"]
+    assert calls == []
+    assert [buckets[k]["outcome"] for k in keys] == ["corroboration_deadline"] * 2
+    assert seen["deadline"] == 0.0
+    assert report["status"] in ("complete", "degraded")
+    assert real is not None
+
+
+def test_without_until_the_article_fetch_keeps_its_own_bound(tmp_path, monkeypatch):
+    eb_mod = _barrier(monkeypatch)
+    _multi_candidate_domain(tmp_path, ["a2020"])
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), [])
+    seen = {}
+
+    def _fetch(union, debug=False, **kw):
+        seen.update(kw)
+        return ({}, [])
+    monkeypatch.setattr(eb_mod.rc, "fetch_articles", _fetch)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    assert seen == {}
 
 
 # ---------------------------------------------------------------------------

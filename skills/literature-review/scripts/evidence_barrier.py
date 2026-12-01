@@ -301,15 +301,13 @@ PROBE_ERROR = "probe_error"
 CORROBORATION_DEADLINE = "corroboration_deadline"
 
 # The corroboration sweep's two bounds, mirroring venue_vetting's pair for
-# the same reason it has them: this is the only unbounded network pass left
-# inside a barrier that was sized to fit one 600 s Bash call, the way the
-# skill-driven review ran it, whose documented failure mode is an orphaned
-# barrier leaving every entry EVIDENCE-NONE. The pipeline's worker now runs
-# the barrier with no such limit; whether to revisit these bounds is open on
-# card PL-55 ("One failing source stops the abstract check for every source"). Its siblings are bounded at 600 s (resolve_context's
-# article fetches) and 120 s (venue vetting). Corroboration is the one that
-# scales with the number of ENTRIES, and a re-run does NOT restore what it
-# skips (each run strands the same tail), hence the run-wide ceiling below.
+# the same reason it has them. The pipeline's detached worker runs the
+# barrier with no Bash limit; on a call-bound host (the worker dies with its
+# `next` call) --until bounds every pass instead (see UNTIL_TAIL_SECONDS).
+# Its siblings are bounded at 600 s (resolve_context's article fetches) and
+# 120 s (venue vetting). Corroboration is the one that scales with the
+# number of ENTRIES, and a re-run does NOT restore what it skips (each run
+# strands the same tail), hence the run-wide ceiling below.
 #
 # Both bounds are checked BEFORE a probe, so they bound the LOOP, not the
 # pass: one in-flight `corroborate_abstract` call can still run past the
@@ -321,18 +319,46 @@ CORROBORATION_MAX_CONSECUTIVE_ERRORS = 3
 # Used only when no run start is given (a standalone budget, as in tests);
 # the barrier always passes one and uses the run-wide ceiling below.
 CORROBORATION_PASS_DEADLINE_SECONDS = 180.0
-# The barrier's pass runs until this long after the barrier STARTED (PL-31),
+# The barrier's pass runs until this long after the barrier STARTED (PL-31;
+# raised from 300 s to 1,200 s by PL-55, since the detached worker runs the
+# barrier with no Bash limit, and a call-bound host bounds it by --until),
 # replacing the 180 s window above. The run clock also counts the work before
 # the first probe (parsing, heals), which the old lazy clock did not, so a
 # review with slow pre-work probes for less than 180 s; the 180 s window
 # stranded a large review's last domains,
 # and a re-run stranded the same tail. The probes are rate-bound (about 0.7
 # candidates per second, Semantic Scholar's interval dominating), so a long
-# pass is slow, not stuck. The ceiling leaves venue vetting (its deadline plus
-# one request timeout) and the full-text pass room before
-# FULLTEXT_RUN_CEILING_SECONDS, inside the 600 s Bash call the bounds were sized for; a test
-# pins that sum.
-CORROBORATION_RUN_CEILING_SECONDS = 300.0
+# pass is slow, not stuck: a 266-entry bib at 0.2 candidates per second, as
+# measured in one slow run (2026-11-30), needs about 1,300 s, and the old
+# 300 s ceiling cut 163 of its 266 candidates. The ceiling leaves venue
+# vetting (its deadline plus one request timeout) and the full-text pass room
+# before FULLTEXT_RUN_CEILING_SECONDS; a test pins that sum.
+CORROBORATION_RUN_CEILING_SECONDS = 1200.0
+
+# With --until (a call-bound host, PL-55: the worker dies with the Bash call
+# that started it), every network pass also ends by a share of that time,
+# and a pass cut short fails closed (a lower tier, never a partial result).
+# The passes before the tail (article fetch, heals, corroboration) end
+# UNTIL_TAIL_SECONDS before it. The tail passes then end, in their order, at
+# their own shares: status/venue 120 s before (its in-flight request may take
+# 30 s more), web existence 75 s before, full text 30 s before, leaving the
+# writes 30 s before --until, which is itself 30 s before the call ends.
+UNTIL_TAIL_SECONDS = 270.0
+UNTIL_METADATA_SECONDS = 120.0
+UNTIL_WEB_SECONDS = 75.0
+UNTIL_FULLTEXT_SECONDS = 30.0
+
+
+def _until_monotonic(until: float | None) -> float | None:
+    """--until (epoch seconds) on the monotonic clock the passes use."""
+    if until is None:
+        return None
+    return time.monotonic() + (until - time.time())
+
+
+def _before(stop: float | None, share: float) -> float | None:
+    """The monotonic time a pass must end by under --until, or None."""
+    return None if stop is None else stop - share
 
 
 class _CorroborationBudget:
@@ -380,7 +406,7 @@ class _CorroborationBudget:
     """
 
     def __init__(self, deadline_seconds=None, max_consecutive_errors=None,
-                 run_start=None):
+                 run_start=None, stop_at=None):
         # Read the module constants at CONSTRUCTION, not import, so a test
         # (or a future caller) can monkeypatch them.
         self.deadline_seconds = (CORROBORATION_PASS_DEADLINE_SECONDS
@@ -390,6 +416,7 @@ class _CorroborationBudget:
                                        if max_consecutive_errors is None
                                        else max_consecutive_errors)
         self.run_start = run_start
+        self.stop_at = stop_at      # --until's share for this pass (monotonic), or None
         self._deadline = None
         self.consecutive_errors = 0
         self.stopped = False
@@ -407,6 +434,8 @@ class _CorroborationBudget:
                 self._deadline = self.run_start + CORROBORATION_RUN_CEILING_SECONDS
             else:
                 self._deadline = time.monotonic() + self.deadline_seconds
+            if self.stop_at is not None:
+                self._deadline = min(self._deadline, self.stop_at)
             if time.monotonic() >= self._deadline:
                 self.stopped = True
                 return False
@@ -902,16 +931,13 @@ def _att_blob(att: se.EntryAttestation, enrich_entry, context_value,
 
 # The full-text pass's time bound. Read at CALL time so a test can patch them.
 # The pass gets at most FULLTEXT_PASS_SECONDS, and never past
-# FULLTEXT_RUN_CEILING_SECONDS since the run started: the bounds were sized to
-# fit one 600 s Bash call, which is how the skill-driven review ran the
-# barrier (one that outlived it was orphaned, every entry left EVIDENCE-NONE).
-# The pipeline's worker runs it with no such limit; whether to revisit the
-# bounds is open on card PL-55. The bound covers the WHOLE pass
+# FULLTEXT_RUN_CEILING_SECONDS since the run started, nor past --until's
+# share (UNTIL_FULLTEXT_SECONDS). The bound covers the WHOLE pass
 # (indexing, binding, extraction, per-entry checks; see _fulltext_pass);
 # what it cuts off lands in the `deadline` bucket, and, like corroboration's
 # deadline, a re-run restores it.
 FULLTEXT_PASS_SECONDS = 60.0
-FULLTEXT_RUN_CEILING_SECONDS = 540.0
+FULLTEXT_RUN_CEILING_SECONDS = 1440.0
 
 
 def _empty_fulltext_report(status: str = "complete") -> dict:
@@ -922,7 +948,7 @@ def _empty_fulltext_report(status: str = "complete") -> dict:
 
 
 def _fulltext_pass(review_dir: Path, domains: dict, parsed: dict, atts: dict,
-                   run_start: float):
+                   run_start: float, stop_at: float | None = None):
     """EVIDENCE-FULLTEXT planning. Reads the
     store, writes nothing. Returns (plan, texts, report):
 
@@ -969,6 +995,8 @@ def _fulltext_pass(review_dir: Path, domains: dict, parsed: dict, atts: dict,
     rejected = report["rejected"]
     budget = min(FULLTEXT_PASS_SECONDS,
                  FULLTEXT_RUN_CEILING_SECONDS - (pass_start - run_start))
+    if stop_at is not None:          # --until's share (PL-55)
+        budget = min(budget, stop_at - pass_start)
     deadline = pass_start + budget
     deadline_slugs: set = set()
 
@@ -1200,7 +1228,8 @@ def _status_summary(rep) -> dict:
     return out
 
 
-def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
+def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
+                until: float | None = None):
     """Pure planning pass: returns (report, outputs, text_outputs) with NO
     file mutation, on every path.
 
@@ -1210,6 +1239,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     from; empty when the run failed.
     """
     run_start = time.monotonic()
+    stop = _until_monotonic(until)
     ijson = review_dir / "intermediate_files" / "json"
     report = {
         # 2 (was 1): the abstract attestation in this report is
@@ -1292,7 +1322,15 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                            + ", ".join(unusable) + " are missing or unusable")
         return report, {}, {}
 
-    articles, failed = rc.fetch_articles(slug_union, debug=debug)
+    fetch_deadline = None
+    if stop is not None:
+        fetch_deadline = max(0.0, min(rc.PASS_DEADLINE_SECONDS,
+                                      _before(stop, UNTIL_TAIL_SECONDS) - time.monotonic()))
+    if fetch_deadline is None:
+        articles, failed = rc.fetch_articles(slug_union, debug=debug)
+    else:
+        articles, failed = rc.fetch_articles(slug_union, debug=debug,
+                                             deadline_seconds=fetch_deadline)
     report["articles"]["fetched"] = sorted(articles)
     report["articles"]["failed"] = failed
     if failed:
@@ -1313,7 +1351,8 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     # One budget per RUN, shared across domains: the bound exists to keep
     # the whole barrier inside its 600 s sizing (see the bounds above), and a
     # per-domain budget would multiply by the domain count and bound nothing.
-    corroboration_budget = _CorroborationBudget(run_start=run_start)
+    corroboration_budget = _CorroborationBudget(
+        run_start=run_start, stop_at=_before(stop, UNTIL_TAIL_SECONDS))
     for i, d in domains.items():
         chunks = [rc.strip_context_fields(_strip_derived_fields(c))
                   if se.entry_header(c) else c
@@ -1375,7 +1414,15 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                 # hash match there would itself be live corroboration, not
                 # an attestation the gate had refused sneaking through, so
                 # the only real cost is re-deriving the same no.
-                restored = _heal_abstract(fields, e_rec, debug=debug)
+                heal_stop = _before(stop, UNTIL_TAIL_SECONDS)
+                if heal_stop is not None and time.monotonic() >= heal_stop:
+                    # --until: no heal starts this late; the entry stays
+                    # unhealed (fail-closed), and the report says why.
+                    report.setdefault("heal_deadline", {}).setdefault(
+                        d["bib_name"], []).append(key)
+                    restored = None
+                else:
+                    restored = _heal_abstract(fields, e_rec, debug=debug)
                 src = ((e_rec.get("abstract_source") or "").strip().lower())
                 # A heal restores the LEDGER's text, which no screen has
                 # seen yet. Unusable verified text is still restored -- it is
@@ -1441,6 +1488,8 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     # request of either service runs past it.
     metadata_deadline = time.monotonic() + (
         vv.PASS_DEADLINE_SECONDS if vv is not None else 120.0)
+    if stop is not None:
+        metadata_deadline = min(metadata_deadline, _before(stop, UNTIL_METADATA_SECONDS))
     # Per source, what the corroboration probes met (PL-55): which source
     # stopped answering, and how long each source's probes took, so a slow
     # or dead source is named rather than guessed from bucket counts.
@@ -1541,7 +1590,11 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                   # not_promoted count -- but it must land somewhere, or the
                   # every-non-promotion-lands-in-a-named-bucket claim above is
                   # false for this class (decided 2026-08-18).
-                  "misc_with_abstract": []}
+                  "misc_with_abstract": [],
+                  # --until (PL-55): entries whose existence check would have
+                  # started too late. Fail-closed: they do not pass the gate.
+                  "deadline": []}
+    web_stop = _before(stop, UNTIL_WEB_SECONDS)
     try:
         for i, d in domains.items():
             for chunk in parsed[i]:
@@ -1612,6 +1665,9 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                         if _keywords_has_evidence_web(fields.get("keywords")):
                             web_report["excluded_host_demoted"].append(qual)
                         continue
+                    if web_stop is not None and time.monotonic() >= web_stop:
+                        web_report["deadline"].append(qual)
+                        continue
                     ex = wv.evaluate_existence(url)
                     if ex.get("wayback_error"):
                         web_report["wayback_failed"].append(qual)
@@ -1652,7 +1708,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
                       "fetch_error": [], "capture_rejected": {},
                       "no_url": [], "entry_error": [],
                       "excluded_host": [], "excluded_host_demoted": [],
-                      "wayback_failed": [], "misc_with_abstract": []}
+                      "wayback_failed": [], "misc_with_abstract": [], "deadline": []}
     report["web_sources"] = web_report
 
     # EVIDENCE-FULLTEXT. An UPGRADE pass: a per-record
@@ -1662,7 +1718,8 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     # through JSON inside the try for the reason the web pass is.
     try:
         fulltext_plan, fulltext_texts, fulltext_report = _fulltext_pass(
-            review_dir, domains, parsed, atts, run_start)
+            review_dir, domains, parsed, atts, run_start,
+            stop_at=_before(stop, UNTIL_FULLTEXT_SECONDS))
         fulltext_report = json.loads(json.dumps(fulltext_report))
     except Exception as exc:
         fulltext_plan, fulltext_texts = {}, {}
@@ -2256,14 +2313,16 @@ def _write_fulltext_texts(review_dir: Path, text_outputs: dict) -> None:
             ft.write_text_atomic(path, text)
 
 
-def execute(review_dir: Path, n_domains: int, debug: bool = False) -> int:
+def execute(review_dir: Path, n_domains: int, debug: bool = False,
+            until: float | None = None) -> int:
     ijson = review_dir / "intermediate_files" / "json"
     ijson.mkdir(parents=True, exist_ok=True)
     report_path = ijson / "evidence_report.json"
     outputs = {}
     text_outputs = {}
     try:
-        report, outputs, text_outputs = run_barrier(review_dir, n_domains, debug=debug)
+        report, outputs, text_outputs = run_barrier(review_dir, n_domains, debug=debug,
+                                                    until=until)
     except Exception as exc:  # crash = run-level failure; nothing was written
         report = {"schema_version": 2, "status": "failed", "error": repr(exc)}
     try:
@@ -2367,7 +2426,7 @@ def execute(review_dir: Path, n_domains: int, debug: bool = False) -> int:
             "not_promoted": sum(
                 len(v) for k, v in (report.get("web_sources") or {}).items()
                 if k in ("no_capture", "no_existence", "no_url",
-                         "fetch_error", "entry_error", "excluded_host")
+                         "fetch_error", "entry_error", "excluded_host", "deadline")
             ) + sum(len(v) for v in ((report.get("web_sources") or {})
                                      .get("capture_rejected") or {}).values()),
             # Printed for the same reason venue_vetting's pair is: the
@@ -2469,8 +2528,13 @@ def main() -> int:
     ap.add_argument("review_dir")
     ap.add_argument("--domains", type=int, required=True)
     ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--until", type=float, metavar="EPOCH",
+                    help="End every network pass by a share of this time (epoch "
+                         "seconds): the end of the pipeline's call on a host where "
+                         "the worker dies with it")
     args = ap.parse_args()
-    return execute(Path(args.review_dir), args.domains, debug=args.debug)
+    return execute(Path(args.review_dir), args.domains, debug=args.debug,
+                   until=args.until)
 
 
 if __name__ == "__main__":

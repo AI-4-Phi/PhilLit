@@ -1952,9 +1952,12 @@ def _suggest_gaps(entries: list[dict], seconds: float) -> list[str]:
     return [f"suggestions: {not_asked} not asked (cap or time), {failed} failed"]
 
 
-def run_gaps(workdir: Path, n_domains: int, settings: Settings) -> dict:
+def run_gaps(workdir: Path, n_domains: int, settings: Settings,
+             deadline_seconds: float | None = None) -> dict:
     started = _clock()
-    deadline = Deadline(GAPS_DEADLINE)
+    if deadline_seconds is None:
+        deadline_seconds = GAPS_DEADLINE
+    deadline = Deadline(deadline_seconds)
     title_route = (settings.repository_dir is not None
                    or (not settings.licensed_only and (settings.zotero_on or settings.pdf_dir is not None))
                    or _title_route_on() or settings.request_dir is not None or _brave_on())
@@ -2034,7 +2037,7 @@ def run_gaps(workdir: Path, n_domains: int, settings: Settings) -> dict:
                        "reason": src["tried"][0]["outcome"] if src["tried"] else "error"})
     warnings = _folder_warnings(settings) + suggestion_warnings
     report = {"schema": 1, "status": "done_with_errors" if errors else "done",
-              "generated_at": _now_iso(), "deadline_seconds": GAPS_DEADLINE,
+              "generated_at": _now_iso(), "deadline_seconds": deadline_seconds,
               "elapsed_seconds": round(_clock() - started, 1),
               "suggestion_seconds": suggestion_seconds,
               "licensed_only": settings.licensed_only,
@@ -2133,7 +2136,24 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--gaps", action="store_true",
                     help="Try every domain-bib entry without an abstract")
     ap.add_argument("--domains", type=int, help="Number of domain bibs (with --gaps)")
+    ap.add_argument("--until", type=float, metavar="EPOCH",
+                    help="With --gaps: end by this time (epoch seconds), when the "
+                         "pipeline's call ends sooner than the pass's own limits")
     return ap
+
+
+# With --until, the gap pass ends this long before it, and the hard limit at it.
+UNTIL_DEADLINE_MARGIN = 30
+
+
+def until_limits(until: float | None, now: float) -> tuple[float, float]:
+    """(gap-pass deadline, hard limit) in seconds: the module's own, or less
+    when the pipeline's call ends sooner (a call-bound host, PL-55)."""
+    if until is None:
+        return float(GAPS_DEADLINE), float(HARD_LIMIT_SECONDS)
+    left = until - now
+    return (max(0.0, min(GAPS_DEADLINE, left - UNTIL_DEADLINE_MARGIN)),
+            max(1.0, min(HARD_LIMIT_SECONDS, left)))
 
 
 def main(argv=None) -> int:
@@ -2148,6 +2168,8 @@ def main(argv=None) -> int:
     if not workdir.is_dir():
         ap.error(f"workdir not found: {args.workdir}")
     gap_identity = None
+    if args.until is not None and not args.gaps:
+        ap.error("--until goes with --gaps")
     if args.gap_entry is not None:
         if args.gaps or args.domains is not None:
             ap.error("--gap-entry cannot go with --gaps or --domains")
@@ -2174,11 +2196,12 @@ def main(argv=None) -> int:
         triple = [args.title, args.author, args.year]
         if not doi and not all(v and v.strip() for v in triple):
             ap.error("give --doi, or all of --title, --author and --year")
-    watchdog = _Watchdog(HARD_LIMIT_SECONDS).start()
+    gaps_deadline, hard_limit = until_limits(args.until, time.time())
+    watchdog = _Watchdog(hard_limit).start()
     try:
         if args.gaps:
             settings = settings_from_env(licensed_only, policy, INDEX_BUDGET_GAPS)
-            report = run_gaps(workdir, args.domains, settings)
+            report = run_gaps(workdir, args.domains, settings, deadline_seconds=gaps_deadline)
             watchdog.finish()
             # One line, as the barrier prints its summary (escaped ASCII).
             print(json.dumps({"status": report["status"], "candidates": report["candidates"],
