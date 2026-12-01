@@ -283,7 +283,8 @@ def openalex_title_search(title: str, year: Optional[str] = None) -> list[dict]:
 
 
 def title_search(title: str, year: Optional[str] = None,
-                 author: Optional[str] = None) -> list[tuple[str, dict]]:
+                 author: Optional[str] = None, *,
+                 skipped: Optional[list] = None) -> list[tuple[str, dict]]:
     """Candidate records for a title: [(source, record), ...].
 
     Order: CrossRef (its one accepted match), then up to five Semantic Scholar
@@ -295,6 +296,10 @@ def title_search(title: str, year: Optional[str] = None,
     must know whether CrossRef itself had the work (source_only) query
     crossref_search separately.
     [] means every source answered and none had a candidate.
+    `skipped`, when given, receives the LookupUnavailable of every source
+    skipped this way: hits from the sources that answered cannot tell "no
+    such work" or "ambiguous" apart from "the source with the work was down",
+    so Verify treats such a result as unavailable unless the hits settle it.
     """
     def crossref():
         record = crossref_search(title, author, year)
@@ -314,4 +319,6 @@ def title_search(title: str, year: Optional[str] = None,
             unavailable.append(exc)
     if not found and unavailable:
         raise unavailable[0]
+    if skipped is not None:
+        skipped.extend(unavailable)
     return found

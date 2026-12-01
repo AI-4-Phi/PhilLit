@@ -61,6 +61,9 @@ pipeline's record comes after both, so a kill at any point leaves no record.
 Abstract text (for Annotate's choosing only): the source record's own
 abstract when `abstract_usability` accepts it, else
 `get_abstract.resolve_abstract` with that screen, else the source's own text.
+A resolver outage (`_ABSTRACT_OUTAGES`) leaves the abstract missing and marks
+the checkpointed result `abstract_outage`; each later call asks again (an
+abstract never holds a domain back).
 `capture_sha256` is the capture file's sha256 (`pipeline_store.sha256_file`).
 """
 
@@ -84,6 +87,7 @@ for _p in (str(_HERE), str(_RESEARCH), str(_HOOKS)):
         sys.path.insert(0, _p)
 
 import bib_build  # noqa: E402
+import requests  # noqa: E402
 import record_lookup  # noqa: E402
 from abstract_usability import unusable_reason  # noqa: E402
 from bib_identity import (DOI_SHAPE, ascii_variants,  # noqa: E402
@@ -472,10 +476,17 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
         if isinstance(rec, dict) and rec:
             return source, rec, None
     if hint.get("title"):
-        hits = L.title_search(hint["title"], hint.get("year"), hint.get("author"))
+        skipped: list = []
+        hits = L.title_search(hint["title"], hint.get("year"), hint.get("author"),
+                              skipped=skipped)
         chosen, why = choose_hit(hits or [], hint)
         if chosen is not None:
             return chosen[0], chosen[1], None
+        if skipped:
+            # "No such work" or "ambiguous" from the sources that answered
+            # proves nothing while one source was down: an unreachable API is
+            # never an identity outcome.
+            raise skipped[0]
         return None, None, why
     ids = ", ".join(f"{k} {hint[k]}" for k in ("paperId", "arxiv", "openalex_id", "core_id", "doi")
                     if hint.get(k))
@@ -504,12 +515,19 @@ def _default_resolve_abstract(*, doi, s2_id, title, author, year, accept):
         accept=accept)
 
 
-def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None, str | None]:
-    """(text, where from) for Annotate's choosing; never a drop, never a wait."""
+# The failures of an abstract lookup that mean "could not ask", not "none".
+_ABSTRACT_OUTAGES = (LookupUnavailable, requests.exceptions.RequestException,
+                     OSError, TimeoutError)
+
+
+def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None, str | None, bool]:
+    """(text, where from, outage) for Annotate's choosing; never a drop.
+    `outage`: the resolver could not be asked; the text is then missing for
+    now and a later call asks again."""
     own = raw.get("abstract") if isinstance(raw.get("abstract"), str) else None
     own = own.strip() if own and own.strip() else None
     if own and unusable_reason(own, fields) is None:
-        return own, source
+        return own, source, False
     resolve = getattr(L, "resolve_abstract", None) or _default_resolve_abstract
     try:
         text, where = resolve(doi=doi, s2_id=raw.get("paperId") if source == "s2" else None,
@@ -518,11 +536,11 @@ def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None,
                                                           fields.get("editor") or "") or None,
                               year=fields.get("year"),
                               accept=lambda t: unusable_reason(t, fields) is None)
-    except Exception:  # noqa: BLE001 - the abstract is for choosing only
-        text, where = None, None
+    except _ABSTRACT_OUTAGES:
+        return None, None, True
     if isinstance(text, str) and text.strip():
-        return text.strip(), where
-    return (own, source) if own else (None, None)
+        return text.strip(), where, False
+    return (own, source, False) if own else (None, None, False)
 
 
 def resolve_candidate(hint: dict, L) -> dict:
@@ -563,10 +581,29 @@ def resolve_candidate(hint: dict, L) -> dict:
         raws["crossref"] = cr_raw
     if others:
         raws["openalex"] = oa_raw
-    text, where = _abstract(source, raw, fields, id_doi, L)
+    text, where, outage = _abstract(source, raw, fields, id_doi, L)
     return {"kind": "record", "outcome": outcome, "detail": detail, "source": source,
             "raws": raws, "abstract": text, "abstract_source": where,
-            "identity": _identity(source, raw, src, id_doi)}
+            "abstract_outage": outage, "identity": _identity(source, raw, src, id_doi)}
+
+
+def _built(res: dict) -> tuple[str, dict, dict]:
+    """build_fields of a checkpointed record result."""
+    source = res["source"]
+    src = bib_build.normalize(source, res["raws"][source])
+    cr_raw = res["raws"].get("crossref")
+    cr = bib_build.normalize("crossref", cr_raw) if cr_raw else None
+    oa_raw = res["raws"].get("openalex") if source != "openalex" else None
+    others = [bib_build.normalize("openalex", oa_raw)] if oa_raw else []
+    return bib_build.build_fields(src, cr, others)
+
+
+def retry_abstract(res: dict, L) -> dict:
+    """A record result whose abstract lookup met an outage, asked again."""
+    _type, fields, _origin = _built(res)
+    raw = res["raws"][res["source"]]
+    text, where, outage = _abstract(res["source"], raw, fields, fields.get("doi"), L)
+    return {**res, "abstract": text, "abstract_source": where, "abstract_outage": outage}
 
 
 # ---------------------------------------------------------------------- web
@@ -643,7 +680,8 @@ def _web_result(workdir: Path, n: int, pointer: dict) -> dict:
                 "identity": ident}
     if isinstance(capture, dict) and capture.get("error"):
         return {"kind": "drop", "outcome": "insufficient_identity",
-                "detail": f"the capture records a fetch error: {capture.get('error')}",
+                "detail": f"not a fetch_web capture: it records a fetch error "
+                          f"({capture.get('error')})",
                 "identity": ident}
     errs = check_capture_schema(capture, url)
     if errs:
@@ -736,13 +774,7 @@ def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict
                 "web": {"url": keep["url"], "capture": keep["capture"], "meta": meta},
                 "missing": missing, "raw": {}})
             continue
-        source = keep["source"]
-        src = bib_build.normalize(source, keep["raws"][source])
-        cr_raw = keep["raws"].get("crossref")
-        cr = bib_build.normalize("crossref", cr_raw) if cr_raw else None
-        oa_raw = keep["raws"].get("openalex") if source != "openalex" else None
-        others = [bib_build.normalize("openalex", oa_raw)] if oa_raw else []
-        entry_type, fields, origin = bib_build.build_fields(src, cr, others)
+        entry_type, fields, origin = _built(keep)
         key = bib_build.derive_key(fields, taken)
         taken.add(key)
         raw_paths = {}
@@ -803,7 +835,14 @@ def verify_domain(workdir: Path, n: int, *, until: float | None,
             continue
         hkey = _sha({"hint": hint, "verify_version": VERIFY_VERSION})
         if hkey in ckpt:
-            results[pkey] = ckpt[hkey]
+            res = ckpt[hkey]
+            if res.get("abstract_outage") and not (
+                    started and until is not None and clock() > until - VERIFY_UNTIL_MARGIN):
+                started = attempted = True
+                res = retry_abstract(res, lookups)
+                ckpt[hkey] = res
+                _save_checkpoint(workdir, n, ckpt)
+            results[pkey] = res
             continue
         if hkey in failed:
             pending += 1

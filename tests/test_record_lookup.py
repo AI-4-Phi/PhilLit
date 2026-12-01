@@ -404,6 +404,21 @@ def test_title_search_one_source_down_still_returns_the_others(monkeypatch):
     assert out == [("s2", _s2_hit()[0])]
 
 
+def test_title_search_reports_the_sources_it_skipped(monkeypatch):
+    monkeypatch.setattr(verify_paper, "search_by_metadata",
+                        Counter(requests.exceptions.Timeout("t")))
+    monkeypatch.setattr(s2_search, "relevance_search", Counter(_s2_hit()))
+    monkeypatch.setattr(search_openalex, "search_works", Counter(([], [])))
+    skipped = []
+    out = rl.title_search("T", None, None, skipped=skipped)
+    assert out == [("s2", _s2_hit()[0])]
+    assert [e.source for e in skipped] == ["crossref"]
+    clean = []
+    monkeypatch.setattr(verify_paper, "search_by_metadata", Counter({"title": "cr"}))
+    rl.title_search("U", None, None, skipped=clean)
+    assert clean == []
+
+
 def test_title_search_all_down_is_unavailable(monkeypatch):
     t = requests.exceptions.Timeout("t")
     monkeypatch.setattr(verify_paper, "search_by_metadata", Counter(t))

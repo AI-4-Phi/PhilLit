@@ -66,7 +66,7 @@ class Fake:
     raise LookupUnavailable."""
 
     def __init__(self, *, s2=None, openalex=None, core=None, cr_doi=None,
-                 cr_search=None, hits=None, down=(), abstract=(None, None)):
+                 cr_search=None, hits=None, down=(), abstract=(None, None), skip=()):
         self.t = {"s2_record": s2 or {}, "openalex_record": openalex or {},
                   "core_record": core or {}, "crossref_by_doi": cr_doi or {}}
         self.cr_search = cr_search or {}
@@ -74,6 +74,7 @@ class Fake:
         self.down = set(down)
         self.calls = []
         self.abstract = abstract
+        self.skip = list(skip)       # sources title_search skipped as down
 
     def _get(self, name, key):
         self.calls.append((name, key))
@@ -99,14 +100,18 @@ class Fake:
             raise LookupUnavailable("crossref", "down")
         return self.cr_search.get(title)
 
-    def title_search(self, title, year=None, author=None):
+    def title_search(self, title, year=None, author=None, *, skipped=None):
         self.calls.append(("title_search", title))
         if "title_search" in self.down:
             raise LookupUnavailable("s2", "down")
+        if skipped is not None:
+            skipped.extend(LookupUnavailable(src, "down") for src in self.skip)
         return list(self.hits.get(title, []))
 
     def resolve_abstract(self, **kw):
         self.calls.append(("resolve_abstract", kw.get("title")))
+        if isinstance(self.abstract, BaseException):
+            raise self.abstract
         return self.abstract
 
 
@@ -651,3 +656,78 @@ def test_past_until_only_the_first_domain_starts_a_lookup(workdir):
     assert [c for c in fake.calls if c[0] == "s2_record"] == [("s2_record", "P1")]
     assert st.verify_current(ctx, 1) and not st.verify_current(ctx, 2)
     assert ctx.store.read_record("verify")["result"]["pending"] == [2]
+
+
+# ------------------------------------------------------------- fix round 1
+
+
+def test_a_partial_title_search_outage_leaves_the_candidate_pending(workdir):
+    f = search_file(workdir, "pp_1_a.json", [{"title": "Free Will", "year": 2001}])
+    candidates(workdir, [ptr(f, 0)])
+    fake = Fake(hits={"Free Will": [("openalex", oa("W1", "Fate and Freedom", 2001))]},
+                skip=["s2"])
+    out = run(workdir, fake)
+    assert out["status"] == "partial" and out["unavailable"] == ["s2"]
+    assert not (workdir / R / "verified-1.json").exists()
+    assert not (workdir / R / "verify-1.checkpoint.json").exists()
+
+
+def test_a_partial_title_search_outage_is_pending_when_ambiguous(workdir):
+    f = search_file(workdir, "pp_1_a.json", [{"title": "Free Will", "year": 2001}])
+    candidates(workdir, [ptr(f, 0)])
+    fake = Fake(hits={"Free Will": [("openalex", oa("W1", "Free Will", 2001)),
+                                    ("openalex", oa("W2", "Free Will", 2001))]},
+                skip=["s2"])
+    assert run(workdir, fake)["unavailable"] == ["s2"]
+
+
+def test_a_clean_hit_stands_despite_a_skipped_source(workdir):
+    f = search_file(workdir, "pp_1_a.json", [{"title": "Free Will", "year": 2001}])
+    candidates(workdir, [ptr(f, 0)])
+    fake = Fake(hits={"Free Will": [("s2", s2("P1", "Free Will", 2001, doi="10.1/x"))]},
+                cr_doi={"10.1/x": cr("Free Will", 2001)}, skip=["openalex"])
+    assert run(workdir, fake)["status"] == "ok"
+    assert one_record(workdir)["outcome"] == "matched"
+
+
+def test_an_abstract_outage_is_missing_for_now_and_asked_again(workdir):
+    import requests
+    text = ("This paper argues that agents can be responsible for actions they could not "
+            "have avoided, and defends the claim against three objections from the "
+            "literature on alternative possibilities and moral luck in detail.")
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)},
+                abstract=requests.exceptions.ConnectionError("down"))
+    assert run(workdir, fake)["status"] == "ok"
+    rec = one_record(workdir)
+    assert rec["abstract"] is None and rec["abstract_sha256"] is None
+    ck = json.loads((workdir / R / "verify-1.checkpoint.json").read_text(encoding="utf-8"))
+    assert [r["abstract_outage"] for r in ck["results"].values()] == [True]
+    fake.abstract = (text, "openalex")
+    fake.calls.clear()
+    run(workdir, fake)
+    assert not any(c[0] == "s2_record" for c in fake.calls)
+    rec = one_record(workdir)
+    assert rec["abstract"] == text and rec["abstract_source"] == "openalex"
+    ck = json.loads((workdir / R / "verify-1.checkpoint.json").read_text(encoding="utf-8"))
+    assert [r["abstract_outage"] for r in ck["results"].values()] == [False]
+
+
+def test_an_unexpected_abstract_error_is_not_swallowed(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)}, abstract=ValueError("bug"))
+    with pytest.raises(ValueError):
+        run(workdir, fake)
+
+
+def test_a_fetch_error_capture_is_not_a_fetch_web_capture(workdir):
+    url = "https://example.org/p"
+    _capture(workdir, "web1.json", {"url": url, "final_url": None, "retrieved_at": "t",
+                                    "http_status": 403, "content_type": None,
+                                    "provenance": "script", "error": "http-403"})
+    candidates(workdir, [{"stage": "web", "url": url, "capture": "web1.json", "why": "w"}])
+    run(workdir, Fake())
+    detail = one_drop(workdir)["detail"]
+    assert detail.startswith("not a fetch_web capture:") and "http-403" in detail
