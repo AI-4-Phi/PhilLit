@@ -150,6 +150,24 @@ def read_outcome(workspace: Path, name: str) -> dict | None:
 # -------------------------------------------------------------------- publish
 
 
+CHECKER_CHANGED = ("the plugin's checks changed after this review passed them (the plugin was "
+                   "updated while the review was being delivered), so the current checks "
+                   "never read the delivered text")
+# The Publish refusals a new start can clear: ``decide`` runs the missing
+# Deliver step or the ready summary again, and a worker or an unreadable state
+# is transient. Every other refusal names a delivered file, a record or the
+# checker code, which nothing after Deliver's start revisits (``decide`` never
+# goes back to Check once Deliver has started), so a new start meets it again.
+RESTART_CLEARS = ("the state file is unreadable", "Deliver is not finished",
+                  "a pipeline worker is running", "no summary record for a ready run")
+
+
+def restart_clears(reasons) -> bool:
+    """True when starting the review again can clear every one of ``reasons``
+    (``publish_ready``'s); False when any of them is a dead end."""
+    return all(any(str(r).startswith(p) for p in RESTART_CLEARS) for r in reasons)
+
+
 def publish_ready(ctx) -> list[str]:
     """[] when Publish may run; else every reason it may not.
 
@@ -194,7 +212,7 @@ def publish_ready(ctx) -> list[str]:
         elif pipeline_steps.check_identity(check) != res.get("check_sha256"):
             reasons.append("the check record is not the clean check Deliver started from")
         if pipeline_steps.checker_digest(ctx) != res.get("checker_digest"):
-            reasons.append("the checker code changed after the clean check")
+            reasons.append(CHECKER_CHANGED)
 
     render = _rec(ctx, "render")
     rres = render.get("result") if isinstance((render or {}).get("result"), dict) else {}
@@ -420,6 +438,8 @@ def reconcile_outcome(workspace: Path, name: str, workdir: Path | None, *,
         return out("unknown", f"the state file is unreadable: {exc}")
     done = state.get("done") if isinstance(state.get("done"), dict) else None
     if done and done.get("status") == "blocked":
+        if done.get("continuable") is False:
+            return out("blocked", str(done.get("reason") or "blocked"), continuable=False)
         return out("blocked", str(done.get("reason") or "blocked"))
     if done and done.get("status") == "published":
         if dest.is_dir() and _delivered(dest):
