@@ -138,8 +138,8 @@ def test_stdin_cli_without_fetched_with_is_refused_by_the_barrier(
     gate refuses, and the barrier gives the entry no EVIDENCE-WEB."""
     import io
     import json
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent
-                           / "skills" / "philosophy-research" / "scripts"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent
+                                    / "skills" / "philosophy-research" / "scripts"))
     import fetch_web as fw
     monkeypatch.setattr(sys, "stdin", io.StringIO(
         _TITLE + ". " + "word " * 100 + _SPAN))
@@ -156,7 +156,7 @@ def test_stdin_cli_without_fetched_with_is_refused_by_the_barrier(
     # Through the barrier's web gate (network stubbed): no EVIDENCE-WEB, the
     # refusal is bucketed, and the entry falls to whatever tier its other
     # conditions earn (here none: EVIDENCE-NONE).
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
     import test_evidence_barrier as teb
     eb_mod = teb._stub_net(monkeypatch)
     rd = teb._web_review(tmp_path / "barrier", capture=cap)
@@ -164,6 +164,26 @@ def test_stdin_cli_without_fetched_with_is_refused_by_the_barrier(
     assert "EVIDENCE-WEB" not in list(outputs.values())[0]
     assert report["stamps"]["literature-domain-1.bib"]["k"] == "EVIDENCE-NONE"
     assert report["web_sources"]["capture_rejected"]["unverified_fetcher"] == [
+        "literature-domain-1.bib:k"]
+
+    # The same refused capture on an entry whose other existence conditions
+    # hold (an api_matched DOI): the web gate adds nothing, takes nothing away.
+    doi_entry = teb._WEB_ENTRY.replace(
+        "  year = {2008},", "  year = {2008},\n  doi = {10.1000/xyz123},")
+    rd2 = tmp_path / "barrier-doi"
+    teb._domain(rd2, 1, doi_entry,
+                cleaning=teb._cleaning(1, {"k": {
+                    "api_matched": True, "verified_identifier": "doi",
+                    "verified_identifier_value": "10.1000/xyz123",
+                    "entry_type": "misc"}}),
+                enrichment=teb._enrichment(1))
+    cdir = rd2 / "intermediate_files" / "web_captures"
+    cdir.mkdir(parents=True)
+    (cdir / "k.json").write_text(json.dumps(cap), encoding="utf-8")
+    report2, outputs2, _texts2 = eb_mod.run_barrier(rd2, 1)
+    assert "EVIDENCE-WEB" not in list(outputs2.values())[0]
+    assert report2["stamps"]["literature-domain-1.bib"]["k"] == "EVIDENCE-EXISTENCE"
+    assert report2["web_sources"]["capture_rejected"]["unverified_fetcher"] == [
         "literature-domain-1.bib:k"]
 
 
