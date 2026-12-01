@@ -1914,6 +1914,11 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     root = cache_root.configured_root()
     if root is not None and not root.is_absolute():
         return _refused(f"{cache_root.ENV_VAR} must be an absolute path, not {str(root)!r}")
+    try:
+        pipeline_store.lock_dir()
+    except OSError as exc:
+        return _refused(f"PhilLit's cache folder cannot be written ({exc}); set "
+                        f"{cache_root.ENV_VAR} to an absolute path the session can write")
     launch["next_wait"] = wait
     req = _read_json(w / REQUEST_PATH)
     stored_topic = req.get("topic") if isinstance(req, dict) else None

@@ -144,6 +144,25 @@ def test_start_refuses_a_wait_above_the_bash_maximum(ws, home):
     assert data["step_timeout_ms"] == 680000
 
 
+@posix_only
+def test_start_refuses_an_unwritable_cache_root(ws, home, tmp_path, monkeypatch):
+    """The service's first failure: a read-only folder for the locks."""
+    if os.geteuid() == 0:
+        pytest.skip("root writes through read-only folders")
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o500)
+    monkeypatch.setattr(ps, "LOCK_DIR", None)
+    try:
+        w = ws / "reviews" / NAME
+        data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                            env_extra={"PHILLIT_CACHE_DIR": str(ro / "cache")}))
+        assert data["status"] == "refused" and "PHILLIT_CACHE_DIR" in data["error"]
+        assert "owner" not in state(w)
+    finally:
+        ro.chmod(0o700)
+
+
 def test_start_refuses_a_relative_cache_root(ws, home):
     w = ws / "reviews" / NAME
     data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
@@ -637,11 +656,17 @@ def test_stored_next_wait_falls_back_to_the_default(launch, expected):
 
 
 def test_next_waits_as_long_as_start_stored(ws, home, monkeypatch):
-    """With no timeout given, next waits the stored wait, not the default."""
+    """With no timeout given, next waits the wait start stored, not the
+    default: a worker that makes no progress holds the call that long."""
+    monkeypatch.setattr(pl, "NEXT_WAIT_RANGE", (0, 7200))
     w = ws / "reviews" / NAME
     data = one_line(cli(ws, home, "start", w, "--topic", "t", *START))
-    seen = []
-    monkeypatch.setattr(pl, "stored_next_wait", lambda s: seen.append(s) or 0.2)
+    st = state(w)
+    st["launch"]["next_wait"] = 0.6
+    ps.Store(w).save_state(st)
+    monkeypatch.setattr(pl.pipeline_worker, "worker_running", lambda workdir: True)
+    began = time.monotonic()
     reply = pl.cmd_next(w, data["run"], 0, ensure=lambda *a, **k: "running", poll=0.01)
-    assert seen and seen[0]["owner"] == data["run"]
-    assert reply["action"] in ("wait", "agents")
+    elapsed = time.monotonic() - began
+    assert reply["action"] == "wait"
+    assert 0.6 <= elapsed < 0.6 + 2.0, elapsed
