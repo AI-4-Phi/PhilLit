@@ -122,8 +122,74 @@ def test_script_capture_with_non_2xx_status_fails_on_status_not_length():
 
 def test_stdin_capture_has_no_status_and_is_not_status_checked():
     cap = _cap(provenance="agent", http_status=None, title="",
+               fetched_with="mcp__fetch__fetch",
                text=_TITLE + ". " + "word " * 100 + _SPAN)
     assert wv.check_capture(cap, "https://a.example/x", _TITLE, _SPAN) == (True, "ok")
+
+
+def _agent_cap(**kw):
+    return _cap(provenance="agent", http_status=None, title="",
+                text=_TITLE + ". " + "word " * 100 + _SPAN, **kw)
+
+
+def test_stdin_cli_without_fetched_with_is_refused_by_the_barrier(
+        tmp_path, monkeypatch):
+    """The real CLI path: --stdin with no --fetched-with writes a capture the
+    gate refuses, and the barrier gives the entry no EVIDENCE-WEB."""
+    import io
+    import json
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent
+                           / "skills" / "philosophy-research" / "scripts"))
+    import fetch_web as fw
+    monkeypatch.setattr(sys, "stdin", io.StringIO(
+        _TITLE + ". " + "word " * 100 + _SPAN))
+    monkeypatch.setattr(sys, "argv", [
+        "fetch_web.py", "--stdin", "--url", "https://a.example/x",
+        "--citekey", "k", "--review-dir", str(tmp_path)])
+    assert fw.main() == 0
+    cap = json.loads((tmp_path / "intermediate_files" / "web_captures"
+                      / "k.json").read_text(encoding="utf-8"))
+    assert "fetched_with" not in cap
+    assert wv.check_capture(cap, "https://a.example/x", _TITLE, _SPAN) == (
+        False, "unverified_fetcher")
+
+    # Through the barrier's web gate (network stubbed): no EVIDENCE-WEB, the
+    # refusal is bucketed, and the entry falls to whatever tier its other
+    # conditions earn (here none: EVIDENCE-NONE).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_evidence_barrier as teb
+    eb_mod = teb._stub_net(monkeypatch)
+    rd = teb._web_review(tmp_path / "barrier", capture=cap)
+    report, outputs, _texts = eb_mod.run_barrier(rd, 1)
+    assert "EVIDENCE-WEB" not in list(outputs.values())[0]
+    assert report["stamps"]["literature-domain-1.bib"]["k"] == "EVIDENCE-NONE"
+    assert report["web_sources"]["capture_rejected"]["unverified_fetcher"] == [
+        "literature-domain-1.bib:k"]
+
+
+def test_stdin_with_verbatim_tool_passes_the_provenance_gate():
+    for tool in sorted(wv.VERBATIM_FETCHERS):
+        ok, why = wv.check_capture(_agent_cap(fetched_with=tool),
+                                   "https://a.example/x", _TITLE, _SPAN)
+        assert (ok, why) == (True, "ok"), tool
+
+
+def test_webfetch_named_is_refused():
+    for tool in ("WebFetch", "", None):
+        ok, why = wv.check_capture(_agent_cap(fetched_with=tool),
+                                   "https://a.example/x", _TITLE, _SPAN)
+        assert (ok, why) == (False, "unverified_fetcher"), tool
+
+
+def test_the_fetcher_check_runs_before_the_status_branch_and_spares_scripts():
+    assert wv.VERBATIM_FETCHERS == frozenset(
+        {"mcp__fetch__fetch", "mcp__fetch-doc__fetch_document"})
+    # a script capture never carries fetched_with and is unaffected
+    assert wv.check_capture(_cap(), "https://a.example/x", _TITLE, _SPAN) == (True, "ok")
+    # an unrecognized provenance is still status-checked, not fetcher-checked
+    ok, why = wv.check_capture(_cap(provenance="handwritten", http_status=None),
+                               "https://a.example/x", _TITLE, _SPAN)
+    assert (ok, why) == (False, "bad_status")
 
 
 def test_an_unrecognized_provenance_is_still_status_checked():

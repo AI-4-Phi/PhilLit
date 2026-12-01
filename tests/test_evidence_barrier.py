@@ -2496,7 +2496,8 @@ def test_no_existence_is_its_own_bucket(tmp_path, monkeypatch):
 
 def test_agent_provenance_is_counted_separately(tmp_path, monkeypatch):
     eb_mod = _stub_net(monkeypatch)
-    cap = dict(_WEB_CAPTURE, provenance="agent", http_status=None)
+    cap = dict(_WEB_CAPTURE, provenance="agent", http_status=None,
+               fetched_with="mcp__fetch__fetch")
     rd = _web_review(tmp_path, capture=cap)
     report, _, _texts = eb_mod.run_barrier(rd, 1)
     assert report["web_sources"]["gate_passed"] == {"script": 0, "agent": 1}

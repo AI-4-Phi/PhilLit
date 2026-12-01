@@ -54,6 +54,11 @@ MIN_TEXT_CHARS = 200
 MIN_SPAN_WORDS = 6      # floor: a 2-word "span" proves nothing
 MAX_SPAN_WORDS = 40
 MAX_SPANS = 2
+# Tools whose output is the page text itself, not a model's rendering of it.
+# An agent capture (fetch_web.py --stdin) names its tool in `fetched_with`;
+# anything else (WebFetch, a missing name) is a summary the spans cannot be
+# grounded in.
+VERBATIM_FETCHERS = frozenset({"mcp__fetch__fetch", "mcp__fetch-doc__fetch_document"})
 
 # Versioned negative signatures. Incomplete BY DESIGN -- it only has to cover
 # the few dominant interstitial providers; the title anchor catches the rest.
@@ -255,6 +260,13 @@ def check_capture(capture: dict | None, entry_url: str, title: str,
     if want not in {normalize_url(capture.get("url") or ""),
                     normalize_url(capture.get("final_url") or "")}:
         return False, "url_mismatch"
+
+    # 1b. Fetcher -- an agent capture must come from a verbatim fetcher. Before
+    #     the status branch (agent captures skip it). Script captures never
+    #     carry `fetched_with` and are unaffected.
+    if (capture.get("provenance") or "script") == "agent" and \
+            capture.get("fetched_with") not in VERBATIM_FETCHERS:
+        return False, "unverified_fetcher"
 
     # 2. Status -- everything EXCEPT an explicit agent capture. A scripted
     #    fetch of a WAF challenge page records its 403 and must not pass on
