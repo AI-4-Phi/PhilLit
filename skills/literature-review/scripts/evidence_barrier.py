@@ -347,6 +347,7 @@ UNTIL_TAIL_SECONDS = 270.0
 UNTIL_METADATA_SECONDS = 120.0
 UNTIL_WEB_SECONDS = 75.0
 UNTIL_FULLTEXT_SECONDS = 30.0
+UNTIL_FETCH_SHARE = 0.4
 
 
 def _until_monotonic(until: float | None) -> float | None:
@@ -1329,8 +1330,11 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
 
     fetch_deadline = None
     if stop is not None:
-        fetch_deadline = max(0.0, min(rc.PASS_DEADLINE_SECONDS,
-                                      _before(stop, UNTIL_TAIL_SECONDS) - time.monotonic()))
+        # At most UNTIL_FETCH_SHARE of the window before the tail: a slow
+        # SEP/IEP fetch must not leave corroboration, the tier that matters
+        # more, no time at all.
+        window = _before(stop, UNTIL_TAIL_SECONDS) - time.monotonic()
+        fetch_deadline = max(0.0, min(rc.PASS_DEADLINE_SECONDS, UNTIL_FETCH_SHARE * window))
     if fetch_deadline is None:
         articles, failed = rc.fetch_articles(slug_union, debug=debug)
     else:

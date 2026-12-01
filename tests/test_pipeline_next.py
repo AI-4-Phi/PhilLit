@@ -1036,3 +1036,15 @@ def test_escalation_blocks_when_even_a_fresh_call_leaves_too_little(review, monk
         r = nxt(w, run, settled, ensure, timeout=60.0)
     assert r["action"] == "done" and "barrier" not in steps.calls
     assert "PHILLIT_NEXT_WAIT" in state(w)["done"]["reason"]
+
+
+
+def test_the_barrier_floor_leaves_corroboration_time_after_the_tail():
+    """The service's triage: the floor and the barrier's tail live in two
+    files; at a long wait the floor must leave 300 s before the tail."""
+    sys.path.insert(0, str(Path(pl.__file__).parent))
+    import evidence_barrier as eb  # noqa: PLC0415
+    assert pl.BARRIER_FULL_FLOOR >= eb.UNTIL_TAIL_SECONDS + pl.UNTIL_MARGIN + 300
+    assert pl.step_floor("barrier", 900) == pl.BARRIER_FULL_FLOOR
+    assert pl.step_floor("barrier", 480) == pl.STEP_FLOOR["barrier"]
+    assert pl.step_floor("render", 900) == pl.STEP_FLOOR_DEFAULT
