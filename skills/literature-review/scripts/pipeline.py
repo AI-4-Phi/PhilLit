@@ -925,10 +925,26 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
 # ----------------------------------------------------------------- facts
 
 
-def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None) -> bool:
+def _barrier_plan(ctx) -> dict:
+    """``{bib: (before, after)}`` from the barrier's write plan, or {}: the
+    hashes the barrier announced just before its bib writes."""
+    data = _read_json(ctx.workdir / pipeline_steps.BARRIER_PLAN_PATH)
+    bibs = data.get("bibs") if isinstance(data, dict) else None
+    out = {}
+    for rel, v in (bibs or {}).items() if isinstance(bibs, dict) else ():
+        if isinstance(v, dict) and isinstance(v.get("before"), str) and isinstance(v.get("after"), str):
+            out[rel] = (v["before"], v["after"])
+    return out
+
+
+def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None,
+                  planned: dict | None = None) -> bool:
     """The unit has a record and every bound file still has its hash. A
     domain bib also counts as current at the hash the barrier left it at:
-    the barrier stamps the bibs by design (it runs after Research)."""
+    the barrier stamps the bibs by design (it runs after Research). So does
+    one at the hash the barrier's write plan announced for it, coming from
+    the hash this record bound (``planned``): a worker killed between the
+    barrier's bib writes and its record must not cost a new research run."""
     rec = _record(ctx, unit)
     if rec is None or not isinstance(rec.get("inputs"), dict) \
             or not isinstance(rec.get("outputs"), dict):
@@ -942,6 +958,9 @@ def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None) -> bool:
             continue
         if barrier_outputs and rel.startswith("literature-domain-") \
                 and barrier_outputs.get(rel) == now:
+            continue
+        if planned and rel.startswith("literature-domain-") \
+                and planned.get(rel) == (digest, now):
             continue
         return False
     return True
@@ -1013,9 +1032,10 @@ def gather_facts(ctx, state: dict) -> Facts:
     barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
         barrier_rec.get("outputs"), dict) else None
     research_ok, thin = set(), set()
+    planned = _barrier_plan(ctx)
     for n in domains:
         unit = f"research-{n}"
-        if _unit_current(ctx, unit, barrier_out):
+        if _unit_current(ctx, unit, barrier_out, planned):
             research_ok.add(n)
             if _int(_result(_record(ctx, unit)).get("entries"), THIN_BIB_ENTRIES) < THIN_BIB_ENTRIES:
                 thin.add(n)
@@ -1419,10 +1439,11 @@ def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target
         barrier_rec = _record(ctx, "barrier")
         barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
             barrier_rec.get("outputs"), dict) else None
+        planned = _barrier_plan(ctx)
         for unit in list(attempts):
             if _record(ctx, unit) is None:
                 attempts[unit] = 0
-            elif not delivering and not _unit_current(ctx, unit, barrier_out):
+            elif not delivering and not _unit_current(ctx, unit, barrier_out, planned):
                 # A stale record is redone: drop it, and the limit starts again.
                 store.drop_record(unit)
                 attempts[unit] = 0

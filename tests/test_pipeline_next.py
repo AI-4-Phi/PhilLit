@@ -953,3 +953,27 @@ def test_step_args_carry_until_only_when_call_bound(review, monkeypatch):
     assert pl._step_args(ctx, st_, facts, "barrier")["until"] == 1_000_000.0 - pl.UNTIL_MARGIN
     monkeypatch.setenv("PHILLIT_CALL_BOUND", "0")
     assert pl._step_args(ctx, st_, facts, "barrier")["until"] is None
+
+
+def test_a_bib_at_the_barriers_planned_hash_keeps_its_research_unit_current(review):
+    """PL-55 / the service's finding: a worker killed after the barrier wrote
+    a domain bib but before its record must not cost a new research run."""
+    w, ws, run = review
+    ctx = fake_ctx(w, ws)
+    bib = w / "literature-domain-1.bib"
+    bib.write_text("@article{a,\n  title = {T}\n}\n", encoding="utf-8")
+    h0 = ps.sha256_file(bib)
+    ctx.store.write_record("research-1", inputs={}, outputs={"literature-domain-1.bib": h0},
+                           result={})
+    bib.write_text("@article{a,\n  title = {T},\n  keywords = {EVIDENCE-NONE}\n}\n",
+                   encoding="utf-8")
+    h1 = ps.sha256_file(bib)
+    assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    plan = w / "intermediate_files" / "json" / "barrier_writes.json"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(json.dumps({"version": 1, "bibs": {
+        "literature-domain-1.bib": {"before": h0, "after": h1}}}), encoding="utf-8")
+    assert pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    plan.write_text(json.dumps({"version": 1, "bibs": {
+        "literature-domain-1.bib": {"before": "other", "after": h1}}}), encoding="utf-8")
+    assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))

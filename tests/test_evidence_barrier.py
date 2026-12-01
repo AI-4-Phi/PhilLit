@@ -5186,7 +5186,8 @@ def test_texts_are_written_before_the_report(tmp_path, monkeypatch):
     monkeypatch.setattr(eb_mod, "_atomic_write",
                         lambda p, c: (order.append(Path(p).name), real_atomic(p, c)))
     assert eb_mod.execute(rd, 1) == 0
-    assert order[:3] == [f"{slug}.txt", "evidence_report.json", "literature-domain-1.bib"]
+    assert order[:4] == [f"{slug}.txt", "evidence_report.json", "barrier_writes.json",
+                         "literature-domain-1.bib"]
 
 
 def test_a_rerun_rewrites_no_unchanged_text_and_keeps_the_tier(tmp_path, monkeypatch):
@@ -5449,3 +5450,20 @@ def test_a_core_outage_leaves_the_other_sources_attesting(tmp_path, monkeypatch)
     assert report["abstract_sources"]["core"]["stopped"] is True
     assert report["abstract_sources"]["core"]["stopped_after_probes"] == 3
     assert report["abstract_sources"]["s2"]["answers"] == 5
+
+
+def test_the_write_plan_names_the_bytes_the_barrier_writes(tmp_path, monkeypatch):
+    """PL-55: the plan written before the bib writes holds each bib's hash
+    before and the hash of the bytes then written, so the pipeline can tell
+    a barrier-stamped bib from a changed one after a kill."""
+    import hashlib
+    eb_mod = _barrier(monkeypatch)
+    _multi_candidate_domain(tmp_path, ["a2020"])
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), [])
+    bib = tmp_path / "literature-domain-1.bib"
+    before = hashlib.sha256(bib.read_bytes()).hexdigest()
+    assert eb_mod.execute(tmp_path, 1) == 0
+    plan = json.loads((tmp_path / "intermediate_files" / "json" / "barrier_writes.json")
+                      .read_text(encoding="utf-8"))
+    assert plan["bibs"]["literature-domain-1.bib"] == {
+        "before": before, "after": hashlib.sha256(bib.read_bytes()).hexdigest()}

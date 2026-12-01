@@ -2135,6 +2135,40 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
     return report, outputs, text_outputs
 
 
+BARRIER_PLAN_NAME = "barrier_writes.json"
+
+
+def _file_sha256(path: Path) -> str:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return "missing"
+
+
+def _write_plan(ijson: Path, outputs: dict) -> None:
+    """Before the bib writes: each domain bib's hash now and the hash it is
+    about to have (PL-55). A worker killed between the writes and the
+    pipeline's barrier record leaves stamped bibs with no record; without
+    this, the restarted pipeline reads those research units as stale and
+    issues the researchers again. With it, a bib at its planned hash, coming
+    from the hash its research record bound, still counts as current, and
+    the barrier simply runs again. The "after" hash is of the bytes
+    `_atomic_write` will write: text mode turns each newline into
+    os.linesep.
+
+    Accepted residual: a kill between one bib's write and its ledger
+    re-point leaves that ledger bound to the old text, so the next run
+    rejects it and that domain runs degraded. The window is one file write
+    long, and on a call-bound host the writes start at least 30 s before
+    the call ends (UNTIL_FULLTEXT_SECONDS)."""
+    plan = {"version": 1, "bibs": {
+        Path(path).name: {"before": _file_sha256(path),
+                          "after": hashlib.sha256(
+                              content.replace("\n", os.linesep).encode("utf-8")).hexdigest()}
+        for path, content in outputs.items()}}
+    _atomic_write(ijson / BARRIER_PLAN_NAME, json.dumps(plan))
+
+
 def _atomic_write(path: Path, content: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(content, encoding="utf-8")
@@ -2362,6 +2396,7 @@ def execute(review_dir: Path, n_domains: int, debug: bool = False,
         _atomic_write(report_path, json.dumps(report, indent=2))
         if report["status"] != "failed":
             repoint_warnings = []
+            _write_plan(ijson, outputs)
             for path, content in outputs.items():  # report first, bibs second
                 _atomic_write(path, content)
                 # Per domain, immediately after ITS bib lands -- not after the
