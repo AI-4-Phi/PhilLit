@@ -660,8 +660,10 @@ def _abstract_cut_sentence(ac: dict, stopped=()) -> str | None:
         text = (f"The abstract check stopped asking {' and '.join(shown)} after repeated "
                 f"connection failures; {failed} entries no other source could confirm stay "
                 "citable, without claims about what they argue.")
-        text += (f" Check {' and '.join(keys)} and the service's status before the next review."
-                 if keys else " Check the service's status before the next review.")
+        status = " and ".join(f"{n}'s status" for n in shown)
+        text += (f" For whoever runs PhilLit: check {' and '.join(keys)} and {status} before "
+                 "the next review." if keys else
+                 f" For whoever runs PhilLit: check {status} before the next review.")
         parts.append(text)
     deadline = ac.get("corroboration_deadline") or 0
     errors = ac.get("probe_error") or 0

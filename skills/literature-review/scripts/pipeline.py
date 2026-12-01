@@ -441,6 +441,20 @@ CALL_BOUND_ENV = "PHILLIT_CALL_BOUND"
 # 6 s or less.
 STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0}
 STEP_FLOOR_DEFAULT = 30.0
+# With a longer wait the barrier asks for more: its tail
+# (evidence_barrier.UNTIL_TAIL_SECONDS, 270 s) plus UNTIL_MARGIN plus 300 s
+# of article fetch, heals and corroboration, but never more than a fresh
+# call leaves (the wait minus 60 s). So at a 900 s wait a barrier after a
+# long gap pass yields to a fresh call instead of running with a fifth of
+# the window. A test ties this to the barrier's tail.
+BARRIER_FULL_FLOOR = 600.0
+
+
+def step_floor(step: str, wait: float) -> float:
+    """Seconds of the call ``step`` needs left to start (call-bound only)."""
+    if step == "barrier":
+        return max(STEP_FLOOR["barrier"], min(BARRIER_FULL_FLOOR, wait - 60.0))
+    return STEP_FLOOR.get(step, STEP_FLOOR_DEFAULT)
 # The long steps get ``--until`` = the call's end minus this.
 UNTIL_MARGIN = 30.0
 # The least wait ``start`` accepts on a call-bound host: the barrier's floor
@@ -1327,12 +1341,13 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
             if ends is not None and call_bound():
                 left = ends - time.time()
                 streak = state.get("yield_streak") if isinstance(state.get("yield_streak"), dict) else {}
-                short = left < STEP_FLOOR.get(d.step, STEP_FLOOR_DEFAULT)
+                short = left < step_floor(d.step, stored_next_wait(state))
                 if short and _int(streak.get(d.step)) >= MAX_YIELDS and left < ESCALATE_MIN_SECONDS:
-                    d = _blocked(d.phase, f"The {d.step} step needs more of each `next` call "
-                                          f"than this host leaves ({int(left)} s left after "
-                                          f"{MAX_YIELDS} fresh calls); raise {NEXT_WAIT_ENV} "
-                                          "and the Bash tool's timeout to match.")
+                    d = _blocked(d.phase, f"The {d.step} step needs more time per pipeline "
+                                          f"call than this computer allows ({int(left)} s "
+                                          f"left after {MAX_YIELDS} fresh calls). Host setting: "
+                                          f"raise {NEXT_WAIT_ENV} and the Bash tool's timeout "
+                                          "to match.")
                     state["done"] = {"status": "blocked", "reason": d.reason, "phase": d.phase}
                     state["worker_active"] = False
                     store.save_state(state)

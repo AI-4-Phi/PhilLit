@@ -5521,3 +5521,20 @@ def test_an_until_already_spent_starts_no_heal_and_grants_no_tier(tmp_path, monk
     assert report["heal_deadline"]["literature-domain-1.bib"] == ["pasq2019"]
     out = (tmp_path / "literature-domain-1.bib").read_text(encoding="utf-8")
     assert "EVIDENCE-ABSTRACT" not in out and true_text not in out
+
+
+def test_the_article_fetch_gets_only_its_share_of_the_window(tmp_path, monkeypatch):
+    """A slow SEP/IEP fetch must not take the whole window before the tail."""
+    import time as _t
+    eb_mod = _barrier(monkeypatch)
+    _multi_candidate_domain(tmp_path, ["a2020"])
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), [])
+    seen = {}
+
+    def _fetch(union, debug=False, deadline_seconds=None):
+        seen["d"] = deadline_seconds
+        return ({}, [])
+    monkeypatch.setattr(eb_mod.rc, "fetch_articles", _fetch)
+    assert eb_mod.execute(tmp_path, 1, until=_t.time() + 1000) == 0
+    window = 1000 - eb_mod.UNTIL_TAIL_SECONDS
+    assert 0 < seen["d"] <= eb_mod.UNTIL_FETCH_SHARE * window + 1
