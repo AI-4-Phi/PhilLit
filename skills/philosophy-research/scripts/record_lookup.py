@@ -153,8 +153,9 @@ def s2_record(paper_id: str) -> Optional[dict]:
 
 
 def openalex_record(work_id_or_doi: str) -> Optional[dict]:
-    """OpenAlex record by work id (W...) or DOI."""
-    work_id_or_doi = work_id_or_doi.strip()
+    """OpenAlex record by work id (W...) or DOI (bare, doi: or doi.org URL)."""
+    # _clean_doi leaves W ids and openalex.org URLs unchanged.
+    work_id_or_doi = _clean_doi(work_id_or_doi)
 
     def fetch():
         return search_openalex.get_work_by_id(
@@ -290,6 +291,9 @@ def title_search(title: str, year: Optional[str] = None,
     A source that cannot be asked is skipped while others answered; if nothing
     was found and any source was unavailable, the first unavailability is
     raised, because an empty list would wrongly read as "no such work".
+    A CrossRef outage is skipped when other sources answered, so callers that
+    must know whether CrossRef itself had the work (source_only) query
+    crossref_search separately.
     [] means every source answered and none had a candidate.
     """
     def crossref():

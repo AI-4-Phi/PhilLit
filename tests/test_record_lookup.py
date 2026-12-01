@@ -163,6 +163,24 @@ def test_openalex_record(monkeypatch):
     assert rl.openalex_record("W1") is None
 
 
+@pytest.mark.parametrize("given,passed", [
+    ("https://doi.org/10.2307/2024717", "10.2307/2024717"),
+    ("doi:10.2307/2024717", "10.2307/2024717"),
+    ("W123", "W123"),
+    ("https://openalex.org/W123", "https://openalex.org/W123"),
+])
+def test_openalex_record_normalises_doi_urls(monkeypatch, given, passed):
+    seen = {}
+
+    def fake(work_id, email, limiter, backoff, debug=False):
+        seen["id"] = work_id
+        return RECORD
+
+    monkeypatch.setattr(search_openalex, "get_work_by_id", fake)
+    assert rl.openalex_record(given) == RECORD
+    assert seen["id"] == passed
+
+
 def test_crossref_by_doi_normalises_and_uses_mailto(monkeypatch):
     seen = {}
 
