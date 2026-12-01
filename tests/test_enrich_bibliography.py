@@ -2105,11 +2105,12 @@ def test_a_dead_source_is_stopped_after_its_own_streak():
     import enrich_bibliography as eb
     health = eb.SourceHealth()
     core_only = _fields(abstract_source="core", doi=None)
-    for _ in range(3):
+    for n in range(3):
         outcome, _, calls = _corroborate_with_health(
             health, core_only, core=(("transport", None),))
         assert outcome == "transport_failed"
-        assert calls == ["core", "core"]       # the probe and its one retry
+        # the probe and its one retry, then no retry once the streak began
+        assert calls == (["core", "core"] if n == 0 else ["core"])
     assert health.is_stopped("core")
     outcome, _, calls = _corroborate_with_health(
         health, core_only, core=(("transport", None),))

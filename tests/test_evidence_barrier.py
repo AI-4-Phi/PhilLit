@@ -4024,7 +4024,6 @@ def test_an_until_already_spent_fails_every_pass_closed(tmp_path, monkeypatch):
     calls = []
     _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
     seen = {}
-    real = eb_mod.rc.fetch_articles
 
     def _fetch(union, debug=False, deadline_seconds=None):
         seen["deadline"] = deadline_seconds
@@ -4037,8 +4036,7 @@ def test_an_until_already_spent_fails_every_pass_closed(tmp_path, monkeypatch):
     assert calls == []
     assert [buckets[k]["outcome"] for k in keys] == ["corroboration_deadline"] * 2
     assert seen["deadline"] == 0.0
-    assert report["status"] in ("complete", "degraded")
-    assert real is not None
+    assert report["status"] == "complete"       # no article to cut in this fixture
 
 
 def test_without_until_the_article_fetch_keeps_its_own_bound(tmp_path, monkeypatch):
@@ -5444,7 +5442,7 @@ def test_a_core_outage_leaves_the_other_sources_attesting(tmp_path, monkeypatch)
     buckets = report["abstract_corroboration"]["literature-domain-1.bib"]
     assert [buckets[k]["outcome"] for k in keys] == (
         ["transport_failed"] * 4 + ["corroborated"] * 5)
-    assert len(core_calls) == 6               # three probes, each retried once
+    assert len(core_calls) == 4               # 2 + 1 + 1: no retry once failing
     stamps = report["stamps"]["literature-domain-1.bib"]
     assert all(stamps[k] == "EVIDENCE-ABSTRACT" for k in keys[4:])
     assert report["abstract_sources"]["core"]["stopped"] is True
@@ -5465,5 +5463,14 @@ def test_the_write_plan_names_the_bytes_the_barrier_writes(tmp_path, monkeypatch
     assert eb_mod.execute(tmp_path, 1) == 0
     plan = json.loads((tmp_path / "intermediate_files" / "pipeline" / "barrier_writes.json")
                       .read_text(encoding="utf-8"))
-    assert plan["bibs"]["literature-domain-1.bib"] == {
-        "before": before, "after": hashlib.sha256(bib.read_bytes()).hexdigest()}
+    assert plan["version"] == 2
+    assert plan["bibs"]["literature-domain-1.bib"] == [
+        [before, hashlib.sha256(bib.read_bytes()).hexdigest()]]
+    # A second run appends its own pair, so a kill during it still links the
+    # research record's hash to the bytes on disk.
+    once = hashlib.sha256(bib.read_bytes()).hexdigest()
+    assert eb_mod.execute(tmp_path, 1) == 0
+    plan = json.loads((tmp_path / "intermediate_files" / "pipeline" / "barrier_writes.json")
+                      .read_text(encoding="utf-8"))
+    chain = plan["bibs"]["literature-domain-1.bib"]
+    assert chain[0] == [before, once] and chain[-1][0] == once

@@ -971,9 +971,49 @@ def test_a_bib_at_the_barriers_planned_hash_keeps_its_research_unit_current(revi
     assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
     plan = w / "intermediate_files" / "pipeline" / "barrier_writes.json"
     plan.parent.mkdir(parents=True, exist_ok=True)
-    plan.write_text(json.dumps({"version": 1, "bibs": {
-        "literature-domain-1.bib": {"before": h0, "after": h1}}}), encoding="utf-8")
+    plan.write_text(json.dumps({"version": 2, "bibs": {
+        "literature-domain-1.bib": [[h0, h1]]}}), encoding="utf-8")
     assert pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
-    plan.write_text(json.dumps({"version": 1, "bibs": {
-        "literature-domain-1.bib": {"before": "other", "after": h1}}}), encoding="utf-8")
+    plan.write_text(json.dumps({"version": 2, "bibs": {
+        "literature-domain-1.bib": [["other", h1]]}}), encoding="utf-8")
     assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    # a second barrier run killed mid-write: h0 -> h1 -> h2 still links
+    plan.write_text(json.dumps({"version": 2, "bibs": {
+        "literature-domain-1.bib": [[h0, h1], [h1, "h2"]]}}), encoding="utf-8")
+    assert pl._planned_from(pl._barrier_plan(ctx)["literature-domain-1.bib"], h0, "h2")
+    assert not pl._planned_from([["a", "b"], ["b", "a"]], "a", "c")   # a cycle ends
+
+
+
+def test_a_step_that_yielded_twice_runs_anyway(review, monkeypatch):
+    """A call whose own overhead always leaves less than the floor must not
+    stall the review: after MAX_YIELDS yields in a row the step runs,
+    bounded by --until."""
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _to_evidence(review, ensure, agents)
+    for _ in range(pl.MAX_YIELDS):
+        r = nxt(w, run, settled, ensure, timeout=300.0)
+        assert r["action"] == "wait" and "barrier" not in steps.calls
+    r = nxt(w, run, settled, ensure, timeout=300.0)
+    assert "barrier" in steps.calls
+    assert "yield_streak" not in state(w)
+
+
+def test_until_reaches_the_scripts_argv(review):
+    """The real steps put --until on the gaps and barrier command lines."""
+    w, ws, run = review
+    from pipeline_harness import ScriptSim  # noqa: PLC0415
+    import pipeline_steps as st  # noqa: PLC0415
+    runner = ScriptSim(w)
+    ctx = st.Ctx(workdir=w, workspace=ws, name=NAME, store=ps.Store(w),
+                 scripts=Path(st.__file__).parent, run=runner)
+    st.step_gaps(ctx, 1, until=1234.5)
+    st.step_barrier(ctx, 1, until=1234.5)
+    for argv in runner.argvs[:2]:
+        assert argv[-2:] == ["--until", "1234.500"]
+    st.step_gaps(ctx, 1)
+    assert "--until" not in runner.argvs[-1]

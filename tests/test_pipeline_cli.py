@@ -699,4 +699,4 @@ def test_a_call_bound_start_refuses_a_short_wait(ws, home, monkeypatch):
     monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
     monkeypatch.setenv("PHILLIT_NEXT_WAIT", "300")
     out = pl.cmd_start(w, topic="t", wrapper="bash x", agent_prefix="p:", skill_name="p:s")
-    assert out["status"] == "refused" and "450" in out["error"]
+    assert out["status"] == "refused" and str(pl.CALL_BOUND_MIN_WAIT) in out["error"]

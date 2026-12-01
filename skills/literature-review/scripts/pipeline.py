@@ -444,8 +444,13 @@ STEP_FLOOR_DEFAULT = 30.0
 # The long steps get ``--until`` = the call's end minus this.
 UNTIL_MARGIN = 30.0
 # The least wait ``start`` accepts on a call-bound host: the barrier's floor
-# plus the margin, so the barrier fits a fresh call.
-CALL_BOUND_MIN_WAIT = 450
+# plus 60 s for the call's own work before the step (start-up, spawn,
+# gathering the facts), so the barrier fits a fresh call.
+CALL_BOUND_MIN_WAIT = 480
+# A step that yielded this many calls in a row runs anyway, bounded by
+# --until: a call whose own overhead always leaves less than the floor must
+# not stall the review on endless yields.
+MAX_YIELDS = 2
 EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
                     "intermediate_files/pipeline/steps/")
 SUPERSEDED = {"action": "superseded"}
@@ -926,15 +931,31 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
 
 
 def _barrier_plan(ctx) -> dict:
-    """``{bib: (before, after)}`` from the barrier's write plan, or {}: the
-    hashes the barrier announced just before its bib writes."""
+    """``{bib: [(before, after), ...]}`` from the barrier's write plan, or {}:
+    the hashes each barrier run announced just before its bib writes."""
     data = _read_json(ctx.workdir / pipeline_steps.BARRIER_PLAN_PATH)
-    bibs = data.get("bibs") if isinstance(data, dict) else None
+    bibs = data.get("bibs") if isinstance(data, dict) and data.get("version") == 2 else None
     out = {}
-    for rel, v in (bibs or {}).items() if isinstance(bibs, dict) else ():
-        if isinstance(v, dict) and isinstance(v.get("before"), str) and isinstance(v.get("after"), str):
-            out[rel] = (v["before"], v["after"])
+    for rel, chain in (bibs or {}).items() if isinstance(bibs, dict) else ():
+        if isinstance(chain, list):
+            out[rel] = [(p[0], p[1]) for p in chain
+                        if isinstance(p, list) and len(p) == 2
+                        and isinstance(p[0], str) and isinstance(p[1], str)]
     return out
+
+
+def _planned_from(chain, start: str, end: str) -> bool:
+    """Does the plan's chain of barrier writes lead from ``start`` to ``end``?"""
+    seen, cur = set(), start
+    while cur not in seen:
+        seen.add(cur)
+        nxt = [a for b, a in chain if b == cur and a not in seen]
+        if end in nxt:
+            return True
+        if not nxt:
+            return False
+        cur = nxt[-1]
+    return False
 
 
 def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None,
@@ -960,7 +981,7 @@ def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None,
                 and barrier_outputs.get(rel) == now:
             continue
         if planned and rel.startswith("literature-domain-") \
-                and planned.get(rel) == (digest, now):
+                and _planned_from(planned.get(rel) or [], digest, now):
             continue
         return False
     return True
@@ -1300,17 +1321,21 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
             ends = _call_ends_at(state)
             if ends is not None and call_bound():
                 left = ends - time.time()
-                if left < STEP_FLOOR.get(d.step, STEP_FLOOR_DEFAULT):
+                streak = state.get("yield_streak") if isinstance(state.get("yield_streak"), dict) else {}
+                if (left < STEP_FLOOR.get(d.step, STEP_FLOOR_DEFAULT)
+                        and _int(streak.get(d.step)) < MAX_YIELDS):
                     # Yield: this step would not fit the rest of the call, and
                     # a worker killed mid-step counts as a restart. A clean
                     # exit with worker_active cleared is none; the next call
                     # starts a fresh worker with its whole wait ahead.
                     state["worker_active"] = False
                     state["yielded_at"] = ends
+                    state["yield_streak"] = {d.step: _int(streak.get(d.step)) + 1}
                     store.journal("yield", step=d.step, left=round(left, 1))
                     store.save_state(state)
                     write_progress(ctx, state)
                     return
+            state.pop("yield_streak", None)
             step = last_run = d.step
             args = _step_args(ctx, state, facts, step)
             store.journal("stage", step=step, phase=d.phase)

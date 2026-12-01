@@ -2143,6 +2143,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
 # In the pipeline's folder, which the file-tool gate guards
 # (hooks/block_ledger_write.py): the plan can make a changed bib count as current.
 BARRIER_PLAN_REL = "intermediate_files/pipeline/barrier_writes.json"
+PLAN_CHAIN_MAX = 20
 
 
 def _file_sha256(path: Path) -> str:
@@ -2163,19 +2164,31 @@ def _write_plan(ijson: Path, outputs: dict) -> None:
     `_atomic_write` will write: text mode turns each newline into
     os.linesep.
 
+    Each bib keeps the chain of (before, after) pairs of every barrier run in
+    this review folder (the last PLAN_CHAIN_MAX), so a kill during a LATER
+    barrier run still links the research record's hash, through the earlier
+    stamps, to what is on disk.
+
     Accepted residual: a kill between one bib's write and its ledger
     re-point leaves that ledger bound to the old text, so the next run
     rejects it and that domain runs degraded. The window is one file write
     long, and on a call-bound host the writes start at least 30 s before
     the call ends (UNTIL_FULLTEXT_SECONDS)."""
-    plan = {"version": 1, "bibs": {
-        Path(path).name: {"before": _file_sha256(path),
-                          "after": hashlib.sha256(
-                              content.replace("\n", os.linesep).encode("utf-8")).hexdigest()}
-        for path, content in outputs.items()}}
     path = ijson.parent.parent / BARRIER_PLAN_REL
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = {}
+    old_bibs = old.get("bibs") if isinstance(old, dict) and old.get("version") == 2 else {}
+    bibs = {k: [p for p in v if isinstance(p, list) and len(p) == 2]
+            for k, v in (old_bibs or {}).items() if isinstance(v, list)}
+    for out_path, content in outputs.items():
+        pair = [_file_sha256(out_path),
+                hashlib.sha256(content.replace("\n", os.linesep).encode("utf-8")).hexdigest()]
+        chain = [p for p in bibs.get(Path(out_path).name, []) if p != pair] + [pair]
+        bibs[Path(out_path).name] = chain[-PLAN_CHAIN_MAX:]
     path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(path, json.dumps(plan))
+    _atomic_write(path, json.dumps({"version": 2, "bibs": bibs}))
 
 
 def _atomic_write(path: Path, content: str) -> None:

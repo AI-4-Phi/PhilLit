@@ -458,7 +458,11 @@ def corroborate_abstract(
             saw_transport = True
             break
         started = time.monotonic()
-        for _attempt in range(2):  # one retry on transport, then give up
+        # One retry on transport, then give up; none for a source already
+        # failing (its streak has begun), so a dead source costs four
+        # requests before it is stopped, not six.
+        tries = 1 if health is not None and health.streak(source) else 2
+        for _attempt in range(tries):
             status, fetched = _probe_candidate(
                 source, get_abstract, ctx,
                 doi=doi, title=title,
@@ -534,6 +538,9 @@ class SourceHealth:
         return self._stats.setdefault(source, {
             "probes": 0, "answers": 0, "transport_failures": 0,
             "seconds": 0.0, "streak": 0, "stopped_after": None})
+
+    def streak(self, source: str) -> int:
+        return self._stats.get(source, {}).get("streak", 0)
 
     def is_stopped(self, source: str) -> bool:
         return self._stats.get(source, {}).get("stopped_after") is not None
