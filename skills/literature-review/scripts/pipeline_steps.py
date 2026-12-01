@@ -197,6 +197,117 @@ def _verbatim(rc: int, out: str, err: str) -> str:
     return "\n".join(parts) if parts else f"exit code {rc} with no output"
 
 
+# --------------------------------------------------------------------- verify
+
+VERIFY_STALL_LIMIT = 3
+
+
+def _research_verify(ctx: Ctx):
+    """``research_verify``, imported on first use from ``ctx.scripts`` (it
+    pulls in the network lookups, which no other step needs)."""
+    scripts = str(Path(ctx.scripts))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import research_verify  # noqa: PLC0415
+
+    return research_verify
+
+
+def verify_current(ctx: Ctx, n: int) -> bool:
+    """``verify-<n>`` is current: its record's files have their hashes, it
+    finished ok, and it was made by today's ``VERIFY_VERSION`` (which lives
+    in the result: an ``inputs`` entry is hashed as a path)."""
+    rv = _research_verify(ctx)
+    unit = f"verify-{n}"
+    if not ctx.store.is_current(unit):
+        return False
+    res = (ctx.store.read_record(unit) or {}).get("result") or {}
+    return res.get("step_status") == "ok" and res.get("verify_version") == rv.VERIFY_VERSION
+
+
+def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
+                lookups=None) -> StepResult:
+    """Verify every domain whose ``find-<n>`` is current and whose
+    ``verify-<n>`` is not (``research_verify.verify_domain``, in process).
+
+    A domain that resolved every candidate, with no source unavailable and
+    its inputs unchanged during the run, gets the record ``verify-<n>``
+    (inputs: every candidates round, every pointed search output, the
+    captures; outputs: the verified file and its raw files; ``result``
+    carries ``verify_version``). A domain left ``partial`` (an outage, or
+    ``until``) gets none and is retried on the next call, from its
+    checkpoint. The summary record ``verify`` is written on every call, ok
+    while domains are pending, so the worker can call the step again;
+    ``result.progress`` counts the candidates resolved by a lookup.
+    ``state["verify_stalls"]`` counts consecutive pipeline calls (at most one
+    per ``call_ends_at``) with a pending domain and no progress; at
+    ``VERIFY_STALL_LIMIT`` the step blocks. Past ``until`` only the first
+    domain with work starts a lookup. A domain
+    whose verify raised is ``crashed`` and has no record."""
+    unit = "verify"
+    ctx.store.journal("begin", unit=unit)
+    rv = _research_verify(ctx)
+    progress = 0
+    pending: list[int] = []
+    recorded: list[int] = []
+    unavailable: set[str] = set()
+    crashes: list[str] = []
+    attempted = False
+    for n in range(1, n_domains + 1):
+        if not ctx.store.is_current(f"find-{n}") or verify_current(ctx, n):
+            continue
+        before = manifest(ctx.workdir, rv.domain_inputs(ctx.workdir, n))
+        try:
+            out = rv.verify_domain(ctx.workdir, n, until=until,
+                                   lookups=lookups if lookups is not None else rv.record_lookup,
+                                   allow_first=not attempted)
+        except Exception as exc:  # noqa: BLE001 - recorded, never a silent pass
+            crashes.append(f"Verify crashed on domain {n}: {type(exc).__name__}: {exc}")
+            continue
+        attempted = attempted or bool(out.get("attempted"))
+        progress += int(out.get("new") or 0)
+        unavailable.update(out.get("unavailable") or [])
+        after = manifest(ctx.workdir, rv.domain_inputs(ctx.workdir, n))
+        if out.get("status") != "ok" or out.get("unavailable") or after != before:
+            pending.append(n)
+            continue
+        ctx.store.write_record(
+            f"verify-{n}", inputs=after, outputs=manifest(ctx.workdir, out["outputs"]),
+            result={"step_status": "ok", "blocking": [],
+                    "verify_version": rv.VERIFY_VERSION, "new": out.get("new"),
+                    "records": out.get("records"), "drops": out.get("drops")})
+        ctx.store.journal("end", unit=f"verify-{n}", status="ok")
+        recorded.append(n)
+    with ctx.store.state_lock():
+        state = ctx.store.load_state()
+        stalls = int(state.get("verify_stalls") or 0)
+        call = state.get("call_ends_at")
+        if not (pending and progress == 0 and not crashes):
+            stalls = 0
+        elif call is None or call != state.get("verify_stall_call"):
+            # At most one stall per pipeline call (``call_ends_at`` is
+            # written once per ``next``): a worker that runs the step again
+            # within one call must not use up the limit in seconds.
+            stalls += 1
+            state["verify_stall_call"] = call
+        state["verify_stalls"] = stalls
+        ctx.store.save_state(state)
+    lines: dict = {}
+    if crashes:
+        lines["crash"] = list(crashes)
+        step = StepResult(status="crashed", blocking=list(crashes), lines=lines)
+    elif stalls >= VERIFY_STALL_LIMIT:
+        names = ", ".join(sorted(unavailable)) or "none"
+        reason = (f"Verify made no progress in {VERIFY_STALL_LIMIT} calls; "
+                  f"unavailable: {names}")
+        step = StepResult(status="blocked", blocking=[reason], lines=lines)
+    else:
+        step = StepResult(status="ok", blocking=[], lines=lines)
+    result = {"progress": progress, "pending": pending, "recorded": recorded,
+              "unavailable": sorted(unavailable), "verify_stalls": stalls}
+    return _finish(ctx, unit, inputs={}, outputs_rel=[], result=result, step=step)
+
+
 # ----------------------------------------------------------------------- gaps
 
 

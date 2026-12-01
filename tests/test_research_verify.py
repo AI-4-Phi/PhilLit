@@ -1,0 +1,653 @@
+"""Tests for research_verify.py (the Verify step of PL-43) and
+pipeline_steps.step_verify. Every lookup is faked: no network."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+SCRIPTS = ROOT / "skills" / "literature-review" / "scripts"
+RESEARCH = ROOT / "skills" / "philosophy-research" / "scripts"
+for _p in (str(SCRIPTS), str(RESEARCH)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import fetch_web  # noqa: E402
+import pipeline_steps as st  # noqa: E402
+import pipeline_store as ps  # noqa: E402
+import research_verify as rv  # noqa: E402
+from record_lookup import LookupUnavailable  # noqa: E402
+
+R = "intermediate_files/research"
+J = "intermediate_files/json"
+
+
+# --------------------------------------------------------------- record shapes
+
+
+def s2(pid, title, year, authors=("Jane Smith",), doi=None, venue="Mind",
+       abstract=None):
+    return {"paperId": pid, "title": title, "year": year,
+            "authors": [{"name": a, "authorId": None} for a in authors],
+            "abstract": abstract, "doi": doi, "arxivId": None, "url": None,
+            "venue": venue, "journal": {"name": venue} if venue else None,
+            "publicationTypes": ["JournalArticle"]}
+
+
+def oa(wid, title, year, authors=("Jane Smith",), doi=None, venue="Mind",
+       abstract=None):
+    return {"openalex_id": wid, "doi": doi, "title": title,
+            "authors": [{"name": a} for a in authors], "publication_year": year,
+            "abstract": abstract,
+            "source": {"name": venue, "type": "journal", "publisher": None} if venue else None,
+            "biblio": None}
+
+
+def core(cid, title, year, authors=("Jane Smith",), doi=None, abstract=None):
+    return {"core_id": cid, "doi": doi, "title": title,
+            "authors": [{"name": a} for a in authors], "year": year,
+            "abstract": abstract, "publisher": None, "journal": "Mind"}
+
+
+def cr(title, year, family="Smith", given="Jane", doi="10.1/x", kind="article",
+       container="Mind", publisher="OUP"):
+    return {"verified": True, "doi": doi, "title": title,
+            "authors": [{"family": family, "given": given}] if family else [],
+            "editors": [], "year": year, "container_title": container,
+            "series": "", "volume": "1", "issue": "2", "page": "3-4",
+            "publisher": publisher, "type": "journal-article",
+            "suggested_bibtex_type": kind}
+
+
+class Fake:
+    """Injected lookups: answers from tables; `down` names functions that
+    raise LookupUnavailable."""
+
+    def __init__(self, *, s2=None, openalex=None, core=None, cr_doi=None,
+                 cr_search=None, hits=None, down=(), abstract=(None, None)):
+        self.t = {"s2_record": s2 or {}, "openalex_record": openalex or {},
+                  "core_record": core or {}, "crossref_by_doi": cr_doi or {}}
+        self.cr_search = cr_search or {}
+        self.hits = hits or {}
+        self.down = set(down)
+        self.calls = []
+        self.abstract = abstract
+
+    def _get(self, name, key):
+        self.calls.append((name, key))
+        if name in self.down:
+            raise LookupUnavailable(name.split("_")[0], "down")
+        return self.t[name].get(key)
+
+    def s2_record(self, pid):
+        return self._get("s2_record", pid)
+
+    def openalex_record(self, wid):
+        return self._get("openalex_record", wid)
+
+    def core_record(self, cid):
+        return self._get("core_record", cid)
+
+    def crossref_by_doi(self, doi):
+        return self._get("crossref_by_doi", doi)
+
+    def crossref_search(self, title, author=None, year=None):
+        self.calls.append(("crossref_search", title))
+        if "crossref_search" in self.down:
+            raise LookupUnavailable("crossref", "down")
+        return self.cr_search.get(title)
+
+    def title_search(self, title, year=None, author=None):
+        self.calls.append(("title_search", title))
+        if "title_search" in self.down:
+            raise LookupUnavailable("s2", "down")
+        return list(self.hits.get(title, []))
+
+    def resolve_abstract(self, **kw):
+        self.calls.append(("resolve_abstract", kw.get("title")))
+        return self.abstract
+
+
+# ------------------------------------------------------------------- fixtures
+
+
+@pytest.fixture
+def workdir(tmp_path):
+    w = tmp_path / "ws" / "reviews" / "topic"
+    (w / J).mkdir(parents=True)
+    (w / R).mkdir(parents=True)
+    return w
+
+
+def search_file(w, name, records):
+    rel = f"{J}/{name}"
+    (w / rel).write_text(json.dumps({"status": "success", "source": "x", "query": "q",
+                                     "results": records, "count": len(records),
+                                     "errors": []}), encoding="utf-8")
+    return rel
+
+
+def candidates(w, cands, n=1, rnd=None):
+    name = f"candidates-{n}.json" if rnd is None else f"candidates-{n}.r{rnd}.json"
+    (w / R / name).write_text(json.dumps({"version": 1, "domain": n, "candidates": cands}),
+                              encoding="utf-8")
+
+
+def ptr(file, record, stage="s2"):
+    return {"file": file, "record": record, "stage": stage, "why": "on topic"}
+
+
+def verified(w, n=1):
+    return json.loads((w / R / f"verified-{n}.json").read_text(encoding="utf-8"))
+
+
+def run(w, fake, n=1, until=None, **kw):
+    return rv.verify_domain(w, n, until=until, lookups=fake, **kw)
+
+
+def one_record(w):
+    v = verified(w)
+    assert len(v["records"]) == 1, v
+    return v["records"][0]
+
+
+def one_drop(w):
+    v = verified(w)
+    assert len(v["drops"]) == 1 and not v["records"], v
+    return v["drops"][0]
+
+
+# -------------------------------------------------------------------- outcomes
+
+
+def test_fields_come_from_the_lookup_not_the_file(workdir):
+    f = search_file(workdir, "s2_1_a.json",
+                    [s2("P1", "Free Will", 1999, doi="10.1/x", venue="Wrong Journal")])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)})
+    out = run(workdir, fake)
+    assert out["status"] == "ok" and out["new"] == 1
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched"
+    assert rec["fields"]["year"] == "2001"
+    assert rec["fields"]["journal"] == "Mind"
+    assert rec["key"] == "smith2001free"
+    assert set(rec["raw"]) == {"s2", "crossref"}
+
+
+def test_a_title_only_hint_runs_the_title_search(workdir):
+    f = search_file(workdir, "pp_1_a.json",
+                    [{"title": "Free Will", "authors": ["Jane Smith"], "year": 2001}])
+    candidates(workdir, [ptr(f, 0, "philpapers")])
+    fake = Fake(hits={"Free Will": [("s2", s2("P1", "Free Will", 2001, doi="10.1/x"))]},
+                cr_doi={"10.1/x": cr("Free Will", 2001)})
+    run(workdir, fake)
+    assert ("title_search", "Free Will") in fake.calls
+    assert one_record(workdir)["outcome"] == "matched"
+
+
+def test_a_title_only_hint_with_no_hit_is_no_match(workdir):
+    f = search_file(workdir, "pp_1_a.json", [{"title": "Free Will", "year": 2001}])
+    candidates(workdir, [ptr(f, 0)])
+    run(workdir, Fake())
+    assert one_drop(workdir)["outcome"] == "no_match"
+
+
+def test_a_fetched_title_only_record_is_insufficient(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", None, authors=())})
+    run(workdir, fake)
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "insufficient_identity"
+    assert not any(c[0].startswith("crossref") for c in fake.calls)
+
+
+def test_conflict_is_a_drop_with_both_values(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001, family="Jones")})
+    run(workdir, fake)
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "conflict"
+    assert "Smith" in drop["detail"] and "Jones" in drop["detail"]
+
+
+def test_outage_is_unavailable_not_a_drop(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    out = run(workdir, Fake(down={"s2_record"}))
+    assert out == {"status": "partial", "new": 0, "unavailable": ["s2"], "pending": 1,
+                   "attempted": True, "outputs": []}
+    assert not (workdir / R / "verified-1.json").exists()
+    # A CrossRef outage on a fetched source record is not source_only.
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                down={"crossref_by_doi"})
+    out = run(workdir, fake)
+    assert out["status"] == "partial" and out["unavailable"] == ["crossref"]
+    assert not (workdir / R / "verified-1.json").exists()
+    # Nor is an outage of the OpenAlex record the reissue rule reads.
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)}, down={"openalex_record"})
+    assert run(workdir, fake)["unavailable"] == ["openalex"]
+    # Unavailable candidates are not checkpointed.
+    ck = json.loads((workdir / R / "verify-1.checkpoint.json").read_text(encoding="utf-8")) \
+        if (workdir / R / "verify-1.checkpoint.json").exists() else {"results": {}}
+    assert ck["results"] == {}
+
+
+def test_checkpoint_resumes_after_until(workdir):
+    f = search_file(workdir, "s2_1_a.json",
+                    [s2("P1", "Free Will", 2001), s2("P2", "Fate", 2003)])
+    candidates(workdir, [ptr(f, "P1"), ptr(f, "P2")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001), "P2": s2("P2", "Fate", 2003)})
+    out = run(workdir, fake, until=0.0)      # long past: one candidate, then stop
+    assert out["status"] == "partial" and out["new"] == 1 and out["pending"] == 1
+    assert out["unavailable"] == []
+    first = list(fake.calls)
+    fake.calls.clear()
+    out = run(workdir, fake)
+    assert out["status"] == "ok" and out["new"] == 1
+    assert ("s2_record", "P1") not in fake.calls and ("s2_record", "P1") in first
+    assert [r["key"] for r in verified(workdir)["records"]] == ["smith2001free", "smith2003fate"]
+
+
+def test_broaden_rounds_union(workdir):
+    f = search_file(workdir, "s2_1_a.json",
+                    [s2("P1", "Free Will", 2001), s2("P2", "Fate", 2003)])
+    candidates(workdir, [ptr(f, "P1")], rnd=1)
+    candidates(workdir, [ptr(f, "P1"), ptr(f, "P2")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001), "P2": s2("P2", "Fate", 2003)})
+    run(workdir, fake)
+    assert fake.calls.count(("s2_record", "P1")) == 1
+    recs = verified(workdir)["records"]
+    assert [len(r["pointers"]) for r in recs] == [1, 1]
+
+
+def test_every_pointer_has_one_disposition(workdir):
+    f = search_file(workdir, "s2_1_a.json",
+                    [s2("P1", "Free Will", 2001, doi="10.1/x"),
+                     s2("P2", "Fate", 2003, doi="10.1/y")])
+    g = search_file(workdir, "oa_1_a.json",
+                    [oa("W1", "Free Will", 2001, doi="10.1/x"),
+                     oa("W2", "Fate", 2003, doi="10.1/y")])
+    cands = [ptr(f, "P1"), ptr(g, "W1", "openalex"), ptr(f, "P2"), ptr(g, "W2", "openalex"),
+             ptr(f, "P9"), ptr(f, "P9")]   # a duplicate pointer counts once
+    candidates(workdir, cands)
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x"),
+                    "P2": s2("P2", "Fate", 2003, doi="10.1/y")},
+                openalex={"W1": oa("W1", "Free Will", 2001, doi="10.1/x"),
+                          "W2": oa("W2", "Fate", 2003, doi="10.1/y")},
+                cr_doi={"10.1/x": cr("Free Will", 2001),
+                        "10.1/y": cr("Fate", 2003, family="Jones", doi="10.1/y")})
+    run(workdir, fake)
+    v = verified(workdir)
+    assert len(v["records"]) == 1 and len(v["records"][0]["pointers"]) == 2
+    conflicts = [d for d in v["drops"] if d["outcome"] == "conflict"]
+    assert len(conflicts) == 1 and len(conflicts[0]["pointers"]) == 2
+    seen = [json.dumps(p, sort_keys=True) for r in v["records"] for p in r["pointers"]]
+    seen += [json.dumps(p, sort_keys=True) for d in v["drops"] for p in d["pointers"]]
+    assert sorted(seen) == sorted({json.dumps(c, sort_keys=True) for c in cands})
+
+
+def test_a_pointer_outside_the_json_dir_is_a_drop(workdir):
+    (workdir / R / "x.json").write_text("{}", encoding="utf-8")
+    candidates(workdir, [ptr(f"{R}/x.json", 0), ptr(f"{J}/../research/x.json", 0)])
+    run(workdir, Fake())
+    v = verified(workdir)
+    assert [d["outcome"] for d in v["drops"]] == ["insufficient_identity"] * 2
+    assert all("is not under intermediate_files/json/" in d["detail"] for d in v["drops"])
+
+
+# ------------------------------------------------------------------ the matrix
+
+
+def test_matrix_doi_only(workdir):
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "https://doi.org/10.1/X", "title": "T"}])
+    candidates(workdir, [ptr(f, 0, "crossref")])
+    fake = Fake(openalex={"10.1/x": oa("W1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and set(rec["raw"]) == {"openalex", "crossref"}
+    assert fake.calls[0] == ("openalex_record", "10.1/x")
+
+
+def test_matrix_doi_only_falls_back_to_s2(workdir):
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "10.1/x"}])
+    candidates(workdir, [ptr(f, 0)])
+    fake = Fake(s2={"DOI:10.1/x": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)})
+    run(workdir, fake)
+    assert one_record(workdir)["outcome"] == "matched"
+
+
+def test_matrix_core_id_only(workdir):
+    f = search_file(workdir, "core_1_a.json", [core("123", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "123", "core")])
+    fake = Fake(core={"123": core("123", "Free Will", 2001)},
+                cr_search={"Free Will": cr("Free Will", 2001)},
+                openalex={"10.1/x": oa("W1", "Free Will", 2001, doi="10.1/x")})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and "core" in rec["raw"]
+
+
+def test_matrix_a_crossref_only_title_hit(workdir):
+    f = search_file(workdir, "pp_1_a.json", [{"title": "Free Will", "year": 2001}])
+    candidates(workdir, [ptr(f, 0)])
+    hit = cr("Free Will", 2001)
+    fake = Fake(hits={"Free Will": [("crossref", hit)]}, cr_doi={"10.1/x": hit})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and rec["fields"]["doi"] == "10.1/x"
+
+
+def test_matrix_a_no_doi_s2_record_matched_by_crossref_title_search(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)},
+                cr_search={"Free Will": cr("Free Will", 2001)},
+                openalex={"10.1/x": oa("W1", "Free Will", 2001, doi="10.1/x")})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and rec["fields"]["doi"] == "10.1/x"
+    assert ("crossref_search", "Free Will") in fake.calls
+    assert set(rec["raw"]) == {"s2", "crossref", "openalex"}
+
+
+def test_matrix_a_no_doi_source_in_conflict_with_crossref(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)},
+                cr_search={"Free Will": cr("Free Will", 2010)})
+    run(workdir, fake)
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "conflict" and "2001" in drop["detail"] and "2010" in drop["detail"]
+
+
+def test_matrix_a_no_doi_source_without_crossref_is_source_only(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "source_only" and set(rec["raw"]) == {"s2"}
+    assert not any(c[0] == "openalex_record" for c in fake.calls)
+
+
+@pytest.mark.parametrize("hint,winner", [
+    ({"title": "Free Will", "year": 2001}, "P2"),
+    ({"title": "Free Will", "authors": ["Ann Jones"]}, "P3"),
+])
+def test_matrix_same_title_hits_told_apart(workdir, hint, winner):
+    f = search_file(workdir, "pp_1_a.json", [hint])
+    candidates(workdir, [ptr(f, 0)])
+    hits = [("s2", s2("P1", "Free Will", 1999)),
+            ("s2", s2("P2", "Free Will", 2001)),
+            ("s2", s2("P3", "Free Will", 1999, authors=("Ann Jones",)))]
+    if winner == "P3":
+        hits = [hits[0], hits[2]]
+    fake = Fake(hits={"Free Will": hits})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    raw = json.loads((workdir / rec["raw"]["s2"]).read_text(encoding="utf-8"))
+    assert raw["results"][0]["paperId"] == winner
+
+
+def test_matrix_an_exact_tie_is_ambiguous(workdir):
+    f = search_file(workdir, "pp_1_a.json", [{"title": "Free Will", "year": 2001}])
+    candidates(workdir, [ptr(f, 0)])
+    fake = Fake(hits={"Free Will": [("s2", s2("P1", "Free Will", 2001)),
+                                    ("s2", s2("P2", "Free Will", 2001))]})
+    run(workdir, fake)
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "insufficient_identity" and "ambiguous title" in drop["detail"]
+
+
+def test_one_work_found_by_three_sources_is_not_ambiguous(workdir):
+    f = search_file(workdir, "pp_1_a.json", [{"title": "Free Will", "year": 2001}])
+    candidates(workdir, [ptr(f, 0)])
+    c = cr("Free Will", 2001)
+    fake = Fake(hits={"Free Will": [("crossref", c), ("s2", s2("P1", "Free Will", 2001)),
+                                    ("openalex", oa("W1", "Free Will", 2001, doi="10.1/x"))]},
+                cr_search={"Free Will": c},
+                openalex={"10.1/x": oa("W1", "Free Will", 2001, doi="10.1/x")})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and "s2" in rec["raw"]
+
+
+def test_a_title_hit_with_another_title_is_no_match(workdir):
+    f = search_file(workdir, "pp_1_a.json", [{"title": "Free Will", "year": 2001}])
+    candidates(workdir, [ptr(f, 0)])
+    run(workdir, Fake(hits={"Free Will": [("s2", s2("P1", "Fate and Freedom", 2001))]}))
+    assert one_drop(workdir)["outcome"] == "no_match"
+
+
+def test_an_sep_bibliography_line_gives_a_title_hint(workdir):
+    rel = f"{J}/sep_1_free.json"
+    bib = [{"raw": "Smith, Jane, 2001, Free Will, Oxford: OUP.",
+            "parsed": {"authors": ["Smith, Jane"], "year": "2001", "title": "Free Will"},
+            "confidence": "high"},
+           {"raw": "Kane, R. The Significance of Free Will.", "parsed": None,
+            "confidence": "low"}]
+    (workdir / rel).write_text(json.dumps({"status": "success", "results": [
+        {"url": "u", "entry_name": "free", "bibliography": bib}]}), encoding="utf-8")
+    candidates(workdir, [ptr(rel, 0, "sep"), ptr(rel, 1, "iep")])
+    fake = Fake(hits={"Free Will": [("s2", s2("P1", "Free Will", 2001))]})
+    run(workdir, fake)
+    v = verified(workdir)
+    assert len(v["records"]) == 1
+    assert v["drops"][0]["outcome"] == "insufficient_identity"
+    assert "no parsed title" in v["drops"][0]["detail"]
+
+
+# ---------------------------------------------------------------------- web
+
+
+def _capture(w, name, record, n=1):
+    d = w / R / f"captures-{n}"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(json.dumps(record), encoding="utf-8")
+
+
+def _script_capture(url, meta):
+    body = b"<html><head><title>T</title></head><body>" + b"x " * 400 + b"</body></html>"
+    rec = fetch_web.build_record_from_response(url, url, 200, "text/html", body)
+    rec["meta"] = meta
+    return rec
+
+
+def test_real_fetch_web_records_pass_the_schema():
+    url = "https://example.org/p"
+    assert rv.check_capture_schema(
+        fetch_web.build_record_from_response(url, url, 200, "text/html",
+                                             b"<html><title>T</title><p>hi</p></html>"), url) == []
+    assert rv.check_capture_schema(
+        fetch_web.build_stdin_record(url, "text", fetched_with="mcp__fetch__fetch"), url) == []
+
+
+def test_a_hand_written_capture_is_refused(workdir):
+    url = "https://example.org/p"
+    _capture(workdir, "web1.json", {"url": url, "title": "T", "text": "x",
+                                    "meta": {"title": "T", "authors": ["A B"], "date": "2020"}})
+    _capture(workdir, "web2.json", _script_capture("https://other.org/q",
+                                                   {"title": "T", "authors": [], "date": None}))
+    candidates(workdir, [{"stage": "web", "url": url, "capture": "web1.json", "why": "w"},
+                         {"stage": "web", "url": "https://example.org/z", "capture": "web2.json",
+                          "why": "w"}])
+    run(workdir, Fake())
+    v = verified(workdir)
+    assert not v["records"] and len(v["drops"]) == 2
+    assert all(d["detail"].startswith("not a fetch_web capture") for d in v["drops"])
+
+
+def test_web_record_with_missing_meta_is_kept_for_fills(workdir):
+    url = "https://example.org/p"
+    _capture(workdir, "web1.json", _script_capture(url, {"title": "A Post", "authors": [],
+                                                         "date": None}))
+    candidates(workdir, [{"stage": "web", "url": url, "capture": "web1.json", "why": "w"}])
+    fake = Fake()
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert fake.calls == []
+    assert rec["outcome"] == "source_only" and rec["missing"] == ["authors", "date"]
+    assert rec["fields"] == {"title": "A Post", "url": url}
+    assert rec["key"] == "web" + __import__("hashlib").sha256(url.encode()).hexdigest()[:6]
+    assert rec["capture_sha256"] == ps.sha256_file(workdir / R / "captures-1" / "web1.json")
+    assert rec["web"]["capture"] == "web1.json"
+
+
+# --------------------------------------------------------------- raw files
+
+
+def test_raw_files_are_single_record_envelopes_and_stale_ones_go(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001, doi="10.1/x")])
+    candidates(workdir, [ptr(f, "P1")])
+    raw_dir = workdir / R / "raw-1"
+    raw_dir.mkdir()
+    (raw_dir / "old-s2.json").write_text("{}", encoding="utf-8")
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)})
+    out = run(workdir, fake)
+    assert sorted(p.name for p in raw_dir.iterdir()) == ["smith2001free-crossref.json",
+                                                         "smith2001free-s2.json"]
+    env = json.loads((raw_dir / "smith2001free-crossref.json").read_text(encoding="utf-8"))
+    assert env["source"] == "crossref" and len(env["results"]) == 1
+    assert out["outputs"] == [f"{R}/verified-1.json", f"{R}/raw-1/smith2001free-crossref.json",
+                              f"{R}/raw-1/smith2001free-s2.json"]
+
+
+def test_the_abstract_is_the_sources_own_when_usable(workdir):
+    text = ("This paper argues that agents can be responsible for actions they could not "
+            "have avoided, and defends the claim against three objections from the "
+            "literature on alternative possibilities and moral luck in detail.")
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, abstract=text)})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["abstract"] == text and rec["abstract_source"] == "s2"
+    assert rec["abstract_sha256"] == __import__("hashlib").sha256(text.encode()).hexdigest()
+    assert not any(c[0] == "resolve_abstract" for c in fake.calls)
+
+
+# ------------------------------------------------------------------ the step
+
+
+def _ctx(workdir):
+    return st.Ctx(workdir=workdir, workspace=workdir.parent.parent, name="topic",
+                  store=ps.Store(workdir), scripts=SCRIPTS, run=None)
+
+
+def _find_record(ctx, n=1):
+    rels = [f"{R}/candidates-{n}.json"]
+    ctx.store.write_record(f"find-{n}", inputs={}, outputs=ps.manifest(ctx.workdir, rels),
+                           result={"step_status": "ok"})
+
+
+def _simple(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+
+
+def test_step_verify_records_a_current_domain(workdir):
+    _simple(workdir)
+    ctx = _ctx(workdir)
+    _find_record(ctx)
+    res = st.step_verify(ctx, 1, until=None, lookups=Fake(s2={"P1": s2("P1", "Free Will", 2001)}))
+    assert res["status"] == "ok"
+    assert ctx.store.is_current("verify-1") and st.verify_current(ctx, 1)
+    rec = ctx.store.read_record("verify-1")
+    assert f"{R}/candidates-1.json" in rec["inputs"] and f"{J}/s2_1_a.json" in rec["inputs"]
+    assert rec["result"]["verify_version"] == rv.VERIFY_VERSION
+    assert f"{R}/verified-1.json" in rec["outputs"]
+    assert ctx.store.read_record("verify")["result"]["progress"] == 1
+    # Changing a pointed search output makes the record stale.
+    (workdir / J / "s2_1_a.json").write_text("{}", encoding="utf-8")
+    assert not st.verify_current(ctx, 1)
+
+
+def test_step_verify_skips_a_domain_whose_find_is_not_current(workdir):
+    _simple(workdir)
+    ctx = _ctx(workdir)
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)})
+    assert st.step_verify(ctx, 1, until=None, lookups=fake)["status"] == "ok"
+    assert fake.calls == [] and ctx.store.read_record("verify-1") is None
+
+
+def test_stall_limit_blocks(workdir):
+    _simple(workdir)
+    ctx = _ctx(workdir)
+    _find_record(ctx)
+    fake = Fake(down={"s2_record"})
+    for _ in range(st.VERIFY_STALL_LIMIT - 1):
+        res = st.step_verify(ctx, 1, until=None, lookups=fake)
+        assert res["status"] == "ok"
+        assert ctx.store.read_record("verify")["result"]["step_status"] == "ok"
+    res = st.step_verify(ctx, 1, until=None, lookups=fake)
+    assert res["status"] == "blocked"
+    assert res["blocking"] == ["Verify made no progress in 3 calls; unavailable: s2"]
+    assert ctx.store.read_record("verify-1") is None
+    # Progress resets the streak.
+    st.step_verify(ctx, 1, until=None, lookups=Fake(s2={"P1": s2("P1", "Free Will", 2001)}))
+    assert ctx.store.load_state()["verify_stalls"] == 0
+
+
+def test_a_kill_after_raw_files_leaves_no_record(workdir, monkeypatch):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001, doi="10.1/x")])
+    candidates(workdir, [ptr(f, "P1")])
+    ctx = _ctx(workdir)
+    _find_record(ctx)
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)})
+
+    def killed(*a, **k):
+        raise RuntimeError("killed")
+
+    monkeypatch.setattr(rv, "_write_verified", killed)
+    res = st.step_verify(ctx, 1, until=None, lookups=fake)
+    assert res["status"] == "crashed"
+    assert (workdir / R / "raw-1" / "smith2001free-s2.json").exists()
+    assert ctx.store.read_record("verify-1") is None
+    monkeypatch.undo()
+    fake.calls.clear()
+    res = st.step_verify(ctx, 1, until=None, lookups=fake)
+    assert res["status"] == "ok" and st.verify_current(ctx, 1)
+    assert fake.calls == []   # everything came from the checkpoint
+
+
+def test_stalls_count_once_per_pipeline_call(workdir):
+    _simple(workdir)
+    ctx = _ctx(workdir)
+    _find_record(ctx)
+    ctx.store.save_state({"call_ends_at": 1000.0})
+    fake = Fake(down={"s2_record"})
+    for _ in range(5):
+        assert st.step_verify(ctx, 1, until=None, lookups=fake)["status"] == "ok"
+    assert ctx.store.load_state()["verify_stalls"] == 1
+    state = ctx.store.load_state()
+    state["call_ends_at"] = 2000.0
+    ctx.store.save_state(state)
+    st.step_verify(ctx, 1, until=None, lookups=fake)
+    assert ctx.store.load_state()["verify_stalls"] == 2
+
+
+def test_past_until_only_the_first_domain_starts_a_lookup(workdir):
+    for n in (1, 2):
+        f = search_file(workdir, f"s2_{n}_a.json", [s2(f"P{n}", "Free Will", 2001)])
+        candidates(workdir, [ptr(f, f"P{n}")], n=n)
+    ctx = _ctx(workdir)
+    _find_record(ctx, 1)
+    _find_record(ctx, 2)
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001), "P2": s2("P2", "Free Will", 2001)})
+    res = st.step_verify(ctx, 2, until=0.0, lookups=fake)
+    assert res["status"] == "ok"
+    assert [c for c in fake.calls if c[0] == "s2_record"] == [("s2_record", "P1")]
+    assert st.verify_current(ctx, 1) and not st.verify_current(ctx, 2)
+    assert ctx.store.read_record("verify")["result"]["pending"] == [2]
