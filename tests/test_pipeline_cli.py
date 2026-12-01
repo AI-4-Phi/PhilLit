@@ -437,6 +437,14 @@ def test_outcome_of_a_waiting_review_writes_no_summary(ws, home):
     assert not (w / fin.RUN_SUMMARY_PATH).exists()
 
 
+def test_outcome_right_after_start_is_waiting_not_stopped(ws, home):
+    """`start` counts as the workflow's last word: an `outcome` asked before
+    the first `next` must not report a stop."""
+    w = ws / "reviews" / NAME
+    one_line(cli(ws, home, "start", w, "--topic", "t", *START))
+    assert pl.cmd_outcome(NAME, ws)["status"] == "waiting"
+
+
 def test_outcome_of_a_blocked_review_writes_a_blocked_summary(ws, home):
     w = ws / "reviews" / NAME
     pl.init_run(w, ws, NAME, topic="t")
@@ -596,6 +604,10 @@ def test_revision_commands_print_one_line(ws, home, args):
 def test_outcome_replaces_a_ready_summary_when_the_run_stopped(ws, home):
     w = ws / "reviews" / NAME
     pl.init_run(w, ws, NAME, topic="t")
+    with ps.Store(w).state_lock():
+        s = state(w)
+        s["last_next_at"] = "2020-01-01T00:00:00.000000Z"
+        ps.Store(w).save_state(s)
     ctx = pl.pipeline_steps.make_ctx(w, ws, NAME)
     fin.step_summary(ctx, outcome="ready", reason=None)
     assert fin.summary_is_ready(ctx)

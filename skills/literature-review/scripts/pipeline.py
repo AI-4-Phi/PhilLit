@@ -1357,8 +1357,11 @@ def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target
         _write_json_atomic(workdir / REQUEST_PATH, req)
 
         run = f"{time.time_ns():x}"
+        # last_next_at counts from the start too: `outcome` reads a review
+        # whose workflow has not called `next` for STOPPED_AFTER_SECONDS as
+        # stopped, and one asked right after `start` has not waited at all.
         state.update(owner=run, name=name, workspace=workspace.resolve().as_posix(),
-                     worker_restarts=0, worker_active=False)
+                     worker_restarts=0, worker_active=False, last_next_at=_now())
         if isinstance(state.get("done"), dict) and state["done"].get("status") == "blocked":
             # Continuing a blocked review continues its fix loop (the summary
             # says so): the limits count the rounds from here.
