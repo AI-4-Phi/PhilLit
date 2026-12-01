@@ -1,0 +1,541 @@
+"""Build BibTeX entries from API records: the one owner of that job (PL-43).
+
+Verify (`research_verify`) and the bib step (`research_bib`) call this module;
+nothing else builds an entry from a fetched record. Pure: no network, no file
+I/O, no environment reads.
+
+The accuracy rule this module exists to keep: **every field comes from a
+fetched record, and a field no record carries stays absent.** Nothing here
+infers a field, an author or a year. Where a choice is open, the module
+takes the one that writes fewer fields.
+
+Records are first reduced by `normalize` to one shape, and every other
+function takes normalized records. That shape has the eight keys
+`title, authors, editors, year, doi, venue, publisher, source`, which are
+always present (`None` or `[]` when the record lacks them), plus four more
+that `build_fields` and the reissue rule need: `volume, number, pages,
+bibtex_type` (`bibtex_type` is CrossRef's `suggested_bibtex_type`, `None` for
+every other source), and `series` (CrossRef) and `date` (web).
+
+Identity comparison uses `bib_identity`'s keys only, bound here as aliases:
+`title_key`, `year_key`, `first_author_surname` (editor fallback included),
+`ascii_variants`, `normalize_journal` (the publisher fold of the reissue
+rule), `titles_differ_by_subtitle` and `normalize_doi` / `DOI_SHAPE`.
+
+Choices that are deliberate (each keeps fewer fields or fewer matches):
+
+* `venue` is a JOURNAL-shaped container only. OpenAlex's `source.name` counts
+  only when `source.type == "journal"`: its primary source is often a
+  repository (PhilPapers, arXiv) or a book series, which would otherwise
+  become an @article's `journal`. S2's venue is dropped for arXiv and when
+  `publicationTypes` names neither `JournalArticle` nor `Review`.
+* Authors and editors come from ONE record, as a unit (CrossRef when it has
+  any names, else the source). S2 and OpenAlex list an edited volume's
+  editors as authors; filling `author` from them would turn CrossRef's
+  edited book into an authored one.
+* Container, volume, number and pages come from one record too (CrossRef
+  when matched, else the source), so they describe one volume. `publisher`
+  and `series` come from CrossRef only (OpenAlex's is a host-organization
+  proxy), and never on an @article.
+* No `url` and no `abstract` on an API entry: the abstract is Verify's own
+  field and enrichment attests it; a `url` would pull the entry into the
+  web-evidence gate. Web entries get `url` from `web_fields`. `date` and
+  `urldate` are never written: `bib_validator` reports `date` as BibLaTeX,
+  and the barrier owns `urldate`.
+
+The year rules are the researcher's, as code: CrossRef's year for a matched
+work, except the REISSUE rule -- a @book whose CrossRef year is later than a
+year another record attests for the same title and the same publisher takes
+the earlier year (a paperback reissue). A chapter (@incollection,
+@inproceedings) keeps its book's year: back-dating it to the original
+article would contradict the `booktitle` beside it.
+"""
+from __future__ import annotations
+
+import hashlib
+import itertools
+import re
+import string
+import sys
+import unicodedata
+from pathlib import Path
+
+_hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
+sys.path.insert(0, str(_hook_dir))
+from bib_identity import (DOI_SHAPE, ascii_variants,  # noqa: E402
+                          first_author_surname, normalize_doi,
+                          normalize_journal, split_author_list, title_key,
+                          titles_differ_by_subtitle, year_key)
+
+sys.path.pop(0)
+
+OUTCOMES = ("matched", "source_only", "conflict", "no_match",
+            "insufficient_identity")
+
+SOURCES = ("s2", "openalex", "core", "crossref", "web")
+
+# Types whose container is a booktitle; they keep their book's year.
+_CHAPTER_TYPES = ("incollection", "inproceedings")
+# Types that carry a publisher (from CrossRef only).
+_PUBLISHER_TYPES = ("book", "incollection", "inproceedings", "techreport",
+                    "phdthesis")
+# S2 publication types under which its venue is a journal.
+_S2_JOURNAL_TYPES = {"JournalArticle", "Review"}
+# Repositories, never a journal (compared under title_key).
+_REPOSITORY_VENUES = {"arxiv", "arxiv org"}
+
+_YEAR_RE = re.compile(r"[0-9]{4}")
+_FIRST_YEAR_RE = re.compile(r"(?<![0-9])[0-9]{4}(?![0-9])")
+_AND_WORD_RE = re.compile(r"\band\b", re.IGNORECASE)
+_KEY_RE = re.compile(r"""[^\s,{}()="#%'~\\]+""")
+_TYPE_RE = re.compile(r"[A-Za-z]+")
+_FIELD_NAME_RE = re.compile(r"[a-z][a-z0-9_-]*")
+_NEWLINE_RUN_RE = re.compile(r"\s*[\r\n]+\s*")
+
+# Field order of `entry_text`; the rest follow alphabetically.
+FIELD_ORDER = ("author", "editor", "title", "journal", "booktitle", "year",
+               "volume", "number", "pages", "publisher", "doi", "url",
+               "urldate", "note", "keywords")
+
+
+# --- small value helpers ---------------------------------------------------------
+
+def _text(value) -> str | None:
+    """A non-empty whitespace-collapsed string, or None."""
+    if value is None or isinstance(value, (dict, list)):
+        return None
+    s = " ".join(str(value).split())
+    return s or None
+
+
+def _year(value) -> str | None:
+    """A four-ASCII-digit year, or None. Anything else is no year."""
+    if value is None:
+        return None
+    y = year_key(value)
+    return y if _YEAR_RE.fullmatch(y) else None
+
+
+def _first_year(date) -> str | None:
+    """The first four-digit run of a free-text date, or None."""
+    s = _text(date)
+    if not s:
+        return None
+    m = _FIRST_YEAR_RE.search(s)
+    return m.group(0) if m else None
+
+
+def _doi(value) -> str | None:
+    s = _text(value)
+    if not s:
+        return None
+    d = normalize_doi(s)
+    return d if DOI_SHAPE.fullmatch(d) else None
+
+
+def _protect(name: str) -> str:
+    """Brace a name containing the word `and`, so the author list's own
+    separator cannot split it. A name already wholly braced is left alone."""
+    if _AND_WORD_RE.search(name) and not (name.startswith("{") and name.endswith("}")):
+        return "{" + name + "}"
+    return name
+
+
+def _names(raw) -> list[str]:
+    out = []
+    for item in raw or []:
+        if isinstance(item, dict):
+            item = item.get("name")
+        s = _text(item)
+        if s:
+            out.append(_protect(s))
+    return out
+
+
+def _crossref_names(raw) -> list[str]:
+    """CrossRef's {family, given} as `Family, Given`. A family-only name of
+    several words is an organization (`extract_author_names` puts one there)
+    and is braced whole."""
+    out = []
+    for p in raw or []:
+        if not isinstance(p, dict):
+            continue
+        family, given = _text(p.get("family")), _text(p.get("given"))
+        if not family:
+            continue
+        if given:
+            out.append(_protect(f"{family}, {given}"))
+        elif " " in family:
+            out.append("{" + family + "}" if not family.startswith("{") else family)
+        else:
+            out.append(family)
+    return out
+
+
+def _balanced(value: str) -> bool:
+    depth = 0
+    for ch in value:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def _pages(first, last) -> str | None:
+    f, l_ = _text(first), _text(last)
+    if f and l_:
+        return f"{f}--{l_}"
+    return f
+
+
+# --- normalize ---------------------------------------------------------------------
+
+def _blank(source: str) -> dict:
+    return {"title": None, "authors": [], "editors": [], "year": None,
+            "doi": None, "venue": None, "publisher": None, "source": source,
+            "volume": None, "number": None, "pages": None, "bibtex_type": None}
+
+
+def normalize(source_name: str, record: dict) -> dict:
+    """One record in the common shape (module docstring). `source_name` is
+    one of `SOURCES`; the record is the output of S2 `format_paper`, OpenAlex
+    `format_work`, CORE `format_work`, CrossRef `format_result`, or a web
+    capture's `meta` ({title, authors, date})."""
+    if source_name not in SOURCES:
+        raise ValueError(f"unknown source: {source_name!r}")
+    rec = record or {}
+    out = _blank(source_name)
+    out["title"] = _text(rec.get("title"))
+    if source_name == "s2":
+        out["authors"] = _names(rec.get("authors"))
+        out["year"] = _year(rec.get("year"))
+        out["doi"] = _doi(rec.get("doi"))
+        journal = rec.get("journal") if isinstance(rec.get("journal"), dict) else {}
+        venue = _text(journal.get("name")) or _text(rec.get("venue"))
+        types = rec.get("publicationTypes") or []
+        if venue and title_key(venue) in _REPOSITORY_VENUES:
+            venue = None
+        if venue and types and not (_S2_JOURNAL_TYPES & set(types)):
+            venue = None
+        out["venue"] = venue
+        out["volume"] = _text(journal.get("volume"))
+        out["pages"] = _text(journal.get("pages"))
+    elif source_name == "openalex":
+        out["authors"] = _names(rec.get("authors"))
+        out["year"] = _year(rec.get("publication_year"))
+        out["doi"] = _doi(rec.get("doi"))
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if src.get("type") == "journal":
+            out["venue"] = _text(src.get("name"))
+        out["publisher"] = _text(src.get("publisher"))
+        biblio = rec.get("biblio") if isinstance(rec.get("biblio"), dict) else {}
+        out["volume"] = _text(biblio.get("volume"))
+        out["number"] = _text(biblio.get("issue"))
+        out["pages"] = _pages(biblio.get("first_page"), biblio.get("last_page"))
+    elif source_name == "core":
+        out["authors"] = _names(rec.get("authors"))
+        out["year"] = _year(rec.get("year"))
+        out["doi"] = _doi(rec.get("doi"))
+        out["venue"] = _text(rec.get("journal"))
+        out["publisher"] = _text(rec.get("publisher"))
+    elif source_name == "crossref":
+        out["authors"] = _crossref_names(rec.get("authors"))
+        out["editors"] = _crossref_names(rec.get("editors"))
+        out["year"] = _year(rec.get("year"))
+        out["doi"] = _doi(rec.get("doi"))
+        out["venue"] = _text(rec.get("container_title"))
+        out["publisher"] = _text(rec.get("publisher"))
+        out["volume"] = _text(rec.get("volume"))
+        out["number"] = _text(rec.get("issue"))
+        out["pages"] = _text(rec.get("page"))
+        out["bibtex_type"] = _text(rec.get("suggested_bibtex_type"))
+        out["series"] = _text(rec.get("series"))
+    else:  # web
+        out["authors"] = _names(rec.get("authors"))
+        out["date"] = _text(rec.get("date"))
+        out["year"] = _first_year(rec.get("date"))
+    return out
+
+
+# --- identity -------------------------------------------------------------------------
+
+def _surname(rec: dict) -> str:
+    return first_author_surname(" and ".join(rec.get("authors") or []),
+                                " and ".join(rec.get("editors") or []))
+
+
+def _same_surname(a: str, b: str) -> bool:
+    ka, kb = title_key(a), title_key(b)
+    if ka and ka == kb:
+        return True
+    return bool(ascii_variants(a) & ascii_variants(b))
+
+
+def _same_publisher(a: dict, b: dict) -> bool:
+    pa, pb = normalize_journal(a.get("publisher") or ""), normalize_journal(b.get("publisher") or "")
+    return bool(pa) and pa == pb
+
+
+def _reissue(other: dict, crossref: dict) -> bool:
+    """Is `other`'s year the earlier year of the same book that CrossRef
+    reports as a reissue? CrossRef's type must be @book, the other year
+    earlier, publisher present on both and equal, title keys equal."""
+    if crossref.get("bibtex_type") != "book":
+        return False
+    yo, yc = other.get("year"), crossref.get("year")
+    if not (yo and yc and int(yo) < int(yc)):
+        return False
+    tk = title_key(crossref.get("title") or "")
+    return bool(tk) and tk == title_key(other.get("title") or "") and _same_publisher(other, crossref)
+
+
+def identity_outcome(source: dict, crossref: dict | None) -> tuple[str, str]:
+    """(outcome, detail) for a normalized source record against CrossRef's.
+
+    `insufficient_identity` when the source has no title, or neither a year
+    nor a first author (a title alone is never enough). `source_only` when
+    `crossref` is None. Otherwise each axis is compared where both records
+    carry it: the title must agree under `title_key`, and at least one of
+    year and first-author surname (editor when no author) must be compared
+    and agree; any compared axis that disagrees is `conflict`, naming both
+    values. The year axis also agrees under the reissue rule. A title pair
+    that differs only by a subtitle (`titles_differ_by_subtitle`) agrees
+    only when year AND surname were both compared and both agree."""
+    name_s = source.get("source") or "source"
+    if not source.get("title"):
+        return "insufficient_identity", "the fetched record has no title"
+    sur_s = _surname(source)
+    if not source.get("year") and not sur_s:
+        return "insufficient_identity", "the fetched record has no year and no first author"
+    if crossref is None:
+        return "source_only", "no CrossRef record"
+
+    diffs, notes = [], []
+    t_s, t_c = source.get("title"), crossref.get("title") or ""
+    title_eq = bool(t_c) and title_key(t_s) == title_key(t_c)
+    subtitle = not title_eq and bool(t_c) and titles_differ_by_subtitle(t_s, t_c)
+    if not title_eq and not subtitle:
+        diffs.append(f"title: {name_s} {t_s!r} vs crossref {t_c!r}")
+
+    year_ok = None
+    y_s, y_c = source.get("year"), crossref.get("year")
+    if y_s and y_c:
+        year_ok = y_s == y_c or _reissue(source, crossref)
+        if not year_ok:
+            diffs.append(f"year: {name_s} {y_s} vs crossref {y_c}")
+        elif y_s != y_c:
+            notes.append(f"reissue: {name_s} {y_s}, crossref {y_c}")
+
+    sur_ok = None
+    sur_c = _surname(crossref)
+    if sur_s and sur_c:
+        sur_ok = _same_surname(sur_s, sur_c)
+        if not sur_ok:
+            diffs.append(f"first author: {name_s} {sur_s} vs crossref {sur_c}")
+
+    if subtitle and not (year_ok and sur_ok):
+        diffs.insert(0, f"title: {name_s} {t_s!r} vs crossref {t_c!r} (subtitle only; "
+                        "needs year and first author to agree)")
+    if diffs:
+        return "conflict", "; ".join(diffs)
+    if year_ok is None and sur_ok is None:
+        return "insufficient_identity", "only the title is shared with CrossRef"
+    if subtitle:
+        notes.append("titles differ only by a subtitle")
+    return "matched", "; ".join(["title, year and first author agree"] + notes)
+
+
+# --- fields --------------------------------------------------------------------------
+
+def _fuller_title(source: dict, crossref: dict) -> tuple[str | None, str]:
+    t_c, t_s = crossref.get("title"), source.get("title")
+    if t_c and t_s and titles_differ_by_subtitle(t_s, t_c):
+        if len(title_key(t_s).split()) > len(title_key(t_c).split()):
+            return t_s, source["source"]
+        return t_c, "crossref"
+    if t_c:
+        return t_c, "crossref"
+    return t_s, source["source"]
+
+
+def build_fields(source: dict, crossref: dict | None,
+                 others: list[dict]) -> tuple[str, dict[str, str], dict[str, str]]:
+    """(entry type, fields, field -> source name) for a kept work, from
+    normalized records: `crossref` when the outcome was `matched`, else None;
+    `others` are further records of the same work (e.g. OpenAlex by DOI),
+    read only for the reissue year. See the module docstring for the rules."""
+    fields: dict[str, str] = {}
+    origin: dict[str, str] = {}
+
+    def put(name, value, src):
+        value = _text(value)
+        if value and _balanced(value):
+            fields[name] = value
+            origin[name] = src
+
+    primary = crossref or source
+    p_name = primary["source"]
+
+    if crossref is not None and crossref.get("bibtex_type"):
+        entry_type = crossref["bibtex_type"]
+    elif source.get("source") == "web":
+        entry_type = "misc"
+    elif source.get("venue"):
+        entry_type = "article"
+    else:
+        entry_type = "misc"
+
+    # People, as a unit from one record.
+    people = next((r for r in ([crossref] if crossref else []) + [source]
+                   if r.get("authors") or r.get("editors")), None)
+    if people is not None:
+        authors, editors = people.get("authors") or [], people.get("editors") or []
+        if authors:
+            put("author", " and ".join(authors), people["source"])
+            if editors and entry_type in _CHAPTER_TYPES:
+                put("editor", " and ".join(editors), people["source"])
+        elif editors:
+            put("editor", " and ".join(editors), people["source"])
+
+    if crossref is not None:
+        title, t_src = _fuller_title(source, crossref)
+        put("title", title, t_src)
+    else:
+        put("title", source.get("title"), source["source"])
+
+    if entry_type == "article":
+        put("journal", primary.get("venue"), p_name)
+    elif entry_type in _CHAPTER_TYPES:
+        put("booktitle", primary.get("venue"), p_name)
+
+    year, y_src = primary.get("year"), p_name
+    if not year and crossref is not None:
+        year, y_src = source.get("year"), source["source"]
+    if entry_type == "book" and crossref is not None:
+        for rec in [source] + list(others or []):
+            if rec is crossref or rec.get("source") == "crossref":
+                continue
+            if _reissue(rec, crossref) and (not year or int(rec["year"]) < int(year)):
+                year, y_src = rec["year"], rec["source"]
+    put("year", year, y_src)
+
+    if entry_type in ("article",) + _CHAPTER_TYPES:
+        put("volume", primary.get("volume"), p_name)
+        put("number", primary.get("number"), p_name)
+        put("pages", primary.get("pages"), p_name)
+    elif entry_type == "book":
+        put("volume", primary.get("volume"), p_name)
+
+    if crossref is not None and entry_type in _PUBLISHER_TYPES:
+        put("publisher", crossref.get("publisher"), "crossref")
+        if entry_type in ("book",) + _CHAPTER_TYPES:
+            put("series", crossref.get("series"), "crossref")
+
+    if crossref is not None and crossref.get("doi"):
+        put("doi", crossref["doi"], "crossref")
+    else:
+        put("doi", source.get("doi"), source["source"])
+
+    return entry_type, fields, origin
+
+
+# --- keys -------------------------------------------------------------------------------
+
+def _fold(text: str) -> str:
+    """casefold, NFKD, drop combining marks; non-[a-z0-9] become spaces."""
+    s = unicodedata.normalize("NFKD", (text or "").casefold())
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return "".join(c if c in string.ascii_lowercase or c in string.digits else " "
+                   for c in s)
+
+
+def _suffixes():
+    for size in itertools.count(1):
+        for combo in itertools.product(string.ascii_lowercase, repeat=size):
+            yield "".join(combo)
+
+
+def derive_key(fields: dict, taken: set[str]) -> str:
+    """Citekey: ASCII-folded first-author surname (else first editor, else
+    nothing), the year (else `nd`), the first title word of four or more
+    letters (else the first word, else `untitled`); then `a`, `b`, ... `z`,
+    `aa`, ... until it is not in `taken` (compared case-insensitively).
+    `taken` is not changed. A surname that folds to nothing (a non-Latin
+    script) stays empty: never a placeholder."""
+    surname = first_author_surname(fields.get("author") or "", fields.get("editor") or "")
+    part_a = _fold(surname).replace(" ", "")
+    y = (fields.get("year") or "").strip()
+    part_y = y if _YEAR_RE.fullmatch(y) else "nd"
+    words = _fold(fields.get("title") or "").split()
+    word = next((w for w in words if len(w) >= 4 and w.isalpha()),
+                words[0] if words else "untitled")
+    base = part_a + part_y + word
+    lowered = {k.lower() for k in taken}
+    if base not in lowered:
+        return base
+    return next(base + s for s in _suffixes() if base + s not in lowered)
+
+
+def suffixed_key(key: str, salt: str) -> str:
+    """`key` + the first 6 hex digits of sha256(salt). A web work's final key
+    is `suffixed_key(derive_key(fields, taken), f"{url}|{domain}")`."""
+    return key + hashlib.sha256(salt.encode("utf-8")).hexdigest()[:6]
+
+
+# --- web --------------------------------------------------------------------------------
+
+def web_fields(meta: dict, fills: dict, *, url: str | None = None) -> dict:
+    """Fields of a web work: `title`, `author` (names joined with ` and `),
+    `year` (the first four-digit year of the date) and `url`. A fill supplies
+    a field the capture's `meta` lacks and never overrides one it has (a fill
+    for a present field is the bib step's `metadata conflict` drop). No
+    `date` (bib_validator reports it as BibLaTeX) and no `urldate` (the
+    barrier owns it)."""
+    meta, fills = meta or {}, fills or {}
+    out: dict[str, str] = {}
+
+    def put(name, value):
+        value = _text(value)
+        if value and _balanced(value):
+            out[name] = value
+
+    put("title", meta.get("title") or fills.get("title"))
+    authors = meta.get("authors") or fills.get("authors") or []
+    if isinstance(authors, str):
+        authors = [authors]
+    put("author", " and ".join(_names(authors)))
+    put("year", _first_year(meta.get("date")) or _first_year(fills.get("date")))
+    put("url", url)
+    return out
+
+
+# --- entry text ---------------------------------------------------------------------------
+
+def entry_text(entry_type: str, key: str, fields: dict) -> str:
+    """One BibTeX entry, every value braced and verbatim (no escaping, as
+    every writer in the pipeline does), in `FIELD_ORDER` and then the other
+    fields alphabetically. Empty values are left out; a newline in a value
+    becomes a space, since every splitter chunks a bib at `\\n@`. Raises
+    ValueError on an unbalanced value, a bad key, type or field name -- the
+    strict gate would refuse such text."""
+    if not _TYPE_RE.fullmatch(entry_type or ""):
+        raise ValueError(f"bad entry type: {entry_type!r}")
+    if not _KEY_RE.fullmatch(key or ""):
+        raise ValueError(f"bad citekey: {key!r}")
+    items = []
+    for name, value in fields.items():
+        if not _FIELD_NAME_RE.fullmatch(name or ""):
+            raise ValueError(f"bad field name: {name!r}")
+        value = _NEWLINE_RUN_RE.sub(" ", str(value) if value is not None else "").strip()
+        if not value:
+            continue
+        if not _balanced(value):
+            raise ValueError(f"unbalanced braces in {name}: {value!r}")
+        items.append((name, value))
+    rank = {n: i for i, n in enumerate(FIELD_ORDER)}
+    items.sort(key=lambda nv: (rank.get(nv[0], len(FIELD_ORDER)), nv[0]))
+    body = ",\n".join(f"  {name} = {{{value}}}" for name, value in items)
+    return f"@{entry_type}{{{key},\n{body}\n}}\n"
