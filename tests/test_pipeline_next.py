@@ -969,7 +969,7 @@ def test_a_bib_at_the_barriers_planned_hash_keeps_its_research_unit_current(revi
                    encoding="utf-8")
     h1 = ps.sha256_file(bib)
     assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
-    plan = w / "intermediate_files" / "json" / "barrier_writes.json"
+    plan = w / "intermediate_files" / "pipeline" / "barrier_writes.json"
     plan.parent.mkdir(parents=True, exist_ok=True)
     plan.write_text(json.dumps({"version": 1, "bibs": {
         "literature-domain-1.bib": {"before": h0, "after": h1}}}), encoding="utf-8")

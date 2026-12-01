@@ -82,7 +82,7 @@ OVERRIDES_PATH = "tier-overrides.md"
 GAP_REPORT_PATH = "intermediate_files/json/fulltext_acquisition.json"
 EVIDENCE_REPORT_PATH = "intermediate_files/json/evidence_report.json"
 # The barrier writes it just before its bib writes (evidence_barrier._write_plan).
-BARRIER_PLAN_PATH = "intermediate_files/json/barrier_writes.json"
+BARRIER_PLAN_PATH = "intermediate_files/pipeline/barrier_writes.json"
 FULLTEXT_DIR = "intermediate_files/fulltext"
 
 # Tiers at which a named work needs no override (the rule ported from the skill-driven review).

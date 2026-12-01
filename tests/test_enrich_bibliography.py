@@ -2162,3 +2162,19 @@ def test_a_real_answer_resets_the_streak_and_the_report_counts_probes():
     assert rep["transport_failures"] == 2
     assert rep["stopped"] is False
     assert isinstance(rep["seconds"], float)
+
+
+def test_no_source_is_asked_after_stop_at():
+    """PL-55: an entry in flight at the sweep's deadline asks no further
+    source; it reads as a transport non-answer, not as an empty."""
+    import time
+    import enrich_bibliography as eb
+    import get_abstract
+    calls = []
+    stubs = {n: _ProbeStub(calls, n, ("empty", None)) for n in ("s2", "openalex", "core")}
+    with patch.object(get_abstract, "probe_s2", stubs["s2"]), \
+         patch.object(get_abstract, "probe_openalex", stubs["openalex"]), \
+         patch.object(get_abstract, "probe_core", stubs["core"]):
+        outcome, _ = eb.corroborate_abstract(_fields(), "k", "m@example.com", "c",
+                                             stop_at=time.monotonic() - 1)
+    assert calls == [] and outcome == "transport_failed"

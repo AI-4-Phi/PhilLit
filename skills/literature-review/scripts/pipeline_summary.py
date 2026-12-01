@@ -382,10 +382,14 @@ def _quotes_summary_line(ctx, check: dict) -> str | None:
     return None
 
 
-def _last_rejections(ctx) -> dict:
-    """``{unit: reason}``: the last ``unit_rejected`` reason the journal
-    holds for each unit (PL-64: a failed writer read "cause unknown" while
-    the journal named the exact reason). Unreadable lines are skipped."""
+def _last_rejections(ctx, state: dict) -> dict:
+    """``{unit: reason}``: the journal's ``unit_rejected`` reason for each
+    unit's LAST attempt (``f"{unit}-{issued[unit]}"``; PL-64: a failed
+    writer read "cause unknown" while the journal named the exact reason).
+    A rejection of an earlier attempt, perhaps of an earlier run, is not
+    this failure's cause, so it is not used. Unreadable lines are skipped."""
+    issued = state.get("issued") if isinstance(state.get("issued"), dict) else {}
+    last = {u: f"{u}-{n}" for u, n in issued.items() if isinstance(n, int)}
     out: dict = {}
     try:
         text = ctx.store.journal_path.read_text(encoding="utf-8")
@@ -397,13 +401,14 @@ def _last_rejections(ctx) -> dict:
         except ValueError:
             continue
         if (isinstance(ev, dict) and ev.get("event") == "unit_rejected"
-                and isinstance(ev.get("unit"), str) and isinstance(ev.get("reason"), str)):
+                and isinstance(ev.get("unit"), str) and isinstance(ev.get("reason"), str)
+                and ev.get("attempt") == last.get(ev["unit"])):
             out[ev["unit"]] = ev["reason"]
     return out
 
 
 def _agents(ctx, state: dict) -> dict:
-    rejections = _last_rejections(ctx)
+    rejections = _last_rejections(ctx, state)
     roles: dict = {}
     failed, unfinished = [], []
     broadened = set(state.get("broadened") or [])

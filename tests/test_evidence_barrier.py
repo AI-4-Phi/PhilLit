@@ -2981,7 +2981,7 @@ def _corroboration_domain(review_dir, *, abstract=CORROB_TEXT, source="s2",
 def _stub_corroborator(monkeypatch, eb_mod, result, calls, articles=None):
     """Mock the corroborator (recording every call) and the SEP/IEP fetch."""
     def _fake(fields, s2_api_key=None, openalex_email=None, core_api_key=None,
-              debug=False, health=None):
+              debug=False, health=None, stop_at=None):
         calls.append({"fields": dict(fields), "s2": s2_api_key,
                       "email": openalex_email, "core": core_api_key})
         return result
@@ -3914,7 +3914,7 @@ def test_a_doiless_openalex_claim_does_not_reset_the_streak(tmp_path, monkeypatc
     calls = []
 
     def _outage_stub(fields, s2_api_key=None, openalex_email=None,
-                     core_api_key=None, debug=False, health=None):
+                     core_api_key=None, debug=False, health=None, stop_at=None):
         calls.append(dict(fields))
         if not fields.get("doi"):
             return ("source_empty", None)   # zero-network empty, pre-fix
@@ -5463,7 +5463,7 @@ def test_the_write_plan_names_the_bytes_the_barrier_writes(tmp_path, monkeypatch
     bib = tmp_path / "literature-domain-1.bib"
     before = hashlib.sha256(bib.read_bytes()).hexdigest()
     assert eb_mod.execute(tmp_path, 1) == 0
-    plan = json.loads((tmp_path / "intermediate_files" / "json" / "barrier_writes.json")
+    plan = json.loads((tmp_path / "intermediate_files" / "pipeline" / "barrier_writes.json")
                       .read_text(encoding="utf-8"))
     assert plan["bibs"]["literature-domain-1.bib"] == {
         "before": before, "after": hashlib.sha256(bib.read_bytes()).hexdigest()}

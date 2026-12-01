@@ -381,6 +381,7 @@ def corroborate_abstract(
     core_api_key: Optional[str],
     debug: bool = False,
     health: Optional["SourceHealth"] = None,
+    stop_at: Optional[float] = None,
 ) -> tuple[str, Optional[str]]:
     """Does a live fetch still return THIS entry's abstract text?
 
@@ -407,6 +408,11 @@ def corroborate_abstract(
     has stopped is not asked, and counts as a transport non-answer for
     this entry -- never as an empty, since nobody was asked. Only a probe
     that sends a request is recorded there (`_probe_askable`).
+
+    `stop_at` (time.monotonic) is the sweep's deadline: no further source is
+    asked after it, and the entry reads as a transport non-answer (pending,
+    not disproven). It bounds an in-flight entry to the probe already
+    running, instead of up to four sources with a retry each.
     """
     import get_abstract  # local import: mirrors resolve_abstract_for_entry
 
@@ -448,6 +454,9 @@ def corroborate_abstract(
         if health is not None and health.is_stopped(source):
             saw_transport = True
             continue
+        if stop_at is not None and time.monotonic() >= stop_at:
+            saw_transport = True
+            break
         started = time.monotonic()
         for _attempt in range(2):  # one retry on transport, then give up
             status, fetched = _probe_candidate(

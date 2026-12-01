@@ -660,7 +660,7 @@ def test_a_failed_agent_shows_its_last_rejection_reason(tmp_path):
     shows it verbatim instead of "cause unknown"."""
     ctx = make_ctx(tmp_path)
     write_json(ctx, f"{PIPE}/outline.json", {"sections": [{"n": 4, "heading": "H", "bib_files": []}]})
-    ctx.store.save_state({"attempts": {"write-4": 2}})
+    ctx.store.save_state({"attempts": {"write-4": 2}, "issued": {"write-4": 2}})
     ctx.store.journal("unit_rejected", unit="write-4", attempt="write-4-1", reason="first reason")
     ctx.store.journal("unit_rejected", unit="write-4", attempt="write-4-2",
                       reason="claims_checked is 41 but support_lines has only 40 lines")
@@ -669,3 +669,15 @@ def test_a_failed_agent_shows_its_last_rejection_reason(tmp_path):
     assert "```\nclaims_checked is 41 but support_lines has only 40 lines\n```" in md
     assert "first reason" not in md
     assert sm.AGENT_FAILED not in md
+
+
+def test_a_rejection_of_an_earlier_attempt_is_not_the_cause(tmp_path):
+    """The last attempt failed without a rejection line (no report at all):
+    an earlier attempt's reason is not this failure's cause."""
+    ctx = make_ctx(tmp_path)
+    write_json(ctx, f"{PIPE}/outline.json", {"sections": [{"n": 4, "heading": "H", "bib_files": []}]})
+    ctx.store.save_state({"attempts": {"write-4": 2}, "issued": {"write-4": 3}})
+    ctx.store.journal("unit_rejected", unit="write-4", attempt="write-4-2", reason="old reason")
+    _data, md = sm.compose_summary(ctx, outcome="blocked", reason="write-4 failed")
+    assert "old reason" not in md
+    assert f"write-4: {sm.AGENT_FAILED} (attempts: 2)." in md

@@ -445,6 +445,10 @@ class _CorroborationBudget:
             return False
         return True
 
+    def deadline(self):
+        """The window's end (time.monotonic), once a probe was allowed."""
+        return self._deadline
+
     def record(self, outcome: str) -> None:
         if outcome == PROBE_ERROR:
             self.consecutive_errors += 1
@@ -587,6 +591,7 @@ def _corroborate_candidate(fields: dict, budget: "_CorroborationBudget",
             os.environ.get("CORE_API_KEY", ""),
             debug,
             health=budget.sources,
+            stop_at=budget.deadline(),
         )
     except Exception:
         budget.record(PROBE_ERROR)
@@ -2135,7 +2140,9 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
     return report, outputs, text_outputs
 
 
-BARRIER_PLAN_NAME = "barrier_writes.json"
+# In the pipeline's folder, which the file-tool gate guards
+# (hooks/block_ledger_write.py): the plan can make a changed bib count as current.
+BARRIER_PLAN_REL = "intermediate_files/pipeline/barrier_writes.json"
 
 
 def _file_sha256(path: Path) -> str:
@@ -2166,7 +2173,9 @@ def _write_plan(ijson: Path, outputs: dict) -> None:
                           "after": hashlib.sha256(
                               content.replace("\n", os.linesep).encode("utf-8")).hexdigest()}
         for path, content in outputs.items()}}
-    _atomic_write(ijson / BARRIER_PLAN_NAME, json.dumps(plan))
+    path = ijson.parent.parent / BARRIER_PLAN_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(path, json.dumps(plan))
 
 
 def _atomic_write(path: Path, content: str) -> None:
