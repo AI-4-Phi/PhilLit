@@ -146,6 +146,12 @@ import pipeline_worker  # noqa: E402
 from assemble_review import _valid_title as title_rule  # noqa: E402
 from pipeline_store import PIPELINE_DIR, Store, StoreError, manifest, sha256_file  # noqa: E402
 
+_RESEARCH = str(_HERE.parent.parent / "philosophy-research" / "scripts")
+sys.path.insert(0, _RESEARCH)
+import cache_root  # noqa: E402 - the one owner of PHILLIT_CACHE_DIR
+
+sys.path.remove(_RESEARCH)
+
 MAX_ATTEMPTS = 2            # per agent unit
 THIN_BIB_ENTRIES = 5        # a domain bib with fewer entries gets one more, broadened, attempt
 MAX_FIX_ROUNDS = 3
@@ -399,7 +405,29 @@ WORKER_LOG = f"{PIPELINE_DIR}/steps/worker.log"
 PLAN_MD = "lit-review-plan.md"
 OUTLINE_MD = "synthesis-outline.md"
 PROGRESS = "task-progress.md"
-NEXT_WAIT = 120.0
+# How long one ``next`` call waits for the worker, and the step runner's Bash
+# timeout, which must outlast it. One value sets both (``start`` prints the
+# timeout in the workflow's args), so they cannot drift apart.
+#
+# The wait must cover the longest stretch the worker runs without an agent
+# (measured 41-139 s for Evidence): in Claude Code's Linux sandbox (bwrap, one
+# PID namespace per Bash call) the detached worker dies when the Bash call
+# that started it returns, so a stretch longer than one call is killed and
+# restarted until the restarts run out. 480 s plus the margin stays inside
+# the Bash tool's standard 600 s maximum; a host that needs more sets
+# PHILLIT_NEXT_WAIT and raises BASH_MAX_TIMEOUT_MS to match. The margin
+# leaves room for the publish that runs inside a ``next`` call.
+NEXT_WAIT = 480.0
+NEXT_WAIT_ENV = "PHILLIT_NEXT_WAIT"
+NEXT_WAIT_RANGE = (30, 7200)
+STEP_TIMEOUT_MARGIN = 80
+# The Bash tool's largest timeout: BASH_MAX_TIMEOUT_MS, else Claude Code's
+# standard 600 s. ``start`` refuses a wait whose timeout would exceed it. The
+# Bash tool reads the variable from Claude Code's environment only; ``start``
+# also sees the workspace .env, so a value set only there passes this check
+# and still does not raise the Bash tool's limit (the docs say where it goes).
+BASH_MAX_ENV = "BASH_MAX_TIMEOUT_MS"
+BASH_MAX_DEFAULT_MS = 600_000
 EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
                     "intermediate_files/pipeline/steps/")
 SUPERSEDED = {"action": "superseded"}
@@ -650,6 +678,9 @@ def _domain_name(ctx, n):
         return f"domain {n}"
 
 
+# The labels are an interface: phillit-service builds its live progress view
+# from them ("Domain n: <name>", "Write section n: <heading>", "Fix round n").
+# Tell the service before changing their shape.
 UNITS: dict[str, UnitSpec] = {
     "plan": UnitSpec(
         role="planner", agent="literature-review-planner", phase="Plan",
@@ -1296,7 +1327,7 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
     recomputes it. A ``publishing`` outcome file is reconciled first
     (``settle_publishing``: published when delivered, else interrupted); a
     ``refused`` one is then removed, so the publish is tried again.
-    ``launch`` (``{wrapper, agent_prefix, skill_name}``, from ``start``) is
+    ``launch`` (``{wrapper, agent_prefix, skill_name, next_wait}``, from ``start``) is
     stored, so a later ``start`` can rebuild the step-runner's command
     without them.
 
@@ -1582,13 +1613,14 @@ def worker_argv(workdir: Path, run_id: str) -> list[str]:
 
 
 def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | None = None,
-             publish: Callable | None = None, timeout: float = NEXT_WAIT,
+             publish: Callable | None = None, timeout: float | None = None,
              poll: float = 1.0, env: dict | None = None) -> dict:
     """``pipeline.py next``: the five rules of the spec, R3, R11 and R13.
 
     ``ensure`` replaces ``pipeline_worker.ensure_worker`` and ``publish``
     replaces ``pipeline_finish.step_publish`` in tests; ``timeout`` is how
-    long one call waits for the worker to reach the next action or the end."""
+    long one call waits for the worker to reach the next action or the end
+    (default: the wait ``start`` stored, see NEXT_WAIT)."""
     workdir = Path(workdir)
     if not workdir.is_dir():
         return _gone_reply(workdir)
@@ -1600,6 +1632,10 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
         return reply
     if todo == "publish":
         return _publish(workdir, state, publish, run_id)
+    if timeout is None:
+        timeout = stored_next_wait(state)
+    # The wait counts from the call's start, so the spawn below is inside it.
+    deadline = time.monotonic() + timeout
 
     def may_spawn(s: dict) -> bool:
         """Asked by ensure_worker under the state lock, before it spawns or
@@ -1639,7 +1675,6 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
                 or (_int(s.get("next_id")), bool(s.get("ready_to_publish"))) != before
                 or (isinstance(action, dict) and not action.get("settled")))
 
-    deadline = time.monotonic() + timeout
     while out != "refused" and not progressed() and time.monotonic() < deadline:
         if not pipeline_worker.worker_running(workdir) and not progressed():
             out = start()
@@ -1654,8 +1689,8 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
     reply, todo, state = _answer(store, workdir, run_id, None)
     if reply is not None:
         return reply
-    if todo == "publish":
-        return _publish(workdir, state, publish, run_id)
+    # A publish found after the wait goes to the next call, which starts it at
+    # once with its whole Bash timeout ahead: here only the margin is left.
     return _wait_reply(state)
 
 
@@ -1673,6 +1708,42 @@ REVISION_MARK = f"{pipeline_steps.INTERMEDIATE}/.phillit-revision"
 
 def _refused(error: str, **extra) -> dict:
     return {"status": "refused", "error": error, **extra}
+
+
+def next_wait_setting() -> tuple[float | None, str | None]:
+    """The ``next`` wait in seconds: ``$PHILLIT_NEXT_WAIT`` (whole seconds in
+    NEXT_WAIT_RANGE), else NEXT_WAIT. Read per call, after ``.env`` loads.
+    Returns (seconds, None), or (None, error) for a value out of range."""
+    raw = os.environ.get(NEXT_WAIT_ENV, "").strip()
+    if not raw:
+        return NEXT_WAIT, None
+    lo, hi = NEXT_WAIT_RANGE
+    if not (raw.isascii() and raw.isdigit()) or not lo <= int(raw) <= hi:
+        return None, (f"{NEXT_WAIT_ENV} must be a whole number of seconds from {lo} "
+                      f"to {hi}, not {raw!r}")
+    return float(int(raw)), None
+
+
+def step_timeout_ms(wait: float) -> int:
+    """The step runner's Bash timeout for a ``next`` wait of ``wait`` seconds."""
+    return int((wait + STEP_TIMEOUT_MARGIN) * 1000)
+
+
+def bash_max_ms() -> int:
+    """The Bash tool's largest timeout, as the session sets it."""
+    raw = os.environ.get(BASH_MAX_ENV, "").strip()
+    ok = raw.isascii() and raw.isdigit() and int(raw) > 0
+    return int(raw) if ok else BASH_MAX_DEFAULT_MS
+
+
+def stored_next_wait(state: dict) -> float:
+    """The wait ``start`` stored for this review, else NEXT_WAIT."""
+    launch = state.get("launch") if isinstance(state.get("launch"), dict) else {}
+    value = launch.get("next_wait")
+    lo, hi = NEXT_WAIT_RANGE
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and lo <= value <= hi:
+        return float(value)
+    return NEXT_WAIT
 
 
 def run_script(argv: list, cwd) -> tuple[int, str, str]:
@@ -1842,6 +1913,23 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
         return _refused("start needs " + ", ".join(missing) + " (no earlier start stored them)")
     if not launch["wrapper"].strip():
         return _refused("--wrapper is empty")
+    wait, wait_error = next_wait_setting()
+    if wait_error:
+        return _refused(wait_error)
+    if step_timeout_ms(wait) > bash_max_ms():
+        return _refused(f"{NEXT_WAIT_ENV}={int(wait)} needs a Bash timeout of "
+                        f"{step_timeout_ms(wait)} ms, above the Bash tool's maximum of "
+                        f"{bash_max_ms()} ms; raise {BASH_MAX_ENV} to match in Claude "
+                        f"Code's own environment (the shell or settings.json env, not .env)")
+    root = cache_root.configured_root()
+    if root is not None and not root.is_absolute():
+        return _refused(f"{cache_root.ENV_VAR} must be an absolute path, not {str(root)!r}")
+    try:
+        pipeline_store.lock_dir()
+    except OSError as exc:
+        return _refused(f"PhilLit's cache folder cannot be written ({exc}); set "
+                        f"{cache_root.ENV_VAR} to an absolute path the session can write")
+    launch["next_wait"] = wait
     req = _read_json(w / REQUEST_PATH)
     stored_topic = req.get("topic") if isinstance(req, dict) else None
     topic = topic if isinstance(topic, str) and topic.strip() else None
@@ -1858,7 +1946,8 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
                              "--settled", ""])
     return {"workdir": w.as_posix(), "workspace": ws.as_posix(), "name": w.name, "run": run,
             "agent_prefix": launch["agent_prefix"], "skill_name": launch["skill_name"],
-            "next_command": next_command}
+            "next_command": next_command,
+            "step_timeout_ms": step_timeout_ms(wait)}
 
 
 def find_workdir(workspace: Path, name: str) -> Path | None:

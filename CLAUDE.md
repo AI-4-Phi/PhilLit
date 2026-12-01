@@ -149,7 +149,7 @@ env -u ANTHROPIC_API_KEY CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_CODE_DISA
 - `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` keeps a developer's own `advisorModel` setting out of the run: with it set to Opus, every agent sends its whole context to Opus once or twice (cost: Permissions below), and plugin users without the setting never have it.
 - Bake "Ask no questions" into the prompt: the skill then asks nothing, since any question ends a `-p` run before the workflow starts.
 - Headless runs share the account's 5-hour usage window with the session driving them.
-- No Bash command of the workflow runs longer than about two minutes: the worker does the long stages (measured: 16 `next` calls for a whole review). A run cut short, also by the usage limit, is continued by starting the skill again with the same prompt.
+- No Bash command of the workflow runs longer than about nine minutes (one `next` call: an eight-minute wait plus a margin, `NEXT_WAIT` in `pipeline.py`): the worker does the long stages (measured: 16 `next` calls for a whole review). A run cut short, also by the usage limit, is continued by starting the skill again with the same prompt.
 - The review is published into the scratch workspace's `reviews/` only at the end; a run cut short leaves its files under `~/.local/state/phillit/reviews/`.
 
 ## Releasing

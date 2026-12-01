@@ -39,6 +39,7 @@ def home(tmp_path, monkeypatch):
     h = tmp_path / "home"
     h.mkdir()
     monkeypatch.setattr(ps, "LOCK_DIR", h / ".cache" / "phillit" / "pipeline-locks")
+    monkeypatch.setenv("PHILLIT_CACHE_DIR", str(h / ".cache" / "phillit"))
     return h
 
 
@@ -77,7 +78,10 @@ def test_start_prints_the_workflow_args(ws, home):
     w = ws / "reviews" / NAME
     data = one_line(cli(ws, home, "start", w, "--topic", "Cognitive autonomy", *START))
     assert set(data) == {"workdir", "workspace", "name", "run", "agent_prefix", "skill_name",
-                         "next_command"}
+                         "next_command", "step_timeout_ms"}
+    assert data["step_timeout_ms"] == int((pl.NEXT_WAIT + pl.STEP_TIMEOUT_MARGIN) * 1000)
+    assert data["step_timeout_ms"] < 600_000           # inside the Bash tool's standard maximum
+    assert state(w)["launch"]["next_wait"] == pl.NEXT_WAIT
     assert data["workdir"] == w.resolve().as_posix()
     assert data["workspace"] == ws.resolve().as_posix()
     assert data["name"] == NAME
@@ -108,6 +112,88 @@ def test_next_command_round_trips_through_the_shell(tmp_path, home):
     reply = one_line(proc)
     assert reply["action"] == "agents" and reply["phase"] == "Plan"
     assert pw.wait_for(lambda: not pw.worker_running(w), timeout=30, poll=0.05)
+
+
+def test_start_takes_the_wait_from_the_environment(ws, home):
+    w = ws / "reviews" / NAME
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                        env_extra={"PHILLIT_NEXT_WAIT": "1500",
+                                   "BASH_MAX_TIMEOUT_MS": "1600000"}))
+    assert data["step_timeout_ms"] == (1500 + pl.STEP_TIMEOUT_MARGIN) * 1000
+    assert state(w)["launch"]["next_wait"] == 1500
+    assert pl.stored_next_wait(state(w)) == 1500
+
+
+@pytest.mark.parametrize("bad", ["abc", "-5", "10", "99999", "1.5", "\u00b2", "\u0663\u0660\u0660"])
+def test_start_refuses_a_wait_out_of_range(ws, home, bad):
+    w = ws / "reviews" / NAME
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                        env_extra={"PHILLIT_NEXT_WAIT": bad}))
+    assert data["status"] == "refused" and "PHILLIT_NEXT_WAIT" in data["error"]
+    assert "owner" not in state(w)
+
+
+def test_start_refuses_a_wait_above_the_bash_maximum(ws, home):
+    """The default Bash maximum is 600 s: a wait of 600 s needs 680 s."""
+    w = ws / "reviews" / NAME
+    env = {"PHILLIT_NEXT_WAIT": "600"}
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START, env_extra=env))
+    assert data["status"] == "refused" and "BASH_MAX_TIMEOUT_MS" in data["error"]
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                        env_extra={**env, "BASH_MAX_TIMEOUT_MS": "680000"}))
+    assert data["step_timeout_ms"] == 680000
+
+
+@posix_only
+def test_start_refuses_an_unwritable_cache_root(ws, home, tmp_path, monkeypatch):
+    """The service's first failure: a read-only folder for the locks."""
+    if os.geteuid() == 0:
+        pytest.skip("root writes through read-only folders")
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o500)
+    monkeypatch.setattr(ps, "LOCK_DIR", None)
+    try:
+        w = ws / "reviews" / NAME
+        data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                            env_extra={"PHILLIT_CACHE_DIR": str(ro / "cache")}))
+        assert data["status"] == "refused" and "PHILLIT_CACHE_DIR" in data["error"]
+        assert "owner" not in state(w)
+    finally:
+        ro.chmod(0o700)
+
+
+def test_start_refuses_a_relative_cache_root(ws, home):
+    w = ws / "reviews" / NAME
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                        env_extra={"PHILLIT_CACHE_DIR": "rel/cache"}))
+    assert data["status"] == "refused" and "absolute" in data["error"]
+
+
+def test_a_refused_start_leaves_an_active_run_alone(ws, home):
+    w = ws / "reviews" / NAME
+    first = one_line(cli(ws, home, "start", w, "--topic", "t", *START))
+    before = state(w)
+    data = one_line(cli(ws, home, "start", w, env_extra={"PHILLIT_NEXT_WAIT": "abc"}))
+    assert data["status"] == "refused"
+    assert state(w)["owner"] == first["run"] and state(w)["launch"] == before["launch"]
+
+
+def test_start_uses_the_cache_root_for_its_locks(ws, tmp_path, monkeypatch):
+    """A read-only home: the host names the cache root (phillit-service)."""
+    root = tmp_path / "root"
+    monkeypatch.setattr(ps, "LOCK_DIR", root / "pipeline-locks")
+    home = tmp_path / "ro-home"
+    home.mkdir()
+    home.chmod(0o500)
+    try:
+        w = ws / "reviews" / NAME
+        data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                            env_extra={"PHILLIT_CACHE_DIR": str(root)}))
+        assert data["run"]
+        assert list((root / "pipeline-locks").glob("*.review.json"))
+    finally:
+        home.chmod(0o700)
 
 
 def test_start_twice_supersedes_the_first_run(ws, home):
@@ -163,19 +249,20 @@ def test_unusable_arguments_exit_2(ws, home, args):
 
 @posix_only
 def test_env_is_loaded_from_the_cwd(ws, tmp_path):
-    """.env beats the process environment: here it moves HOME, so the
-    pointer file lands under the .env's HOME."""
-    envhome = tmp_path / "envhome"
-    envhome.mkdir()
-    (ws / ".env").write_text(f"HOME={envhome}\n", encoding="utf-8")
-    shell_home = tmp_path / "shellhome"
-    shell_home.mkdir()
+    """.env beats the process environment: here it moves the cache root, so
+    the pointer file lands under the .env's root."""
+    envroot = tmp_path / "envroot"
+    (ws / ".env").write_text(f"PHILLIT_CACHE_DIR={envroot}\n", encoding="utf-8")
+    shell_root = tmp_path / "shellroot"
+    home = tmp_path / "home"
+    home.mkdir()
     w = ws / "reviews" / NAME
-    data = one_line(cli(ws, shell_home, "start", w, "--topic", "t", *START))
-    pointers = list((envhome / ".cache" / "phillit" / "pipeline-locks").glob("*.review.json"))
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                        env_extra={"PHILLIT_CACHE_DIR": str(shell_root)}))
+    pointers = list((envroot / "pipeline-locks").glob("*.review.json"))
     assert len(pointers) == 1
     assert json.loads(pointers[0].read_text(encoding="utf-8"))["workdir"] == data["workdir"]
-    assert not (shell_home / ".cache").exists()
+    assert not shell_root.exists()
 
 
 # --------------------------------------------------------------------- anchor
@@ -548,3 +635,38 @@ def test_anchor_cli_records_an_unresolved_work(ws, home, probed):
     data = one_line(cli(ws, home, "anchor", probed, "--unresolved", "--author", "Williams",
                         "--year", "1976"))
     assert data == {"status": "ok", "outcome": "recorded"}
+
+
+# ----------------------------------------------------------- the next wait
+
+
+@pytest.mark.parametrize("launch, expected", [
+    ({"next_wait": 900}, 900.0),
+    ({"next_wait": 900.0}, 900.0),
+    ({}, None),
+    ({"next_wait": True}, None),
+    ({"next_wait": "900"}, None),
+    ({"next_wait": 5}, None),
+    ({"next_wait": 10**6}, None),
+])
+def test_stored_next_wait_falls_back_to_the_default(launch, expected):
+    got = pl.stored_next_wait({"launch": launch})
+    assert got == (pl.NEXT_WAIT if expected is None else expected)
+    assert pl.stored_next_wait({}) == pl.NEXT_WAIT
+
+
+def test_next_waits_as_long_as_start_stored(ws, home, monkeypatch):
+    """With no timeout given, next waits the wait start stored, not the
+    default: a worker that makes no progress holds the call that long."""
+    monkeypatch.setattr(pl, "NEXT_WAIT_RANGE", (0, 7200))
+    w = ws / "reviews" / NAME
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START))
+    st = state(w)
+    st["launch"]["next_wait"] = 0.6
+    ps.Store(w).save_state(st)
+    monkeypatch.setattr(pl.pipeline_worker, "worker_running", lambda workdir: True)
+    began = time.monotonic()
+    reply = pl.cmd_next(w, data["run"], 0, ensure=lambda *a, **k: "running", poll=0.01)
+    elapsed = time.monotonic() - began
+    assert reply["action"] == "wait"
+    assert 0.6 <= elapsed < 0.6 + 2.0, elapsed

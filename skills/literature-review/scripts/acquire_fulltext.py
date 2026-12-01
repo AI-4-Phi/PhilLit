@@ -308,6 +308,7 @@ from rate_limiter import (  # noqa: E402
     user_agent,
 )
 import output  # noqa: E402
+from cache_root import cache_root  # noqa: E402
 
 sys.path.remove(_research)
 
@@ -364,8 +365,9 @@ INDEX_DOI_PAGES = 3
 INDEX_HEAD_CHARS = 600
 INDEX_SCHEMA = 1
 
-# Resolved at call time (tests monkeypatch it): the folder index cache.
-PDF_INDEX_DIR = Path.home() / ".cache" / "phillit" / "pdf-index"
+# Test hook (tests monkeypatch it): when set, the folder index cache lives
+# here; otherwise under cache_root()/pdf-index, resolved per call.
+PDF_INDEX_DIR: Path | None = None
 
 REPORT_REL = "intermediate_files/json/fulltext_acquisition.json"
 
@@ -826,7 +828,8 @@ def source_zotero(identity: dict, settings: "Settings", deadline: Deadline) -> S
 
 def index_path(folder: Path) -> Path:
     key = os.path.normcase(os.path.normpath(os.path.abspath(str(folder))))
-    return Path(PDF_INDEX_DIR) / (hashlib.sha256(key.encode("utf-8")).hexdigest()[:16] + ".json")
+    index_dir = Path(PDF_INDEX_DIR) if PDF_INDEX_DIR is not None else cache_root() / "pdf-index"
+    return index_dir / (hashlib.sha256(key.encode("utf-8")).hexdigest()[:16] + ".json")
 
 
 def _index_read_file(path: str) -> dict:

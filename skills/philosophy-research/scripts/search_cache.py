@@ -25,11 +25,18 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-# Cache configuration - per-user, under home: a world-shared temp dir breaks
-# multi-user hosts (PermissionError on another user's cache files) and invites
-# name-squatting. Home also survives reboots, matching the 7-day TTL.
-CACHE_DIR = Path.home() / ".cache" / "phillit" / "search_cache"
+from cache_root import cache_root
+
+# Test hook: when set, cache_dir() returns it. Otherwise the cache lives under
+# cache_root() (per user, under home unless PHILLIT_CACHE_DIR names another
+# folder), resolved per call; home also survives reboots, matching the 7-day TTL.
+CACHE_DIR: Optional[Path] = None
 DEFAULT_TTL = 7 * 24 * 60 * 60  # 7 days in seconds
+
+
+def cache_dir() -> Path:
+    """The search cache folder: the test hook, else cache_root()/search_cache."""
+    return CACHE_DIR if CACHE_DIR is not None else cache_root() / "search_cache"
 
 
 def cache_key(source: str, **params) -> str:
@@ -76,7 +83,7 @@ def get_cache(key: str, ttl: int = DEFAULT_TTL) -> Optional[Any]:
     unsupported — put_cache(key, None) will appear to succeed but get_cache
     will always look like a miss for that key.
     """
-    cache_file = CACHE_DIR / f"{key}.pkl"
+    cache_file = cache_dir() / f"{key}.pkl"
 
     if not cache_file.exists():
         return None
@@ -120,9 +127,9 @@ def put_cache(key: str, result: Any) -> bool:
     """
     try:
         # Ensure cache directory exists
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_dir().mkdir(parents=True, exist_ok=True)
 
-        cache_file = CACHE_DIR / f"{key}.pkl"
+        cache_file = cache_dir() / f"{key}.pkl"
 
         # Write to temp file first, then rename for atomicity
         temp_file = cache_file.with_suffix(".tmp")
@@ -149,13 +156,13 @@ def clear_cache(source: Optional[str] = None) -> int:
     Returns:
         Number of entries removed
     """
-    if not CACHE_DIR.exists():
+    if not cache_dir().exists():
         return 0
 
     count = 0
     pattern = f"{source}_*.pkl" if source else "*.pkl"
 
-    for cache_file in CACHE_DIR.glob(pattern):
+    for cache_file in cache_dir().glob(pattern):
         try:
             cache_file.unlink()
             count += 1
@@ -172,14 +179,14 @@ def cache_stats() -> dict:
     Returns:
         Dict with cache size, entry count, oldest/newest timestamps
     """
-    if not CACHE_DIR.exists():
+    if not cache_dir().exists():
         return {
             "exists": False,
             "entry_count": 0,
             "total_size_bytes": 0,
         }
 
-    entries = list(CACHE_DIR.glob("*.pkl"))
+    entries = list(cache_dir().glob("*.pkl"))
 
     if not entries:
         return {

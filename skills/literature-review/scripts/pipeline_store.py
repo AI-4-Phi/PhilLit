@@ -10,8 +10,9 @@ of every input and output file; ``is_current`` is True only while every one of
 those files still has the recorded bytes ("missing" counts as a hash, so a
 recorded-absent file must stay absent).
 
-No subprocess and no stage knowledge here. Standard library only; no
-environment is read at import time (``lock_dir`` resolves the home per call).
+No subprocess and no stage knowledge here. Standard library only (plus the
+standard-library ``cache_root`` from the philosophy-research scripts); no
+environment is read at import time (``lock_dir`` resolves the root per call).
 """
 
 from __future__ import annotations
@@ -28,10 +29,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
+# The one owner of the cache root (PHILLIT_CACHE_DIR, else ~/.cache/phillit).
+_research = str(Path(__file__).resolve().parent.parent.parent / "philosophy-research" / "scripts")
+sys.path.insert(0, _research)
+from cache_root import cache_root  # noqa: E402
+
+sys.path.remove(_research)
+
 PIPELINE_DIR = "intermediate_files/pipeline"
 
 # Test hook: when set, lock_dir() returns this directory instead of the one
-# under the home directory (tests/conftest.py points it at tmp_path).
+# under the cache root (tests/conftest.py points it at tmp_path).
 LOCK_DIR: Path | None = None
 
 MISSING = "missing"
@@ -46,9 +54,7 @@ class StoreError(Exception):
 
 def lock_dir() -> Path:
     """Directory for the pipeline's lock files, created on use."""
-    d = LOCK_DIR if LOCK_DIR is not None else (
-        Path.home() / ".cache" / "phillit" / "pipeline-locks"
-    )
+    d = LOCK_DIR if LOCK_DIR is not None else cache_root() / "pipeline-locks"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

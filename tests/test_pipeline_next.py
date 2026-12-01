@@ -93,9 +93,10 @@ def test_happy_path_from_empty_folder_to_published(review):
         ("agents", "Write", ["Write section 1: Section 1: Theme 1",
                              "Write section 2: Section 2: Theme 2"]),
         ("agents", "Check", ["Fix round 1"]),
+        ("wait", "Publish", []),     # ready after the wait: the publish is the next call's
         ("done", None, []),
     ]
-    assert [r["id"] for r in replies] == [1, 2, 3, 4, 5, 5]
+    assert [r["id"] for r in replies] == [1, 2, 3, 4, 5, 5, 5]
     done = replies[-1]
     assert done["status"] == "published" and done["reason"] is None
     assert done["summary_path"] == (ws / "reviews" / NAME / fin.RUN_SUMMARY_PATH).as_posix()
@@ -816,6 +817,8 @@ def test_an_interrupted_publish_blocks_until_a_new_start_retries_it(review):
     new = pl.init_run(w, ws, NAME)
     assert fin.read_outcome(ws, NAME) is None
     r = nxt(w, new, 0, ensure, publish)
+    assert r["action"] == "wait" and publish.calls == 0     # the worker made it ready again
+    r = nxt(w, new, 0, ensure, publish)
     assert r["action"] == "done" and r["status"] == "published" and publish.calls == 1
 
 
@@ -831,11 +834,11 @@ def test_a_missing_workdir_is_not_recreated(tmp_path):
 
 @pytest.fixture
 def real_home(tmp_path, monkeypatch):
-    """The child cannot see a monkeypatched LOCK_DIR: give it a HOME whose
-    lock folder is the parent's."""
+    """The child cannot see a monkeypatched LOCK_DIR: give it a HOME and a
+    cache root whose lock folder is the parent's."""
     home = tmp_path / "home"
     monkeypatch.setattr(ps, "LOCK_DIR", home / ".cache" / "phillit" / "pipeline-locks")
-    return {**os.environ, "HOME": str(home)}
+    return {**os.environ, "HOME": str(home), "PHILLIT_CACHE_DIR": str(home / ".cache" / "phillit")}
 
 
 @posix_only

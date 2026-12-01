@@ -34,6 +34,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from cache_root import cache_root
+
 # File locking: fcntl on Unix, no-op on Windows (rate limiting still works via timestamps)
 try:
     import fcntl
@@ -66,10 +68,16 @@ class RateLimiter:
     callers queue behind it.
     """
 
-    # Lock file directory - per-user, under home: a world-shared temp dir breaks
-    # multi-user hosts (PermissionError on another user's lock files) and invites
-    # name-squatting.
-    LOCK_DIR = Path.home() / ".cache" / "phillit" / "ratelimits"
+    # Test hook: when set, lock_dir() returns it. Otherwise the locks live
+    # under cache_root() - per user, under home unless PHILLIT_CACHE_DIR names
+    # another folder: a world-shared temp dir breaks multi-user hosts
+    # (PermissionError on another user's lock files) and invites name-squatting.
+    LOCK_DIR: Optional[Path] = None
+
+    @classmethod
+    def lock_dir(cls) -> Path:
+        """The lock folder, resolved per call."""
+        return cls.LOCK_DIR if cls.LOCK_DIR is not None else cache_root() / "ratelimits"
 
     def __init__(self, api_name: str, min_interval: float):
         """
@@ -81,8 +89,9 @@ class RateLimiter:
         """
         self.api_name = api_name
         self.min_interval = min_interval
-        self.LOCK_DIR.mkdir(parents=True, exist_ok=True)
-        self.lock_file = self.LOCK_DIR / f".ratelimit_{api_name}.lock"
+        lock_dir = self.lock_dir()
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        self.lock_file = lock_dir / f".ratelimit_{api_name}.lock"
         self._last_wait_time: Optional[float] = None
 
     def _read_timestamp(self, f) -> float:
@@ -333,7 +342,7 @@ def list_active_limiters() -> list[str]:
     Returns:
         List of API names with active lock files
     """
-    lock_dir = RateLimiter.LOCK_DIR
+    lock_dir = RateLimiter.lock_dir()
     if not lock_dir.exists():
         return []
 
@@ -464,7 +473,7 @@ def clear_all_limiters() -> int:
     Returns:
         Number of lock files removed
     """
-    lock_dir = RateLimiter.LOCK_DIR
+    lock_dir = RateLimiter.lock_dir()
     if not lock_dir.exists():
         return 0
 

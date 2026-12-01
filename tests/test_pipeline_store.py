@@ -201,12 +201,23 @@ def test_journal_appends_json_lines_with_event_and_utc_time(store, workdir):
 
 def test_lock_dir_honours_monkeypatched_home(tmp_path, monkeypatch):
     monkeypatch.setattr(ps, "LOCK_DIR", None)
+    monkeypatch.delenv("PHILLIT_CACHE_DIR", raising=False)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     d = ps.lock_dir()
     assert d == home / ".cache" / "phillit" / "pipeline-locks"
+    assert d.is_dir()
+
+
+def test_lock_dir_follows_the_cache_root(tmp_path, monkeypatch):
+    """A host whose home is read-only names the root (phillit-service's
+    sandbox, where only the workspace is writable)."""
+    monkeypatch.setattr(ps, "LOCK_DIR", None)
+    monkeypatch.setenv("PHILLIT_CACHE_DIR", str(tmp_path / "root"))
+    d = ps.lock_dir()
+    assert d == tmp_path / "root" / "pipeline-locks"
     assert d.is_dir()
 
 

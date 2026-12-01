@@ -26,15 +26,18 @@ from search_cache import (
     cache_stats,
 )
 
-# Captured at import time, BEFORE the autouse isolation fixture (conftest)
-# monkeypatches search_cache.CACHE_DIR to tmp_path.
-SHIPPED_CACHE_DIR = search_cache.CACHE_DIR
-
-
-def test_cache_dir_is_per_user():
+def test_cache_dir_is_per_user(monkeypatch):
     """A world-shared temp dir breaks multi-user hosts (PermissionError on
     another user's cache files, name-squatting); the cache lives under home."""
-    assert SHIPPED_CACHE_DIR.is_relative_to(Path.home())
+    monkeypatch.setattr(search_cache, "CACHE_DIR", None)
+    monkeypatch.delenv("PHILLIT_CACHE_DIR", raising=False)
+    assert search_cache.cache_dir() == Path.home() / ".cache" / "phillit" / "search_cache"
+
+
+def test_cache_dir_follows_the_cache_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(search_cache, "CACHE_DIR", None)
+    monkeypatch.setenv("PHILLIT_CACHE_DIR", str(tmp_path / "root"))
+    assert search_cache.cache_dir() == tmp_path / "root" / "search_cache"
 
 
 class TestCacheKey:

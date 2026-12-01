@@ -1152,6 +1152,11 @@ class TestFolder:
         b = af.index_path(Path(str(folder) + "/sub/.."))
         assert a == b and len(a.stem) == 16
 
+    def test_index_follows_the_cache_root(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(af, "PDF_INDEX_DIR", None)
+        monkeypatch.setenv("PHILLIT_CACHE_DIR", str(tmp_path / "root"))
+        assert af.index_path(tmp_path / "pdfs").parent == tmp_path / "root" / "pdf-index"
+
     def test_index_reused_and_changed_file_reread(self, http, workdir, capsys, tmp_path, monkeypatch):
         folder = self._folder(tmp_path, {"a.pdf": other_pdf(), "b.pdf": other_pdf()})
         reads = []
