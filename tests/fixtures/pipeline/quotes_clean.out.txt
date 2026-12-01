@@ -1,0 +1,7 @@
+WARN uncited: "to an appropriate extent" [line 30]
+WARN uncited: "towards totally new capabilities" [line 88]
+WARN uncited: "the traditional aspiration of achieving fully autonomous skills" [line 88]
+WARN uncited: "doesn't settle the normative question" [line 96]
+WARN uncited-fulltext: kosmyna2025brain (sheet 2, sheet 146): "systematically scaled down with the amount of external support," [line 126]
+WARN uncited: "Between cognitive offloading and critical autonomy: a systematic review of the epistemic implicat..." [line 148]
+QUOTES-SUMMARY: {"spans": 29, "titles_skipped": 3, "fulltext_attributed": 0, "fail_unclosed_quote": 0, "fail_licence_lost": 0, "fail_verbatim": 0, "fail_bracket": 0, "fail_ellipsis": 0, "fix_page": 0, "warn_cap": 0, "warn_uncited": 5, "warn_uncited_fulltext": 1, "watched": 4}

@@ -1,0 +1,2 @@
+usage: check_quotes.py <review.md> <merged.bib> --workdir <workdir> --evidence-report <report.json>
+check_quotes.py: error: the following arguments are required: review, bib, --workdir, --evidence-report

@@ -1,0 +1,1 @@
+{"error": "hard_limit: stopped after 570 s; PDFs stored before then are kept"}

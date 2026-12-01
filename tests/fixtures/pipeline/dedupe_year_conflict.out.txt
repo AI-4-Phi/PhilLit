@@ -1,0 +1,4 @@
+  [DEDUPE-DOI] 'smith2020deep' and 'smith2019deep' share DOI 10.1000/example.1 - keeping 'smith2019deep' (kept entry with abstract)
+[KEY-REMAP] smith2020deep -> smith2019deep
+
+  Removed 1 duplicate entries

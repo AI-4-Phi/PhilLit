@@ -1,4 +1,4 @@
-"""Phase 6 evidence-tier telemetry checker.
+"""Check-stage evidence-tier telemetry checker.
 
 Post-hoc, non-blocking scan of the assembled review against its merged
 bibliography: flags citations whose entry carries no evidence-tier stamp,
@@ -125,7 +125,7 @@ _VERB_RE = re.compile(
 # ACCEPTED RESIDUAL, not queued. Extending the verb heuristic as it stands
 # would false-positive on legitimate note-licensed cites (WEB characterization
 # IS licensed from the entry's note); whether a feasible check exists at all --
-# note-vs-prose containment at Phase 6, say -- is open.
+# note-vs-prose containment in the Check stage, say -- is open.
 _LOW_TRUST_TIERS = (se.TIER_EXISTENCE, se.TIER_NONE, None)
 
 
@@ -463,7 +463,7 @@ def status_checks(md: str, entries: dict,
     retracted-cited: one line per cited entry stamped retraction,
     partial_retraction or withdrawal, listing in full each citing sentence,
     extended through the unit's following sentences when the disclosure
-    sits there, so the orchestrator can confirm each discloses the status."""
+    sits there, so the review-assembler can confirm each discloses the status."""
     claims, links = [], []
     disclosed: dict[str, list[str]] = {}
     for unit, keys, citing in _units(md, entries):
@@ -520,7 +520,7 @@ _OVERRIDE_TAG = " [user-requested override]"
 
 
 def parse_override_keys(text: str) -> set[str]:
-    """Citekeys named by the orchestrator's tier-overrides.md.
+    """Citekeys named by the pipeline's tier-overrides.md.
 
     Each line looks like
     `Tier override (user request): k1, k2 (EVIDENCE-EXISTENCE); user's

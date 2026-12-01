@@ -1,0 +1,1 @@
+Usage: generate_bibliography.py <review.md> <literature.bib>

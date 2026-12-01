@@ -908,7 +908,7 @@ class TestFencedReferencesHeadingIsNotABoundary:
         # protects that entry for ever. That is the convergence failure the
         # References strip exists to prevent, reached through unbalanced
         # markdown. It also compounds: the fence stays unclosed in the output,
-        # so every operator re-run of Phase 6 step 4 appends one more section.
+        # so every re-run of Check: References appends one more section.
         text = ('# Review\n\n```text\nunclosed example\n\n'
                 'Smith (2020) argues that p.\n\n'
                 '## References\n\nStale, Entry. 1999. "Gone."\n')
@@ -2159,8 +2159,8 @@ class TestLetterSighting:
         assert self._cited(stale) == ["menary2010cognitive"]
 
     def test_the_renderer_converges_across_the_operator_fix_cycle(self):
-        # SKILL.md Phase 6 step 5 tells the operator to re-run step 4 after a
-        # lint failure, so the second run is the NORMAL path, not an edge case
+        # the assembler's fix loop re-runs the Check stage (References first)
+        # after a lint failure, so the second run is the NORMAL path, not an edge case
         # -- and the cycle that matters is the one where run 1 could NOT
         # discriminate, because only then does its reference list carry the
         # letter that run 2 must not sight.
@@ -3087,8 +3087,8 @@ class TestTitleMentionWiring:
         References section this script emits is a document full of
         net-matchable title spans. That is the fixed-point failure class
         recorded in _strip_references_section's docstring (the letters "never
-        converged at all" over a three-run cycle), and SKILL.md Phase 6 tells
-        operators to re-run step 4 after a lint failure, so second runs happen
+        converged at all" over a three-run cycle), and the assembler's fix loop
+        re-runs the Check stage after a lint failure, so second runs happen
         in normal operation. What contains it here is that the net is fed the
         STRIPPED prose (_title_mentions(prose, ...), not review_text).
 
@@ -3121,7 +3121,7 @@ class TestTitleMentionWiring:
 
 
 # =============================================================================
-# Phase 6 [SAME-WORK] cited-pair advisory
+# Check: References [SAME-WORK] cited-pair advisory
 # =============================================================================
 
 class TestSameWorkCitedAdvisory:

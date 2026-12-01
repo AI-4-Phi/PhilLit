@@ -82,7 +82,7 @@ def build_frontmatter(title: str, date: str | None = None,
     service consumer's.
 
     Warnings go to stderr AND, when a `warnings` list is supplied, into it -
-    the caller's summary is what an autopilot run actually reads, and a
+    the caller's summary is what the review's run summary reports, and a
     dropped title with only a scrollable stderr line ships an untitled
     review with no visible signal.
     """

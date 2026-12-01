@@ -63,9 +63,20 @@ PHILLIT_RULES = {
         # equal this string).
         "Edit(~/.local/state/phillit/reviews/**)",
         "Skill(phillit:literature-review)", "Skill(phillit:philosophy-research)",
+        # The review runs as this one workflow. A skill's allowed-tools cannot
+        # grant it, because the skill's turn ends when the workflow starts.
+        "Workflow(phillit:review-pipeline)",
     ],
     "ask": ["Bash(rm *)", "Bash(rmdir *)"],
 }
+
+# Environment for every session started in the workspace. The advisor is a
+# setting of the user's own Claude Code (`advisorModel`): with it on, every
+# agent of a review sends its whole context to the advisor model once or
+# twice, about a third of a review's usage, with no measured gain (one review
+# without it matched two with it on every structural metric). A value the user
+# set for the same key is never replaced.
+PHILLIT_ENV = {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"}
 
 DROPPED_MODE_NOTE = ('Removed "defaultMode": "default", which an earlier PhilLit setup wrote; '
                      "this workspace now uses your own permission mode.")
@@ -180,6 +191,10 @@ def apply(workspace: Path, plugin_root: Path, dry_run: bool) -> int:
         print(f"ERROR: {settings_path} does not hold a JSON object with an object-valued "
               f'"permissions" key. Aborting; nothing changed.', file=sys.stderr)
         return 2
+    if not isinstance(existing_settings.get("env", {}), dict):
+        print(f'ERROR: the "env" key of {settings_path} is not a JSON object. '
+              f"Aborting; nothing changed.", file=sys.stderr)
+        return 2
 
     merged_perms = merge_permissions(existing_settings.get("permissions", {}), PHILLIT_RULES)
     dropped_mode = setup_wrote_default_mode(merged_perms, settings_path.with_suffix(".json.bak"),
@@ -188,6 +203,7 @@ def apply(workspace: Path, plugin_root: Path, dry_run: bool) -> int:
         del merged_perms["defaultMode"]
     new_settings = dict(existing_settings)
     new_settings["permissions"] = merged_perms
+    new_settings["env"] = {**PHILLIT_ENV, **existing_settings.get("env", {})}
 
     inherited = [k for k in ENV_KEYS if os.environ.get(k)]
     missing = [k for k in ENV_KEYS if not os.environ.get(k)]

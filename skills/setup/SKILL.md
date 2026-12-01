@@ -29,7 +29,7 @@ only they can provide.
      BibTeX-validation hook and is otherwise a silent clean-install failure.
 3. **Preview and ask consent.** Run:
    `bash "$PHILLIT_ROOT/bin/phillit-run" skills/setup/scripts/setup_workspace.py --plugin-root "$PHILLIT_ROOT" --dry-run`
-   Then summarize what will happen in 2–3 short bullets — do not dump the settings JSON
+   Then summarize what will happen in 3–4 short bullets — do not dump the settings JSON
    (show it only if the user asks for details):
    - Creates a `.phillit` folder marker and, for any API keys not already set in the
      environment, a `.env` file to hold them (keys found in the environment are used
@@ -39,6 +39,8 @@ only they can provide.
      they appear in `reviews/`, keeping hours of rewrites off a synced folder), without
      asking permission each time; deleting files and system-level commands still require
      approval
+   - Switches off the advisor model for sessions **in this folder** (only matters if you
+     set one up in Claude Code): with it on, a review uses about half as much again
    - Nothing is sent or published anywhere
    Ask whether to proceed.
 4. **Apply.** On approval, run the same command without `--dry-run`. Keys already set in

@@ -1,7 +1,7 @@
 """The one owner of "is this PDF this work", of the full-text format and of
 quote matching (EVIDENCE-FULLTEXT).
 
-Acquisition (`acquire_fulltext.py`), the evidence barrier and the Phase 6
+Acquisition (`acquire_fulltext.py`), the evidence barrier and the Check-stage
 quotation gate (`check_quotes.py`) all call in here; none re-implements a
 rule. Rulings: `docs/ideas/fulltext-evidence-tier.md`.
 

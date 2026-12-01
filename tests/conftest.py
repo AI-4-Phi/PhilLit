@@ -29,6 +29,9 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import search_cache  # noqa: E402
 from rate_limiter import RateLimiter  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).parent.parent / "skills" / "literature-review" / "scripts"))
+import pipeline_store  # noqa: E402
+
 
 # =============================================================================
 # Path Fixtures
@@ -224,3 +227,4 @@ def isolated_phillit_dirs(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(RateLimiter, "LOCK_DIR", tmp_path / "phillit-ratelimits")
     monkeypatch.setattr(search_cache, "CACHE_DIR", tmp_path / "phillit-search-cache")
+    monkeypatch.setattr(pipeline_store, "LOCK_DIR", tmp_path / "phillit-pipeline-locks")

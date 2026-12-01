@@ -1,0 +1,2 @@
+usage: check_evidence.py <review.md> <merged.bib> [--overrides <tier-overrides.md>]
+check_evidence.py: error: the following arguments are required: review, bib

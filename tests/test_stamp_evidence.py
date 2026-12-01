@@ -279,7 +279,7 @@ class TestStampEntryText:
         the stamp still on a one-level regex, a two-level value was SEEN by
         the parse but MISSED by the stamp, which then inserted a second
         `keywords =` -- a duplicate field pybtex rejects, taking down every
-        Phase 6 parse of the file."""
+        Build and Check parse of the file."""
         entry = ("@article{k,\n  author = {A},\n  year = {2020},\n"
                  "  keywords = {ethics {\\'{e}}, High, INCOMPLETE}\n}")
         out = stamp_entry_text(entry, "EVIDENCE-NONE")

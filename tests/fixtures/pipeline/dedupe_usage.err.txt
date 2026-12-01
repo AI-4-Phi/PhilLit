@@ -1,0 +1,3 @@
+usage: dedupe_bib.py [-h] [--evidence-report EVIDENCE_REPORT]
+                     output inputs [inputs ...]
+dedupe_bib.py: error: the following arguments are required: output, inputs

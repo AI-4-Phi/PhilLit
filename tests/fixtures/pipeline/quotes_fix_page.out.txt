@@ -1,0 +1,3 @@
+FIX page: Kosmyna et al. 2025: the text gives page 12, not 14: "scaled down" [line 40]
+WARN cap: kosmyna2025brain: 150 words quoted from this work (cap 150)
+QUOTES-SUMMARY: {"spans": 3, "titles_skipped": 0, "fulltext_attributed": 3, "fail_unclosed_quote": 0, "fail_licence_lost": 0, "fail_verbatim": 0, "fail_bracket": 0, "fail_ellipsis": 0, "fix_page": 1, "warn_cap": 1, "warn_uncited": 0, "warn_uncited_fulltext": 0, "watched": 1}

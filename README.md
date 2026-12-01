@@ -15,7 +15,7 @@
   <a href="https://docs.google.com/forms/d/e/1FAIpQLScBWy8XdrwdkFuWQ_3o5d6ETAzSgrT-s0FvmwmTZPWpDgT5sg/viewform"><strong>Sign up for our research study</strong></a>
 </p>
 
-PhilLit generates analytical literature reviews with verified bibliographies for philosophy research. Give it a topic description, and it searches academic databases, collects and checks references, and writes a structured review — typically in about 45 minutes.
+PhilLit generates analytical literature reviews with verified bibliographies for philosophy research. Give it a topic description, and it searches academic databases, collects and checks references, and writes a structured review — typically in about an hour.
 
 PhilLit is free and open-source. You only pay Anthropic for using Claude. This is a research project evaluating AI-generated literature reviews for philosophy ([see below](#participate-in-research)).
 
@@ -33,15 +33,15 @@ PhilLit is free and open-source. You only pay Anthropic for using Claude. This i
 
 ## What does it cost?
 
-PhilLit itself is free. Running it requires [Claude Code](https://docs.anthropic.com/en/docs/claude-code), which needs a subscription or API access. Each literature review uses roughly **$9** to **$13 in API credits**, depending on whether you use Sonnet or Opus. 
+PhilLit itself is free. Running it requires [Claude Code](https://docs.anthropic.com/en/docs/claude-code), which needs a subscription or API access. A literature review uses roughly **$20 to $35 in API credits** (measured: about $22 for a review run on Sonnet, with Opus for the outline and the final fixes). With a subscription, a review counts against your usage limits instead; a review cut short by a limit continues when you start it again.
 
 ## Quick Start
 
 **What you need:**
 
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) — the AI coding tool that runs PhilLit
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), version 2.1.332 or later — the AI coding tool that runs PhilLit
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`jq`](https://jqlang.github.io/jq/download/) on your PATH — PhilLit runs its Python through `uv` and parses JSON with `jq`
-- A [Brave Search API key](https://brave.com/search/api/) (free tier) and, optionally, a [Semantic Scholar key](https://www.semanticscholar.org/product/api#api-key) for better search results
+- A [Brave Search API key](https://brave.com/search/api/) (free tier) and your email address (for CrossRef's polite pool, `CROSSREF_MAILTO`); optionally a [Semantic Scholar key](https://www.semanticscholar.org/product/api#api-key) for better search results
 
 **1. Install the plugin** in Claude Code:
 
@@ -58,13 +58,15 @@ PhilLit itself is free. Running it requires [Claude Code](https://docs.anthropic
 
 This creates a `.phillit/` marker and a `.env` for any API keys not already set in your environment (keys found there are used as-is and never copied into a file), and merges PhilLit's permission rules into that directory's `.claude/settings.json` (see [Trust model](#trust-model)). Then add the missing keys to `.env`. If Claude Code asks whether you trust this folder, accept — the merged permission rules only take effect in trusted folders.
 
-**3. Request a review** — describe your topic and PhilLit does the rest (~45 minutes):
+**3. Request a review** — describe your topic and PhilLit does the rest:
 
 ```
 I need a literature review on [topic].
 
 [Describe the topic in 1-5 paragraphs]
 ```
+
+PhilLit asks questions only before it starts: whether you have a copy of a work your request names whose PDF it could not find, whether to continue an earlier review it finds unfinished, and what to do when another review in the folder is still active. After that the review runs on its own in the background; its progress shows in `/workflows`. If the session ends or a usage limit stops the review, start the same request again in the same folder: PhilLit continues where it stopped.
 
 **Updating**: plugins from third-party marketplaces do not auto-update by default. To get the newest version:
 
@@ -80,24 +82,31 @@ Or enable auto-update for the ai4phi marketplace in the `/plugin` → Marketplac
 ## What does it look like?
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="PhilLit in action: generating a literature review" width="500">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/workflow-dark.png">
+    <img src="assets/workflow-light.png" alt="The review-pipeline workflow in Claude Code: the six phases on the left, eight domain researchers working in parallel on the right" width="700">
+  </picture>
 </p>
 
-*PhilLit running a literature review. The system decomposes the topic into research domains and searches multiple academic databases in parallel.*
+*A review in progress, as `/workflows` shows it: the plan is done, and eight researchers search the literature for their domains in parallel. Delivery runs inside the Check phase.*
 
 ## How It Works
 
-1. **Plan** — Breaks your topic into searchable research domains
-2. **Research** — Searches academic databases for each domain, collects and verifies references
-3. **Outline** — Designs the structure of the review based on the collected literature
-4. **Write** — Drafts each section of the review
-5. **Assemble** — Combines sections into a final document with a complete bibliography
+The review runs as one Claude Code workflow. A Python pipeline decides every step and enforces every check; AI agents do the reading and writing.
+
+1. **Plan** — an agent breaks your topic into searchable research domains
+2. **Research** — one agent per domain searches the academic databases and collects references
+3. **Evidence** — the pipeline verifies every reference and records what the review may claim about it: from its full text, its abstract, a web page, an encyclopedia entry, or only that it exists
+4. **Outline** — an agent designs the structure of the review from the collected literature
+5. **Write** — one agent per section drafts it, checking each claim against what the evidence allows
+6. **Check** — the pipeline assembles the review and checks citations, quotations and claims; an agent fixes what the checks find, and the review is delivered only when the checks are clean
+7. **Deliver** — the pipeline writes the bibliographies, the Word and PDF versions, and a short summary of what you should know about the run
 
 ## Trust model
 
 PhilLit runs as a Claude Code plugin, so its skills, agents, and hooks execute with the same shell privileges as Claude Code itself.
 
-- **`/phillit:setup` writes only to the current directory.** It creates `.phillit/` and (when API keys are missing from your environment) `.env`, and merges permission rules into `./.claude/settings.json` (backing up any existing file first). It never touches anything outside that folder, and never copies API-key values from your environment into files.
+- **`/phillit:setup` writes only to the current directory.** It creates `.phillit/` and (when API keys are missing from your environment) `.env`, and merges permission rules and one setting into `./.claude/settings.json` (backing up any existing file first). The setting, `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, keeps a personal "advisor" model setting from sending every agent's context to a second model, which raised a review's cost by about half in our measurement; a value you set yourself is kept. It never touches anything outside that folder, and never copies API-key values from your environment into files.
 - **The merged rules grant broad `Bash`** (plus file edits scoped to `reviews/` via `Edit(reviews/**)` and to the local work folder via `Edit(~/.local/state/phillit/reviews/**)`, which cover all file-editing tools, and `deny`/`ask` rules for dangerous commands) **in that directory and in the local work folder only**, so reviews run without a prompt on every command. Broad `Bash` is required because the research agents build many short shell commands that no finite allowlist can enumerate.
 - **PhilLit works on a review in `~/.local/state/phillit/reviews/`** — outside your folder, so a synced folder (OneDrive, iCloud) is not flooded with hours of rewrites — **and copies it into `./reviews/` once, when it is finished or abandoned.** It pushes nothing anywhere. Set `PHILLIT_WORKDIR=inplace` (environment or `.env`) to work in `./reviews/` directly. If several machines share a synced workspace, upgrade PhilLit on all of them. Searches hit public academic APIs using the keys in your `.env` or environment.
 
@@ -116,10 +125,12 @@ Prefer not to auto-merge settings? Add this to your own `.claude/settings.json` 
       "Read", "Grep", "Glob", "WebSearch", "WebFetch", "Bash",
       "Edit(reviews/**)",
       "Edit(~/.local/state/phillit/reviews/**)",
-      "Skill(phillit:literature-review)", "Skill(phillit:philosophy-research)"
+      "Skill(phillit:literature-review)", "Skill(phillit:philosophy-research)",
+      "Workflow(phillit:review-pipeline)"
     ],
     "ask": ["Bash(rm *)", "Bash(rmdir *)"]
-  }
+  },
+  "env": { "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1" }
 }
 ```
 
@@ -142,12 +153,18 @@ reviews/[topic]/
 ├── literature-[topic]-annotated.bib  # Reference-manager import: notes + topical keywords
 ├── research-notes-[topic].md         # Per-domain research notes
 └── intermediate_files/
-    ├── json/                         # API response files (archived)
+    ├── json/                         # API results, ledgers, evidence report
+    ├── fulltext/                     # Stored PDFs and their text
     ├── lit-review-plan.md            # Domain decomposition
     ├── literature-[topic]-merged.bib # Pre-split bib (notes and all), kept as a fallback
     ├── literature-domain-*.bib       # Per-domain BibTeX files
     ├── synthesis-outline.md          # Review structure
     ├── synthesis-section-*.md        # Individual sections
+    ├── tier-overrides.md             # Works your request named that the evidence would have barred
+    ├── run-digest.md                 # The short version shown at the end, pointing to run-summary.md
+    ├── run-summary.md                # What the run wants you to know: caveats, unverified works, checks
+    ├── run-report.json               # The same, as data
+    ├── pipeline/                     # The pipeline's state, journal, check records and agent reports
     └── task-progress.md              # Progress tracker
 ```
 

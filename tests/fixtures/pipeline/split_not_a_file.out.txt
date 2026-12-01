@@ -1,0 +1,1 @@
+SPLIT-ERROR: not a file: /tmp/w/nonexistent.bib

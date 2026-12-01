@@ -8,7 +8,9 @@ The gate must:
 - propagate the wrapper's exit status so hooks.json's || echo fallback fires,
 - fail open but LOUD on mis-wired arguments.
 """
+import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -165,12 +167,12 @@ def test_ledger_needle_reaches_the_real_gate_end_to_end(tmp_path):
     assert allowed.stdout.strip() == "{}"
 
 
-def test_dispatch_needle_wakes_the_real_gate_for_an_omitted_flag(tmp_path):
-    # The call the dispatch gate exists for carries NO run_in_background, so
-    # the old needle never woke it; subagent_type is in every dispatch.
+def _real_ledger_gate(tmp_path):
+    """A plugin root holding the real ledger/records gate, a uv shim that runs it
+    with python3, and a marked workspace; returns (root, env)."""
     root = _plugin_root(tmp_path)
-    (root / "hooks" / "block_subagent_background_dispatch.py").write_text(
-        (REPO / "hooks" / "block_subagent_background_dispatch.py").read_text(encoding="utf-8"),
+    (root / "hooks" / "block_ledger_write.py").write_text(
+        (REPO / "hooks" / "block_ledger_write.py").read_text(encoding="utf-8"),
         encoding="utf-8")
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
@@ -179,21 +181,63 @@ def test_dispatch_needle_wakes_the_real_gate_for_an_omitted_flag(tmp_path):
     (fakebin / "uv").chmod(0o755)
     proj = tmp_path / "workspace"
     (proj / ".phillit").mkdir(parents=True)
-    env = {"CLAUDE_PROJECT_DIR": str(proj), "PHILLIT_UV": str(fakebin / "uv"),
-           "HOME": str(tmp_path), "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": ""}
-    # The needle as hooks.json wires it, so the two cannot drift apart.
-    import json, re
+    return root, {"CLAUDE_PROJECT_DIR": str(proj), "PHILLIT_UV": str(fakebin / "uv"),
+                  "HOME": str(tmp_path)}
+
+
+def _pipeline_needles():
+    """The needle hooks.json wires for the records gate, read from the file so
+    the two cannot drift apart."""
     hooks = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    needles = {re.search(r'fast_gate\.sh" (\S+) hooks/block_subagent_background_dispatch\.py',
-                         h["command"]).group(1)
-               for entry in hooks["hooks"]["PreToolUse"] for h in entry["hooks"]
-               if "block_subagent_background_dispatch.py" in h["command"]}
+    return {re.search(r'fast_gate\.sh" (\S+) hooks/block_ledger_write\.py', h["command"]).group(1)
+            for entry in hooks["hooks"]["PreToolUse"] for h in entry["hooks"]
+            if "block_ledger_write.py" in h["command"]} - {"_ledger-"}
+
+
+def test_pipeline_needle_reaches_the_real_gate_end_to_end(tmp_path):
+    # Marker -> needle -> phillit-run -> gate, for a records write (deny, with
+    # a Windows path and a mixed-case path too), for the files agents DO write
+    # (allow), and for a mere content mention of the folder (allow).
+    root, env = _real_ledger_gate(tmp_path)
+    needles = _pipeline_needles()
     assert len(needles) == 1
-    out = _run(root, [needles.pop(), "hooks/block_subagent_background_dispatch.py"], env,
-               stdin='{"tool_name": "Agent", "tool_input": {"subagent_type":'
-                     ' "phillit:domain-literature-researcher", "prompt": "p"}}')
-    assert out.returncode == 0, out.stderr
-    assert '"run_in_background": false' in out.stdout
+    needle = needles.pop()
+
+    def call(path, content=""):
+        payload = json.dumps({"tool_name": "Write",
+                              "tool_input": {"file_path": path, "content": content}})
+        out = _run(root, [needle, "hooks/block_ledger_write.py"], env, stdin=payload)
+        assert out.returncode == 0, out.stderr
+        return out.stdout.strip()
+
+    base = "/ws/reviews/x/intermediate_files/pipeline/"
+    assert '"permissionDecision": "deny"' in call(base + "records/research-1.json")
+    assert '"permissionDecision": "deny"' in call(base + "state.json")
+    assert '"permissionDecision": "deny"' in call(base + "journal.jsonl")
+    assert '"permissionDecision": "deny"' in call(
+        "C:\\ws\\reviews\\x\\intermediate_files\\pipeline\\records\\plan.json")
+    assert '"permissionDecision": "deny"' in call(
+        "/WS/Reviews/X/Intermediate_Files/PIPELINE/Records/plan.json")
+    assert call(base + "reports/plan.json") == "{}"
+    assert call(base + "plan.json") == "{}"
+    assert call(base + "outline.json") == "{}"
+    assert call("/ws/notes.md", content="see intermediate_files/pipeline/records") == "{}"
+
+
+def test_pipeline_needle_matches_case_insensitively_and_with_windows_paths(tmp_path):
+    root = _plugin_root(tmp_path)
+    fake = _fake_uv(tmp_path)
+    proj = tmp_path / "workspace"
+    (proj / ".phillit").mkdir(parents=True)
+    needle = _pipeline_needles().pop()
+    for path in (r"C:\ws\x\intermediate_files\pipeline\state.json",
+                 "/ws/x/INTERMEDIATE_FILES/PIPELINE/state.json"):
+        result = _run(root, [needle, "hooks/h.py"],
+                      {"CLAUDE_PROJECT_DIR": str(proj), "PHILLIT_UV": str(fake),
+                       "HOME": str(tmp_path)},
+                      stdin=json.dumps({"tool_input": {"file_path": path}}))
+        assert result.returncode == 0, result.stderr
+        assert "ARGS=run --locked" in result.stdout, path
 
 
 def test_propagates_uv_failure_for_fail_open_fallback(tmp_path):

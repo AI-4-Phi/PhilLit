@@ -1,0 +1,2 @@
+CHECK brand-new-check: kosmyna2025brain
+CHECK-SUMMARY: {"unstamped": 0, "none_cited": 0, "reporting_verb": 0, "status_claim": 0, "retracted_cited": 0, "status_link": 0}

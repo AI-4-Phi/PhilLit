@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split the merged bibliography into the three Phase 6 deliverables, one
+"""Split the merged bibliography into the three Deliver-stage deliverables, one
 purpose each:
 
 - `literature-<project>.bib` - the TRACK RECORD: every verdict an agent
@@ -77,7 +77,7 @@ def _split_keywords(value: str) -> tuple[list[str], str]:
 
 
 def track_keywords(value: str) -> str:
-    """Every verdict kept; only the Phase-3 tokens (INCOMPLETE, no-abstract)
+    """Every verdict kept; only the Research-stage tokens (INCOMPLETE, no-abstract)
     go, as they leave the delivered bib today."""
     tokens, marker = _split_keywords(value)
     kept = [t for t in tokens if t not in se.DROP_TOKENS]
@@ -262,7 +262,7 @@ def split(bib_path: Path, plan_path: Path | None) -> dict:
     else:
         # Only for a file that IS written: a withheld block is analysis left
         # out of it. The summary names labels only (reader_summary), since
-        # SKILL.md relays this line to the user verbatim.
+        # the pipeline's run summary shows this line to the user verbatim.
         for d in domains:
             if d.withheld is not None:
                 notices.append(f"{notes_path.name}: the notes for domain "

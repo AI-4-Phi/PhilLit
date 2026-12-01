@@ -1,0 +1,2 @@
+[DEDUPE] warning: no --evidence-report; tier tokens not re-stamped
+  [DEDUPE-DOI] year conflict: 'smith2019deep' (2019, a.bib) and 'smith2020deep' (2020, b.bib) share DOI 10.1000/example.1 - the survivor 'smith2019deep' keeps 2019, chosen by abstract and importance, not by year; check it against the prose (and CrossRef) and fix the wrong year before generating the bibliography

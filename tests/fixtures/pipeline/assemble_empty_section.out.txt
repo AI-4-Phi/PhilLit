@@ -1,0 +1,7 @@
+Assembled 1 sections into out.md
+  - synthesis-section-1.md (23 bytes)
+Total: 23 bytes
+
+Warnings:
+  - invalid date dropped from frontmatter (need YYYY-MM-DD, got 10 chars)
+  - Empty section: synthesis-section-2.md

@@ -906,7 +906,7 @@ def _corroborated_list(review_text: str, m, records) -> tuple:
     walked part is a suffix of the prose list; and a distributive reading
     the guard words do not cover ("Clark, Menary, and Sutton (2010) defend
     their own versions") with a matching trio record drops the solo works,
-    printed as [COLLISION] dropped for the orchestrator to resolve.
+    printed as [COLLISION] dropped for the review-assembler to resolve.
 
     The two-author "A & B (2019)" is deliberately NOT read here; see
     _rejected_span_surnames for why that parse was declined. And a list
@@ -1563,7 +1563,7 @@ def _members_are_distinct_works(members: list[dict]) -> bool:
     copies lettered a/b/c, prose "Menary (2010b)", the richer copy dropped
     pre-dedup with no [SUFFIX] and no [DEDUP] line. Widening the predicate is
     not the fix: the containment is that dedupe_bib.py runs BEFORE this script
-    in Phase 6, and any pair the assigner does link carries one letter and is
+    in the pipeline (Build, then Check), and any pair the assigner does link carries one letter and is
     caught by the distinct-letters conjunct instead. No CITED work is lost in
     the measured case (the copies are one work), which is why this is a
     documented limit and not a keep-all rule.
@@ -1593,14 +1593,14 @@ def _resolve_collisions(records: list[dict], review_text: str,
     ACCEPTED RESIDUAL (narrow): when a bib still holds an unmerged duplicate
     pair, a drop here removes the richer member before dedup could union its
     journal/volume/pages/doi into the survivor, so the survivor keeps only its
-    own scant fields. Protected on the real pipeline -- SKILL.md Phase 6 runs
-    dedupe_bib.py BEFORE this script, so the pair is already one entry with
+    own scant fields. Protected on the real pipeline -- the Build stage runs
+    dedupe_bib.py BEFORE this script (`step_refs` runs it in Check), so the pair is already one entry with
     fields unioned. Reachable only on a standalone or manual invocation.
 
     ACCEPTED RESIDUAL (keep-all resurrection): the protective keep-all branch
     carries a suffix group's UNCITED sibling through even when the synthesis
     outline excluded it as EVIDENCE-NONE, so an evidence-excluded entry can
-    reach delivered References. Observed once on a live run, whose orchestrator
+    reach delivered References. Observed once on a live run, whose assembler
     removed the entry by hand. Recorded, not queued. If it recurs, the two
     directions worth evaluating are assembly-time letter re-derivation over the
     delivered set (assembly can renumber prose and References together, which
@@ -1743,7 +1743,7 @@ def _resolve_collisions(records: list[dict], review_text: str,
         # Letters the prose used that this group could not resolve. Per-group
         # (not function-scope): at function scope one group's typo would leak
         # into every later group. Holds the letters, not just a flag, so the
-        # warning can name the citation the operator has to go and fix; its
+        # warning can name the citation the review-assembler has to go and fix; its
         # truthiness is what the branch conditions below read.
         unmatched_letters = set()
         # The subset of those whose letter DOES name a member, where the
@@ -2010,8 +2010,8 @@ def _strip_references_section(review_text: str) -> str:
     it, which _sighted_letters reads as a genuine mention. So on a second run
     the reference list sights every letter it printed, no member of any group
     can be dropped again, and a phantom reference becomes a self-perpetuating
-    fixed point. SKILL.md Phase 6 step 5 tells the operator to re-run step 4
-    after a lint failure, so this fired in normal operation: measured over a
+    fixed point. The pipeline re-runs this script after the assembler's fixes
+    (`step_refs`, every Check round), so this fired in normal operation: measured over a
     three-run cycle, the pre-F resolver converged at run 2 and F never
     converged at all.
 
@@ -2182,7 +2182,7 @@ def warn_same_work_cited(cited: list) -> None:
     annotation upstream marks the same groups, via the SAME shared
     helpers - never re-implement the rule locally). Print-only on the
     [SAME-WORK] channel; never blocks, never merges, exit code unchanged -
-    the DOI guard and Phase 6 dedup are untouched.
+    the DOI guard and the Build-stage dedup are untouched.
 
     Feeds same_work_key RAW field values (entry.fields.get, _raw_surname),
     NOT the decoded _get_field/_get_full_surname this module uses

@@ -1,0 +1,1604 @@
+"""The review pipeline's deterministic steps: one function per step.
+
+Each step runs the scripts it wraps through ``ctx.run`` (a subprocess with
+cwd = the workspace root and the environment unchanged; tests inject a fake),
+parses their output with ``pipeline_parse``, and writes one record through
+``ctx.store``. A record's ``inputs`` are the files the step read and its
+``outputs`` the files it wrote, both relative to the review folder. A file the
+step rewrites (the barrier's domain bibs and cleaning ledgers) is listed under
+``outputs`` only, hashed after the run: listed under both, with its old and
+its new hash, the record could never be current.
+
+Every step journals ``begin`` / ``end`` with ``unit`` (``end`` also carries
+``status``) and returns a ``StepResult``: ``status`` ok | blocked | crashed,
+``blocking`` (texts, verbatim where a script supplied them) and ``lines``
+(report lines by kind, for the summary). The record's ``result`` is the
+parser's dict plus ``step_status`` and whatever the summary needs, so a
+record also exists for a step that blocked: completion is a record whose
+``result.step_status`` is "ok".
+
+The first part holds the Evidence stage: gap texts, the evidence barrier and
+the tier overrides, with ``match_named_work``, the deterministic form of
+the tier-override rule ported from the skill-driven review.
+
+The second part holds Build (assemble, normalize headings, dedupe; key remaps
+applied to the override file; the CrossRef year of every year conflict), the
+References step and Check (lint, the telemetry checker, the quotation gate).
+``evaluate_blocking`` is the one owner of what blocks; ``findings.json`` is
+the assembler's work list; ``check_is_clean_and_current`` is the gate Deliver
+and Publish ask. A check counts only for the bytes it read: its record holds
+the manifest ``check_inputs`` gave before the checkers ran, and the
+``checker_digest`` of the code that judged them.
+
+The third part holds Deliver as three steps (split, clean-up, render). The
+split first binds the delivery to the clean check in the ``deliver-intent``
+record; ``relocated`` says where each checked file lives afterwards, which
+is how a resumed Deliver and Publish verify the checked bytes.
+
+Standard library plus the repo's own modules; no environment is read at
+import time.
+"""
+
+from __future__ import annotations
+
+import errno
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, TypedDict
+
+_HERE = Path(__file__).resolve().parent
+_HOOKS = _HERE.parent.parent.parent / "hooks"
+for _p in (str(_HERE), str(_HOOKS)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import pipeline_parse  # noqa: E402
+from bib_comments import is_verbatim_block  # noqa: E402
+from bib_identity import (  # noqa: E402
+    first_author_surname,
+    normalize_doi,
+    same_work_year,
+    title_key,
+)
+from generate_bibliography import clean_bibtex_str  # noqa: E402
+from pipeline_store import MISSING, PIPELINE_DIR, Store, manifest, sha256_file  # noqa: E402
+from stamp_evidence import (  # noqa: E402
+    TIER_RANK,
+    entry_header,
+    parse_entry_fields,
+    split_entries,
+)
+
+REQUEST_PATH = f"{PIPELINE_DIR}/request.json"
+OVERRIDES_PATH = "tier-overrides.md"
+GAP_REPORT_PATH = "intermediate_files/json/fulltext_acquisition.json"
+EVIDENCE_REPORT_PATH = "intermediate_files/json/evidence_report.json"
+FULLTEXT_DIR = "intermediate_files/fulltext"
+
+# Tiers at which a named work needs no override (the rule ported from the skill-driven review).
+STRONG_TIERS = frozenset({"EVIDENCE-FULLTEXT", "EVIDENCE-ABSTRACT",
+                          "EVIDENCE-CONTEXT", "EVIDENCE-WEB"})
+OVERRIDE_PREFIX = "Tier override (user request):"
+
+_STEP_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_DOMAIN_BIB_RE = re.compile(r"^literature-domain-(\d+)\.bib$")
+
+
+class StepResult(TypedDict):
+    status: str          # ok | blocked | crashed
+    blocking: list[str]
+    lines: dict
+
+
+Runner = Callable[[str, list[str]], tuple[int, str, str]]
+
+
+@dataclass
+class Ctx:
+    """What every step gets: the review folder, the workspace (the cwd of
+    every wrapped script), the review name, the store, the scripts folder,
+    ``run(step, argv) -> (rc, stdout, stderr)`` for a bundled Python script
+    (argv starts with the script) and ``run_tool(step, argv)`` for an
+    external program (argv starts with the executable; Render's pandoc).
+    A context built without ``run_tool`` cannot run one: the step raises."""
+    workdir: Path
+    workspace: Path
+    name: str
+    store: Store
+    scripts: Path
+    run: Runner
+    run_tool: Runner | None = None
+
+
+def _runner(workdir: Path, workspace: Path, prefix: list[str]) -> Runner:
+    """``(step, argv) -> (rc, out, err)``: runs ``[*prefix, *argv]`` with cwd
+    = the workspace and the environment unchanged, and saves the raw streams
+    to ``steps/<step>.{out,err}``."""
+
+    def run(step: str, argv: list[str]) -> tuple[int, str, str]:
+        if not isinstance(step, str) or not _STEP_RE.match(step):
+            raise ValueError(f"invalid step name: {step!r}")
+        proc = subprocess.run(
+            [*prefix, *[str(a) for a in argv]],
+            cwd=str(workspace), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        out = proc.stdout.decode("utf-8", errors="replace")
+        err = proc.stderr.decode("utf-8", errors="replace")
+        steps = workdir / PIPELINE_DIR / "steps"
+        steps.mkdir(parents=True, exist_ok=True)
+        for suffix, text in ((".out", out), (".err", err)):
+            with open(steps / f"{step}{suffix}", "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        return proc.returncode, out, err
+
+    return run
+
+
+def make_ctx(workdir: Path, workspace: Path, name: str) -> Ctx:
+    """The real context: ``run`` executes ``[sys.executable, *argv]``,
+    ``run_tool`` executes ``argv`` as given."""
+    workdir = Path(workdir)
+    workspace = Path(workspace)
+    return Ctx(workdir=workdir, workspace=workspace, name=name, store=Store(workdir),
+               scripts=_HERE, run=_runner(workdir, workspace, [sys.executable]),
+               run_tool=_runner(workdir, workspace, []))
+
+
+# --------------------------------------------------------------------- helpers
+
+
+def _domain_bibs(n_domains: int) -> list[str]:
+    return [f"literature-domain-{i}.bib" for i in range(1, n_domains + 1)]
+
+
+def _rel_glob(workdir: Path, folder: str, patterns: tuple[str, ...]) -> list[str]:
+    base = workdir / folder
+    if not base.is_dir():
+        return []
+    found = {p.relative_to(workdir).as_posix()
+             for pat in patterns for p in base.glob(pat) if p.is_file()}
+    return sorted(found)
+
+
+def _read_json_dict(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _finish(ctx: Ctx, unit: str, *, inputs: dict, outputs_rel: list[str], result: dict,
+            step: StepResult) -> StepResult:
+    """Write the record (outputs hashed now) and the closing journal line."""
+    result = dict(result)
+    result["step_status"] = step["status"]
+    result["blocking"] = list(step["blocking"])
+    ctx.store.write_record(unit, inputs=inputs, outputs=manifest(ctx.workdir, outputs_rel),
+                           result=result)
+    ctx.store.journal("end", unit=unit, status=step["status"])
+    return step
+
+
+def _verbatim(rc: int, out: str, err: str) -> str:
+    """A failed command's own output, unclipped, for the summary."""
+    parts = [s.strip() for s in (out, err) if s.strip()]
+    return "\n".join(parts) if parts else f"exit code {rc} with no output"
+
+
+# ----------------------------------------------------------------------- gaps
+
+
+def step_gaps(ctx: Ctx, n_domains: int) -> StepResult:
+    """``acquire_fulltext.py W --gaps --domains N``. Never blocks: a crash or a
+    hard-limit stop is recorded with its verbatim output and the run goes on
+    to the barrier, as the skill-driven review did."""
+    unit = "gaps"
+    ctx.store.journal("begin", unit=unit)
+    bibs = _domain_bibs(n_domains)
+    inputs = manifest(ctx.workdir, bibs)
+    argv = [str(ctx.scripts / "acquire_fulltext.py"), str(ctx.workdir),
+            "--gaps", "--domains", str(n_domains)]
+    rc, out, err = ctx.run(unit, argv)
+    parsed = pipeline_parse.parse_gaps(rc, out, err)
+    lines = dict(parsed.get("lines") or {})
+    result = dict(parsed)
+    result.update(returncode=rc, stdout=out, stderr=err)
+    if parsed["status"] != "ok":
+        lines["crash"] = [_verbatim(rc, out, err)]
+        result["suggestions"] = []
+    else:
+        report = _read_json_dict(ctx.workdir / GAP_REPORT_PATH) or {}
+        entries = report.get("entries")
+        result["suggestions"] = [
+            {k: e.get(k) for k in ("domain", "key", "surname", "year", "title", "suggestions")}
+            for e in (entries if isinstance(entries, list) else [])
+            if isinstance(e, dict) and isinstance(e.get("suggestions"), list) and e["suggestions"]
+        ]
+    outputs = [GAP_REPORT_PATH, *_rel_glob(ctx.workdir, FULLTEXT_DIR, ("*.pdf", "*.json"))]
+    return _finish(ctx, unit, inputs=inputs, outputs_rel=outputs, result=result,
+                   step=StepResult(status="ok", blocking=[], lines=lines))
+
+
+# -------------------------------------------------------------------- barrier
+
+
+def _report_extract(report: dict | None) -> dict:
+    """What the summary reads from evidence_report.json (the printed summary
+    carries the venue check's status but not why)."""
+    if not report:
+        return {}
+    out: dict = {}
+    vv = report.get("venue_vetting")
+    if isinstance(vv, dict):
+        out["venue_vetting"] = {"status": vv.get("status"), "reason": vv.get("reason"),
+                                "error": vv.get("error")}
+    sn = report.get("status_notice")
+    if isinstance(sn, dict):
+        out["status_notice"] = {"status": sn.get("status"), "reason": sn.get("reason")}
+    ft = report.get("fulltext")
+    if isinstance(ft, dict):
+        out["fulltext"] = {k: ft.get(k) for k in
+                           ("status", "error", "rejected", "deadline", "unbound_records")}
+    return out
+
+
+def step_barrier(ctx: Ctx, n_domains: int) -> StepResult:
+    """``evidence_barrier.py W --domains N``. A nonzero exit blocks, with the
+    summary's ``error`` line verbatim; exit 0 with output the parser does not
+    accept is a crash, which blocks too; ``degraded`` passes with
+    ``degraded_by``."""
+    unit = "barrier"
+    ctx.store.journal("begin", unit=unit)
+    n = range(1, n_domains + 1)
+    read_only = [
+        *[f"intermediate_files/json/enrichment_ledger-literature-domain-{i}.json" for i in n],
+        *[f"intermediate_files/json/encyclopedia_entries-domain-{i}.json" for i in n],
+        *_rel_glob(ctx.workdir, "intermediate_files/web_captures", ("*.json",)),
+        *_rel_glob(ctx.workdir, FULLTEXT_DIR, ("*.pdf", "*.json")),
+    ]
+    inputs = manifest(ctx.workdir, read_only)
+    argv = [str(ctx.scripts / "evidence_barrier.py"), str(ctx.workdir),
+            "--domains", str(n_domains)]
+    rc, out, err = ctx.run(unit, argv)
+    parsed = pipeline_parse.parse_barrier(rc, out, err)
+    lines = dict(parsed.get("lines") or {})
+    result = dict(parsed)
+    result.update(returncode=rc, stderr=err)
+    result["report_extract"] = _report_extract(_read_json_dict(ctx.workdir / EVIDENCE_REPORT_PATH))
+    if parsed["status"] == "ok":
+        step = StepResult(status="ok", blocking=[], lines=lines)
+    else:
+        reason = (lines.get("error") or [parsed.get("reason") or _verbatim(rc, out, err)])[0]
+        step = StepResult(status="blocked" if rc != 0 else "crashed", blocking=[reason],
+                          lines=lines)
+    outputs = [
+        *_domain_bibs(n_domains),
+        *[f"intermediate_files/json/cleaning_ledger-literature-domain-{i}.json" for i in n],
+        EVIDENCE_REPORT_PATH,
+        *_rel_glob(ctx.workdir, FULLTEXT_DIR, ("*.txt",)),
+    ]
+    return _finish(ctx, unit, inputs=inputs, outputs_rel=outputs, result=result, step=step)
+
+
+# ------------------------------------------------------------ named works
+
+
+def read_bib_entries(path: Path) -> list[dict]:
+    """``{"key", "bib", "fields"}`` per entry of a bib file; ``@comment``,
+    ``@string`` and ``@preamble`` blocks are skipped first."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    entries = []
+    for chunk in split_entries(text):
+        if is_verbatim_block(chunk):
+            continue
+        header = entry_header(chunk)
+        if header is None:
+            continue
+        entries.append({"key": header[1], "bib": path.name, "fields": parse_entry_fields(chunk)})
+    return entries
+
+
+def _folds(raw: str | None) -> set[str]:
+    """Case-, punctuation- and accent-free keys of a raw BibTeX value, as it
+    stands and with its LaTeX escapes decoded."""
+    raw = raw or ""
+    return {k for k in (title_key(raw), title_key(clean_bibtex_str(raw))) if k}
+
+
+def _tier_of(fields: dict) -> str | None:
+    """The entry's tier: the last known ``EVIDENCE-*`` token of ``keywords``."""
+    tier = None
+    for token in (fields.get("keywords") or "").split(","):
+        token = token.strip()
+        if token in TIER_RANK:
+            tier = token
+    return tier
+
+
+def _surname_matches(named_author: str, surname_keys: set[str]) -> bool:
+    """A named author ("Risko", "Evan F. Risko", "Risko, Evan") names an
+    entry whose first-author surname fold it equals or ends with."""
+    text = (named_author or "").strip()
+    if "," in text:
+        text = text.split(",", 1)[0]
+    nk = title_key(text)
+    if not nk:
+        return False
+    return any(nk == sk or nk.endswith(" " + sk) for sk in surname_keys)
+
+
+def _works(entries: list[dict]) -> list[int]:
+    """Union-find root per entry: one work is one entry, one citekey across
+    domain files, entries sharing a DOI, or one ``same_work_group``."""
+    parent = list(range(len(entries)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i: int, j: int) -> None:
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[max(ri, rj)] = min(ri, rj)
+
+    by_key: dict[str, int] = {}
+    by_doi: dict[str, int] = {}
+    for i, e in enumerate(entries):
+        if e["key"] in by_key:
+            union(i, by_key[e["key"]])
+        by_key.setdefault(e["key"], i)
+        doi = normalize_doi(e["fields"].get("doi") or "")
+        if doi:
+            if doi in by_doi:
+                union(i, by_doi[doi])
+            by_doi.setdefault(doi, i)
+    for i, e in enumerate(entries):
+        for member in (e["fields"].get("same_work_group") or "").split(","):
+            member = member.strip()
+            if member in by_key:
+                union(i, by_key[member])
+    return [find(i) for i in range(len(entries))]
+
+
+def match_named_work(named: dict, entries: list[dict]) -> dict:
+    """The rule: the full title (case and punctuation ignored) or the
+    author's surname and the year must match exactly one work; a partial
+    title is no match. The title decides when it matches anything; author and
+    year are tried only when it matches nothing. The request's DOI is not a
+    criterion. The work's tier is its highest-tier member's (None when no
+    member carries a tier token).
+
+    Returns ``{"keys": [...], "tier": str | None,
+    "status": "matched" | "none" | "ambiguous", "matched_by": "title" |
+    "author_year" | None}``; keys and tier are filled only when matched.
+    """
+    roots = _works(entries)
+    named_title = title_key(named.get("title") or "")
+    named_year = same_work_year(named.get("year"))
+
+    by_title = set()
+    by_author_year = set()
+    for i, e in enumerate(entries):
+        f = e["fields"]
+        if named_title and named_title in _folds(f.get("title")):
+            by_title.add(roots[i])
+        if named_year and same_work_year(f.get("year")) == named_year:
+            surname = first_author_surname(f.get("author"), f.get("editor"))
+            if _surname_matches(named.get("author") or "", _folds(surname)):
+                by_author_year.add(roots[i])
+
+    if by_title:
+        found, how = by_title, "title"
+    elif by_author_year:
+        found, how = by_author_year, "author_year"
+    else:
+        return {"keys": [], "tier": None, "status": "none", "matched_by": None}
+    if len(found) > 1:
+        return {"keys": [], "tier": None, "status": "ambiguous", "matched_by": how}
+    root = next(iter(found))
+    members = [e for i, e in enumerate(entries) if roots[i] == root]
+    tiers = [t for t in (_tier_of(e["fields"]) for e in members) if t]
+    tier = max(tiers, key=lambda t: TIER_RANK[t]) if tiers else None
+    keys = sorted({e["key"] for e in members})
+    return {"keys": keys, "tier": tier, "status": "matched", "matched_by": how}
+
+
+def _description_part(description: str | None) -> str:
+    text = (description or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"[ \t]*(?:\r\n|\r|\n)+[ \t]*", " ", text)
+    for quote in ('"', "“", "”", "„"):
+        text = text.replace(quote, "'")
+    return f'; user\'s description: "{text}"'
+
+
+def override_line(work: dict, named: dict) -> str | None:
+    """The override line for a matched work below the bar, else None."""
+    if work.get("status") != "matched" or work.get("tier") in STRONG_TIERS:
+        return None
+    tier = work.get("tier") or "no tier"
+    return (f"{OVERRIDE_PREFIX} {', '.join(work['keys'])} ({tier})"
+            f"{_description_part(named.get('description'))}")
+
+
+def _named_label(named: dict) -> str:
+    who = " ".join(str(x) for x in (named.get("author"), named.get("year")) if x)
+    title = named.get("title") or ""
+    return f'{who}, "{title}"' if who and title else (who or f'"{title}"')
+
+
+def _top_level_domain_bibs(workdir: Path) -> list[str]:
+    found = []
+    for p in workdir.glob("literature-domain-*.bib"):
+        m = _DOMAIN_BIB_RE.match(p.name)
+        if m and p.is_file():
+            found.append((int(m.group(1)), p.name))
+    return [name for _n, name in sorted(found)]
+
+
+# ------------------------------------------------------------------ overrides
+
+
+def step_overrides(ctx: Ctx) -> StepResult:
+    """Match every named work of the request against the domain bibs and
+    rewrite ``W/tier-overrides.md`` with exactly this request's lines (an
+    empty file when there are none). Never blocks."""
+    unit = "overrides"
+    ctx.store.journal("begin", unit=unit)
+    lines: dict = {}
+    bibs = _top_level_domain_bibs(ctx.workdir)
+    inputs = manifest(ctx.workdir, [REQUEST_PATH, *bibs])
+
+    named_works: list = []
+    request_path = ctx.workdir / REQUEST_PATH
+    if request_path.is_file():
+        request = _read_json_dict(request_path)
+        raw = None if request is None else request.get("named_works") or []
+        if not isinstance(raw, list):
+            lines["error"] = [f"{REQUEST_PATH} is unreadable; no named work was matched"]
+        else:
+            named_works = [w for w in raw if isinstance(w, dict)]
+            if len(named_works) != len(raw):
+                lines.setdefault("error", []).append(
+                    f"{REQUEST_PATH}: a named work that is not an object was skipped")
+
+    entries: list[dict] = []
+    for bib in bibs:
+        entries.extend(read_bib_entries(ctx.workdir / bib))
+
+    works = []
+    written = []
+    for named in named_works:
+        work = match_named_work(named, entries)
+        line = override_line(work, named)
+        label = _named_label(named)
+        if line is not None:
+            written.append(line)
+            lines.setdefault("below_abstract", []).append(
+                f"{label}: {', '.join(work['keys'])} ({work['tier'] or 'no tier'})")
+        if work["status"] != "matched":
+            what = "no work matches" if work["status"] == "none" else "several works match"
+            lines.setdefault("not_identified", []).append(f"{label}: {what}")
+        works.append({
+            "title": named.get("title"), "author": named.get("author"),
+            "year": named.get("year"), "doi": named.get("doi"),
+            "description": named.get("description"),
+            **work,
+            "line_written": line is not None, "line": line,
+            # The test for this flag: no member at FULLTEXT,
+            # ABSTRACT, CONTEXT or WEB. For a matched work that is exactly
+            # "a line was written".
+            "below_abstract": line is not None,
+        })
+    if written:
+        lines["override"] = list(written)
+
+    with open(ctx.workdir / OVERRIDES_PATH, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("".join(f"{line}\n" for line in written))
+
+    result = {"works": works, "lines": lines, "bibs": bibs}
+    return _finish(ctx, unit, inputs=inputs, outputs_rel=[OVERRIDES_PATH], result=result,
+                   step=StepResult(status="ok", blocking=[], lines=lines))
+
+
+# =========================================================== build, refs, check
+
+FINDINGS_PATH = f"{PIPELINE_DIR}/findings.json"
+WAIVABLE_KINDS = "lint errors carrying a pymarkdown rule id (MDnnn)"
+
+# A pymarkdown finding line: `<file>:<line>:<col>: MDnnn: <message>`. Exactly
+# three digits; a line the parser filed as `ERROR citation` never qualifies,
+# whatever its quoted text holds (evaluate_blocking also requires the line to
+# be among lint's markdown errors).
+# The one grammar of a waivable lint line; group 1 is what a waiver matches on.
+_WAIVABLE_LINT = r"^(?!ERROR )[^\n]+?:\d+:\d+: (MD\d{3}: [^\n]*)$"
+WAIVABLE_LINT_RE = re.compile(_WAIVABLE_LINT)
+
+
+def waiver_key(line: str) -> str | None:
+    """What a lint waiver matches on: an MDnnn line without its path and
+    line:col (``MD022: Headings ... [Expected: 1; Actual: 0; Below] (...)``),
+    whitespace-trimmed; None for a line no waiver can cover."""
+    if not isinstance(line, str):
+        return None
+    m = WAIVABLE_LINT_RE.match(line.strip())
+    return m.group(1).strip() if m else None
+
+# The files whose code decides a check's verdict (R5).
+CHECKER_FILES = ("lint_md.py", "check_evidence.py", "check_quotes.py",
+                 "generate_bibliography.py", "pipeline_steps.py", "pipeline_parse.py")
+
+_SECTION_GLOB = "synthesis-section-*.md"
+_DOMAIN_GLOB = "literature-domain-*.bib"
+_VERIFY_PAPER = Path("philosophy-research") / "scripts" / "verify_paper.py"
+
+# dedupe_bib.py's year-conflict line (interfaces.md 1.6), both endings.
+_YEAR_CONFLICT_RE = re.compile(
+    r"^\s*\[(?:DEDUPE|DEDUPE-DOI)\] year conflict: "
+    r"'(?P<k1>[^']+)' \((?P<y1>[^,()]*), [^()]*\) and "
+    r"'(?P<k2>[^']+)' \((?P<y2>[^,()]*), [^()]*\)"
+    r"(?: share DOI (?P<doi>\S+)| share one citation key)"
+    r" - the survivor '(?P<key>[^']+)' keeps ")
+
+# A year conflict's CrossRef year is information for the assembler, never
+# the test of a fix: CrossRef's year for a DOI can be the online-first year,
+# which is not the citation year (R12; docs/conventions.md).
+CROSSREF_YEAR_LABEL = "CrossRef (may be the online-first year)"
+
+
+def year_conflict_outcome(finding: str, how: str) -> str:
+    """The advisory line of a cleared year conflict; ``how`` is "fixed" or
+    "left: <reason>"."""
+    return f"year conflict: {finding} - {how}"
+
+# ------------------------------------------------------------------ remedies
+# The fix instructions of the skill-driven review, rephrased for the
+# review-assembler, which has Read, Edit, Write, Grep and Glob and no shell.
+
+_R_LINT_MD = (
+    "A Markdown error from the linter; the rule id (MDnnn), line and column are in "
+    "the finding. Fix the Markdown there. The References section is in scope: if the "
+    "line is a false positive caused by bibliography formatting (italic journal "
+    "names, DOI URLs), you may waive it instead: list it under waived with the "
+    "finding copied exactly and your reason. Only MDnnn lines can be waived.")
+_R_CITE_UNRESOLVED = (
+    "A cited work has no References entry: the References step dropped it. Fix the "
+    "divergence between the author spelling in the prose and in the merged bib (or "
+    "fix the bib entry); the References are regenerated after your edits. Never "
+    "delete the citation to silence the check. A primary or legal source (statute, "
+    "regulation, treaty, report) needs a bib entry like any other work: add a @misc "
+    "entry for it to the merged bib and list it under bib_edits; never remove the "
+    "citation.")
+_R_CITE_LETTER = (
+    "The author has several works that year. Add the letter of the work the claim "
+    "is about, judged from the sentence and the entries' titles. Never drop the "
+    "citation to silence the check.")
+_R_CITE_REPRINT = (
+    "The bib is correct as is; do NOT edit it. Fix the prose: cite the one year whose "
+    "edition the claim relies on and give the original date in words instead of the "
+    "second year (\"Reiman ([1984] 2017)\" becomes \"Reiman (2017), originally "
+    "published 1984\").")
+_R_CITE_OTHER = (
+    "Read which case the line describes before touching anything. Never delete the "
+    "citation to silence the check.")
+_R_CITE_SKIPPED = (
+    "The citation check never ran: the review has no exact `## References` heading "
+    "(or the file could not be read). This is not a pass. Make sure the References "
+    "section's heading reads exactly `## References`; never write References lines "
+    "by hand, since the References step regenerates them.")
+_R_CHECKER = (
+    "A checker did not run to completion, so its findings are unknown. This is not "
+    "something to fix in the review: do not edit the review or the bib for it.")
+_R_BUILD = (
+    "The build step did not complete. Do not edit around it; the run reports it.")
+_R_HEADING = (
+    "The heading normalizer did not run. Read the review and check its heading "
+    "structure: `## Section N: Title` for body sections, `### N.M Title` for "
+    "subsections; Introduction and Conclusion stay unnumbered.")
+_R_QUOTE_TEXT = (
+    "The quoted words are not in the work's text, or are in a form the gate refuses. "
+    "Correct the quotation against the text the entry's fulltext_file names (find "
+    "the passage with Grep), or cut the quotation.")
+_R_QUOTE_LICENCE = (
+    "The work no longer has a verified full text (the line says why). Cut the "
+    "quotation, and check the sentences around it against what the work's tier now "
+    "licenses.")
+_R_QUOTE_PAGE = (
+    "Drop the page locator or correct it to the page the text gives; never cut the "
+    "quotation for it. A roman-numeral or otherwise unrecognized locator: drop it.")
+_R_QUOTE_UNCLOSED = (
+    "Close the quotation mark where the quotation ends, or remove it; the gate then "
+    "checks the quotation.")
+_R_QUOTE_UNCITED_FT = (
+    "The quoted words are also in the full text of the work the line names (several "
+    "works when it names several), at the place it gives. Decide which work, if any, "
+    "the words quote. A named work: cite only that work. A work the line does not "
+    "name (a named work may itself quote it): cite that work instead. None (the "
+    "review's own question or phrase, a match by chance): leave it. If the same line "
+    "came back after an earlier round cited the work, the citation is not in the "
+    "quotation's sentence or the next one in its paragraph: move it there.")
+_R_QUOTE_UNCITED = (
+    "Decide whether the words quote a work. If they do, add its citation. A question, "
+    "a scare quote or the review's own phrase stays as it is.")
+_R_QUOTE_CAP = "Shorten the quotation where you can. It does not block."
+_R_WORKFLOW = (
+    "Read the sentence. One that is about the literature and only shares a word "
+    "(\"the orchestrator of the plot, on Aristotle's account\") stays as it is. "
+    "Otherwise rewrite it for the reader, keeping any disclosure in a reader-facing "
+    "form (\"this review did not verify that account\").")
+_R_PRONOUN = (
+    "If the pronoun refers to a cited author and no text the review was given uses "
+    "it for that author, replace it with the surname or \"they\". A pronoun for anyone "
+    "else (a hypothetical agent, a character) stays.")
+_R_COLLISION = (
+    "Works share an author surname and year and the prose does not say which one it "
+    "cites. Read the sentences that cite that author and year, and the titles and "
+    "authors of the entries the line names. If the prose cites only one of them, make "
+    "the citation name it unambiguously: the full author list, the year letter, or "
+    "\"et al.\" for three or more authors. If the prose really cites every work the "
+    "line names, leave it and list the line under left with your reason. Never delete "
+    "a References line by hand: the References step brings it back.")
+_R_LETTER = (
+    "Do not change the letter in the prose, the bib or the References: the next "
+    "References run would undo a prose change and keep the wrong work. The line goes "
+    "into the summary verbatim.")
+_R_SAME_WORK = (
+    "Leave same_work_group pairs alone; do not merge them in the bib. The prose "
+    "should treat the entries as one work or distinguish the editions explicitly.")
+_R_RETRACTED = (
+    "Confirm that each listed sentence, or the passage around it, states the work's "
+    "status, and report every sentence under retracted_status.")
+
+
+def _r_year(conflict: dict) -> str:
+    y = conflict.get("crossref_year")
+    key = conflict.get("key") or "(see the finding)"
+    crossref = (f"{CROSSREF_YEAR_LABEL}: {y} for DOI {conflict.get('doi')}" if y is not None
+                else f"{CROSSREF_YEAR_LABEL}: no year (the work has no DOI, or CrossRef "
+                     "gave none)")
+    return ("Two merged entries carry different years. Decide the citation year of the "
+            f"surviving entry '{key}' from the entries, the prose and the source. "
+            f"{crossref}; that year is information, not the answer, since a CrossRef "
+            "year can be the online-first year rather than the citation year. If the "
+            "merged bib's year is wrong, fix its year field (edit only that field), make "
+            "the prose cite that year, list the edit under bib_edits and this line under "
+            "fixed. If the year is right, list this line under left with your reason. "
+            "The finding blocks until you do one of the two.")
+
+
+def _citation_remedy(line: str) -> str:
+    if "does not resolve" in line:
+        return _R_CITE_UNRESOLVED
+    if "without its letter" in line:
+        return _R_CITE_LETTER
+    if "reprint form" in line:
+        return _R_CITE_REPRINT
+    return _R_CITE_OTHER
+
+
+def _quote_remedy(line: str) -> str:
+    for prefix, remedy in (("FAIL verbatim", _R_QUOTE_TEXT), ("FAIL bracket", _R_QUOTE_TEXT),
+                           ("FAIL ellipsis", _R_QUOTE_TEXT),
+                           ("FAIL licence-lost", _R_QUOTE_LICENCE),
+                           ("FAIL unclosed-quote", _R_QUOTE_UNCLOSED),
+                           ("FIX page", _R_QUOTE_PAGE),
+                           ("WARN uncited-fulltext", _R_QUOTE_UNCITED_FT),
+                           ("WARN uncited", _R_QUOTE_UNCITED), ("WARN cap", _R_QUOTE_CAP)):
+        if line.startswith(prefix + ":"):
+            return remedy
+    return ""
+
+
+def _lint_warn_remedy(line: str) -> str:
+    if "workflow language in review prose" in line:
+        return _R_WORKFLOW
+    if "gendered pronoun" in line:
+        return _R_PRONOUN
+    return ""
+
+
+# ------------------------------------------------------------- paths, digest
+
+
+def _review_rel(ctx: Ctx) -> str:
+    return f"literature-review-{ctx.name}.md"
+
+
+def _merged_rel(ctx: Ctx) -> str:
+    return f"literature-{ctx.name}.bib"
+
+
+def _domain_bib_rels(workdir: Path, revision: bool = False) -> list[str]:
+    """Every ``literature-domain-*.bib`` at the top level (in a revision:
+    under ``intermediate_files/``, where Deliver put them), relative to the
+    folder: a plain glob, so an oddly named new bib still enters the check's
+    manifest."""
+    base = Path(workdir) / INTERMEDIATE if revision else Path(workdir)
+    prefix = f"{INTERMEDIATE}/" if revision else ""
+    return sorted(prefix + p.name for p in base.glob(_DOMAIN_GLOB) if p.is_file())
+
+
+def _overrides_rel(revision: bool = False) -> str:
+    return f"{INTERMEDIATE}/{OVERRIDES_PATH}" if revision else OVERRIDES_PATH
+
+
+def check_inputs(ctx: Ctx, revision: bool = False) -> dict[str, str]:
+    """Path -> sha256 of every file a check reads (R5): the review, the merged
+    bib, every domain bib, the override file, the evidence report and every
+    full-text ``.txt``. Compared as a whole dict, so a new, deleted or
+    changed file all make a check stale.
+
+    ``revision``: the check of a revised, delivered review (R8, R12). The bib
+    at ``literature-<name>.bib`` is then the track record, and the domain
+    bibs and ``tier-overrides.md`` are read under ``intermediate_files/``;
+    nothing else changes."""
+    rels = [_review_rel(ctx), _merged_rel(ctx), *_domain_bib_rels(ctx.workdir, revision),
+            _overrides_rel(revision), EVIDENCE_REPORT_PATH,
+            *_rel_glob(ctx.workdir, FULLTEXT_DIR, ("*.txt",))]
+    return manifest(ctx.workdir, rels)
+
+
+def checker_digest(ctx: Ctx) -> str:
+    """sha256 over the names and bytes of the code that judges a check."""
+    h = hashlib.sha256()
+    for name in CHECKER_FILES:
+        path = Path(ctx.scripts) / name
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = None
+        h.update(name.encode("utf-8") + b"\0")
+        if data is None:
+            h.update(b"missing\0")
+        else:
+            h.update(str(len(data)).encode("ascii") + b"\0" + data)
+    return h.hexdigest()
+
+
+def _write_json_atomic(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+    tmp.replace(path)
+
+
+# ---------------------------------------------------------------------- build
+
+
+def apply_key_remaps(text: str, remaps: list) -> tuple[str, list[str]]:
+    """Add each remap's survivor to an override line that lists the removed
+    key and not the survivor. The survivor joins
+    the key list, before the tier's `` (``; every other line is unchanged.
+    Returns the new text and the lines that changed (new form)."""
+    out_lines = []
+    changed = []
+    for line in text.split("\n"):
+        if line.startswith(OVERRIDE_PREFIX):
+            body = line[len(OVERRIDE_PREFIX):]
+            head, sep, tail = body.partition(" (")
+            keys = [k.strip() for k in head.split(",") if k.strip()]
+            new_keys = list(keys)
+            for removed, survivor in remaps:
+                if removed in new_keys and survivor not in new_keys:
+                    new_keys.append(survivor)
+            if new_keys != keys:
+                line = f"{OVERRIDE_PREFIX} {', '.join(new_keys)}{sep}{tail}"
+                changed.append(line)
+        out_lines.append(line)
+    return "\n".join(out_lines), changed
+
+
+def _parse_year_conflict(line: str) -> dict:
+    m = _YEAR_CONFLICT_RE.match(line)
+    if not m:   # fail closed: an unparsed conflict can only clear by hand
+        return {"finding": line.strip(), "key": None, "years": [], "doi": None}
+    return {"finding": line.strip(), "key": m.group("key"),
+            "years": [m.group("y1"), m.group("y2")], "doi": m.group("doi")}
+
+
+def step_build(ctx: Ctx, title: str) -> StepResult:
+    """Assemble the review, normalize its headings, dedupe the domain bibs into
+    the merged bib (with the evidence report), add each ``[KEY-REMAP]``
+    survivor to ``tier-overrides.md``, and ask CrossRef (``verify_paper.py
+    --doi``) for the year of every year conflict. Whether Build may run at
+    all is the caller's ``build_done`` flag (R4), not this function's.
+
+    A crash of the assembler or of dedupe is ``crashed``. A heading
+    normalizer that fails is recorded under ``heading_errors``, which Check
+    blocks on. Year conflicts are recorded for Check to judge."""
+    unit = "build"
+    ctx.store.journal("begin", unit=unit)
+    w = ctx.workdir
+    review, merged = _review_rel(ctx), _merged_rel(ctx)
+    sections = sorted(p.name for p in w.glob(_SECTION_GLOB) if p.is_file())
+    bibs = _domain_bib_rels(w)
+    inputs = manifest(w, [*sections, *bibs, EVIDENCE_REPORT_PATH])
+    outputs = [review, merged, OVERRIDES_PATH]
+    result: dict = {"title": title, "sections": sections, "domain_bibs": bibs,
+                    "heading_errors": [], "year_conflicts": [], "key_remaps": [],
+                    "overrides_changed": [], "fulltext_lost": [], "assemble_warnings": []}
+
+    def crashed(script: str, parsed: dict) -> StepResult:
+        reason = f"{script} crashed: {parsed.get('reason')}"
+        return _finish(ctx, unit, inputs=inputs, outputs_rel=outputs, result=result,
+                       step=StepResult(status="crashed", blocking=[reason],
+                                       lines={"crash": [reason]}))
+
+    rc, out, err = ctx.run("build-assemble", [
+        str(ctx.scripts / "assemble_review.py"), str(w / review), "--title", title,
+        *[str(w / s) for s in sections]])
+    assemble = pipeline_parse.parse_assemble(rc, out, err)
+    result["assemble"] = {**assemble, "returncode": rc}
+    if assemble["status"] not in ("ok", "needs_fix"):
+        return crashed("assemble_review.py", assemble)
+    result["assemble_warnings"] = list(assemble["lines"].get("warning", []))
+
+    rc, out, err = ctx.run("build-headings", [
+        str(ctx.scripts / "normalize_headings.py"), str(w / review)])
+    headings = pipeline_parse.parse_headings(rc, out, err)
+    result["headings"] = {**headings, "returncode": rc}
+    if headings["status"] != "ok":
+        result["heading_errors"] = [f"normalize_headings.py crashed: {headings.get('reason')}"]
+
+    rc, out, err = ctx.run("build-dedupe", [
+        str(ctx.scripts / "dedupe_bib.py"), str(w / merged),
+        "--evidence-report", str(w / EVIDENCE_REPORT_PATH), *[str(w / b) for b in bibs]])
+    dedupe = pipeline_parse.parse_dedupe(rc, out, err)
+    result["dedupe"] = {**dedupe, "returncode": rc}
+    if dedupe["status"] not in ("ok", "needs_fix"):
+        return crashed("dedupe_bib.py", dedupe)
+    result["fulltext_lost"] = list(dedupe["lines"].get("fulltext_lost", []))
+    remaps = [list(r) for r in dedupe.get("key_remaps") or []]
+    result["key_remaps"] = remaps
+
+    overrides = w / OVERRIDES_PATH
+    if remaps and overrides.is_file():
+        text = overrides.read_text(encoding="utf-8")
+        new_text, changed = apply_key_remaps(text, remaps)
+        if changed:
+            with open(overrides, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(new_text)
+        result["overrides_changed"] = changed
+
+    merged_dois = {}
+    if (w / merged).is_file():
+        merged_dois = {e["key"]: normalize_doi(e["fields"].get("doi") or "")
+                       for e in read_bib_entries(w / merged)}
+    verify = ctx.scripts.parent.parent / _VERIFY_PAPER
+    for i, line in enumerate(dedupe["lines"].get("year_conflict", []), 1):
+        conflict = _parse_year_conflict(line)
+        doi = normalize_doi(conflict["doi"] or "") or merged_dois.get(conflict["key"] or "") or None
+        conflict["doi"] = doi
+        conflict["crossref_year"] = None
+        conflict["crossref_status"] = "no doi"
+        if doi:
+            rc, out, err = ctx.run(f"build-verify-{i}", [str(verify), "--doi", doi])
+            parsed = pipeline_parse.parse_verify_paper(rc, out, err)
+            conflict["crossref_status"] = parsed["status"]
+            if parsed["status"] == "ok" and parsed.get("year") is not None:
+                conflict["crossref_year"] = parsed["year"]
+        result["year_conflicts"].append(conflict)
+
+    return _finish(ctx, unit, inputs=inputs, outputs_rel=outputs, result=result,
+                   step=StepResult(status="ok", blocking=[], lines={
+                       "fulltext_lost": result["fulltext_lost"],
+                       "assemble_warning": result["assemble_warnings"]}))
+
+
+# ----------------------------------------------------------------------- refs
+
+
+def step_refs(ctx: Ctx, n: int, revision: bool = False) -> StepResult:
+    """``generate_bibliography.py`` on the review and the merged bib (round
+    ``n``; raw streams under ``refs-<n>``). Collisions are findings for
+    Check, not a failure of this step; a crash or a refusal is ``crashed``.
+    In a revision the bib at the same path is the track record, which the
+    script reads as well (interfaces.md 8.17): only the record says so."""
+    unit = "refs"
+    ctx.store.journal("begin", unit=unit, round=n)
+    review, merged = _review_rel(ctx), _merged_rel(ctx)
+    inputs = manifest(ctx.workdir, [merged])
+    rc, out, err = ctx.run(f"refs-{n}", [str(ctx.scripts / "generate_bibliography.py"),
+                                         str(ctx.workdir / review), str(ctx.workdir / merged)])
+    parsed = pipeline_parse.parse_bibliography(rc, out, err)
+    result = dict(parsed)
+    result.update(returncode=rc, round=n, step_name=f"refs-{n}", revision=revision)
+    if parsed["status"] in ("ok", "needs_fix"):
+        step = StepResult(status="ok", blocking=[], lines=dict(parsed["lines"]))
+    else:
+        reason = f"generate_bibliography.py {parsed['status']}: {parsed.get('reason')}"
+        step = StepResult(status="crashed", blocking=[reason], lines=dict(parsed["lines"]))
+    return _finish(ctx, unit, inputs=inputs, outputs_rel=[review], result=result, step=step)
+
+
+# --------------------------------------------------------------------- check
+
+
+def _same(a, b) -> bool:
+    return isinstance(a, str) and isinstance(b, str) and a.strip() == b.strip()
+
+
+def _year_outcome(finding: str, assembler_reports: list) -> str | None:
+    """How the assembler ended a year conflict: "fixed" or "left: <reason>"
+    from the LATEST report that lists it (under ``fixed``, or under ``left``
+    with a non-empty reason; ``fixed`` first within one report); None when
+    no report does."""
+    outcome = None
+    for r in assembler_reports or []:
+        if not isinstance(r, dict):
+            continue
+        if any(isinstance(f, str) and _same(f, finding) for f in r.get("fixed") or []):
+            outcome = "fixed"
+            continue
+        for x in r.get("left") or []:
+            if (isinstance(x, dict) and _same(x.get("finding"), finding)
+                    and isinstance(x.get("reason"), str) and x["reason"].strip()):
+                outcome = f"left: {x['reason'].strip()}"
+                break
+    return outcome
+
+
+def _findings(*, lint: dict, evidence: dict, quotes: dict, build: dict | None,
+              refs: dict | None, waivers: list,
+              assembler_reports: list) -> tuple[list[dict], list[dict], list[dict]]:
+    """(blocking, advisory, waivers applied), each finding
+    ``{"source", "finding", "remedy"}`` (a year conflict also carries
+    ``crossref_year`` and ``crossref_label``)."""
+    blocking: list[dict] = []
+    advisory: list[dict] = []
+    applied: list[dict] = []
+
+    def add(bucket, source, finding, remedy="", **extra):
+        if not any(f["source"] == source and f["finding"] == finding for f in bucket):
+            bucket.append({"source": source, "finding": finding, "remedy": remedy, **extra})
+
+    lint_lines = lint.get("lines") or {}
+    valid_waivers = [w for w in waivers or [] if isinstance(w, dict)
+                     and isinstance(w.get("reason"), str) and w["reason"].strip()
+                     and isinstance(w.get("finding"), str)]
+    # A waiver matches on the rule and its message, never on the path or
+    # the line:col: a later edit shifts lines, and a revision renames
+    # the review. Each waiver covers one line, so a further problem of the
+    # same kind still blocks. Accepted residual: once a waived line is fixed,
+    # its waiver can cover a new line with the same rule and message. MDnnn
+    # lines are Markdown formatting only; citation errors and quotation
+    # findings are never waivable, so no accuracy gate depends on this.
+    # The same line waived again in a later round is one waiver, not two.
+    unused, seen = [], set()
+    for w in valid_waivers:
+        if waiver_key(w["finding"]) is not None and w["finding"].strip() not in seen:
+            seen.add(w["finding"].strip())
+            unused.append(w)
+    for line in lint_lines.get("markdown_error", []):
+        key = waiver_key(line)
+        waiver = next((w for w in unused if key is not None
+                       and waiver_key(w["finding"]) == key), None)
+        if waiver is not None:
+            unused.remove(waiver)
+            applied.append({"finding": line, "reason": waiver["reason"]})
+        else:
+            add(blocking, "lint", line, _R_LINT_MD)
+    for line in lint_lines.get("citation_error", []):
+        add(blocking, "citation", line, _citation_remedy(line))
+    if lint.get("citation_check_skipped"):
+        for line in lint_lines.get("skipped", []) or ["citation-check: skipped"]:
+            add(blocking, "citation", line, _R_CITE_SKIPPED)
+    elif lint.get("status") == "crashed":
+        add(blocking, "checker", f"lint_md.py crashed: {lint.get('reason')}", _R_CHECKER)
+    for line in lint_lines.get("warning", []):
+        add(advisory, "lint", line, _lint_warn_remedy(line))
+
+    if evidence.get("status") == "crashed":
+        add(blocking, "checker", f"check_evidence.py crashed: {evidence.get('reason')}",
+            _R_CHECKER)
+    ev_lines = evidence.get("lines") or {}
+    for line in ev_lines.get("check", []):
+        add(advisory, "evidence", line,
+            _R_RETRACTED if line.startswith("CHECK retracted-cited:") else "")
+    for line in ev_lines.get("warning", []):
+        add(advisory, "evidence", line, "")
+
+    q_lines = quotes.get("lines") or {}
+    for line in [*q_lines.get("fail", []), *q_lines.get("fix", [])]:
+        add(blocking, "quotes", line, _quote_remedy(line))
+    if quotes.get("status") == "crashed":
+        add(blocking, "checker", f"check_quotes.py crashed: {quotes.get('reason')}", _R_CHECKER)
+    for line in q_lines.get("warn", []):
+        add(advisory, "quotes", line, _quote_remedy(line))
+
+    if refs is not None:
+        if refs.get("status") not in ("ok", "needs_fix"):
+            add(blocking, "checker",
+                f"generate_bibliography.py {refs.get('status')}: {refs.get('reason')}",
+                _R_CHECKER)
+        r_lines = refs.get("lines") or {}
+        for line in r_lines.get("collision", []):
+            add(advisory, "references", line, _R_COLLISION if " ambiguous: " in line else "")
+        for line in r_lines.get("letter", []):
+            add(advisory, "references", line, _R_LETTER)
+        for line in r_lines.get("same_work", []):
+            add(advisory, "references", line, _R_SAME_WORK)
+        for line in r_lines.get("advisory_failed", []):
+            add(advisory, "references", line, "")
+
+    if build is not None:
+        if build.get("step_status", "ok") != "ok":
+            for text in build.get("blocking") or [f"build {build.get('step_status')}"]:
+                add(blocking, "build", text, _R_BUILD)
+        for text in build.get("heading_errors") or []:
+            add(blocking, "build", text, _R_HEADING)
+        for line in build.get("fulltext_lost") or []:
+            add(advisory, "build", line, "")
+        for line in build.get("assemble_warnings") or []:
+            add(advisory, "build", line, "")
+        for c in build.get("year_conflicts") or []:
+            finding = c.get("finding", "")
+            how = _year_outcome(finding, assembler_reports)
+            if how is None:
+                add(blocking, "year", finding, _r_year(c),
+                    crossref_year=c.get("crossref_year"), crossref_label=CROSSREF_YEAR_LABEL)
+            else:
+                add(advisory, "year", year_conflict_outcome(finding, how), "",
+                    crossref_year=c.get("crossref_year"), crossref_label=CROSSREF_YEAR_LABEL)
+    return blocking, advisory, applied
+
+
+def evaluate_blocking(*, lint: dict, evidence: dict, quotes: dict, build: dict | None,
+                      refs: dict | None, waivers: list[dict],
+                      assembler_reports: list[dict]) -> tuple[list[str], list[str]]:
+    """(blocking, advisory) finding texts; pure. The rules (R6, R12): an
+    unwaived lint error (a waiver counts only for an MDnnn line, with a
+    reason, matched on ``waiver_key``: rule and message, not path or
+    position; one waiver per line), any ``ERROR citation``, a skipped citation
+    check, a quotation ``FAIL`` or ``FIX``, a crashed checker or References
+    step, a Build crash or heading error, and a year conflict until an
+    assembler report lists it under ``fixed`` or under ``left`` with a
+    reason; it then goes to the advisory list as ``year_conflict_outcome``.
+    A year conflict never depends on the merged bib's year or on CrossRef's.
+    ``CHECK``, ``WARN``, ``[COLLISION]``, ``[LETTER]``, ``[SAME-WORK]`` and
+    ``[FULLTEXT-LOST]`` lines never block."""
+    blocking, advisory, _applied = _findings(
+        lint=lint, evidence=evidence, quotes=quotes, build=build, refs=refs,
+        waivers=waivers, assembler_reports=assembler_reports)
+    return [f["finding"] for f in blocking], [f["finding"] for f in advisory]
+
+
+def _record_result(ctx: Ctx, unit: str) -> dict | None:
+    try:
+        rec = ctx.store.read_record(unit)
+    except Exception:  # an unreadable record is no record
+        return None
+    result = rec.get("result") if isinstance(rec, dict) else None
+    return result if isinstance(result, dict) else None
+
+
+def step_check(ctx: Ctx, n: int, waivers: list[dict],
+               assembler_reports: list[dict], revision: bool = False) -> StepResult:
+    """Lint, the telemetry checker and the quotation gate on the review and
+    the merged bib (round ``n``: raw streams ``lint-<n>``, ``evidence-<n>``,
+    ``quotes-<n>``). The record's ``inputs`` is ``check_inputs`` taken before
+    the checkers ran; an input that changes while they run is a crash. Writes
+    ``findings.json``, the assembler's work list. ``revision``: the paths of
+    ``check_inputs(ctx, revision=True)``."""
+    unit = "check"
+    ctx.store.journal("begin", unit=unit, round=n)
+    w = ctx.workdir
+    review, merged = _review_rel(ctx), _merged_rel(ctx)
+    inputs = check_inputs(ctx, revision)
+    digest = checker_digest(ctx)
+    result: dict = {"round": n, "checker_digest": digest, "lint": None, "evidence": None,
+                    "quotes": None, "advisory": [], "waivers_applied": [], "revision": revision}
+
+    missing = [rel for rel in (review, merged, EVIDENCE_REPORT_PATH) if inputs[rel] == "missing"]
+    if not _domain_bib_rels(w, revision):
+        missing.append(f"{INTERMEDIATE}/{_DOMAIN_GLOB}" if revision else _DOMAIN_GLOB)
+    if missing:
+        blocking = [{"source": "checker", "finding": f"required input missing: {rel}",
+                     "remedy": _R_CHECKER} for rel in missing]
+        return _close_check(ctx, n, inputs, result, blocking, [], "crashed")
+
+    rc, out, err = ctx.run(f"lint-{n}", [str(ctx.scripts / "lint_md.py"), str(w / review)])
+    lint = {**pipeline_parse.parse_lint(rc, out, err), "returncode": rc}
+    rc, out, err = ctx.run(f"evidence-{n}", [
+        str(ctx.scripts / "check_evidence.py"), str(w / review), str(w / merged),
+        "--overrides", str(w / _overrides_rel(revision))])
+    evidence = {**pipeline_parse.parse_check_evidence(rc, out, err), "returncode": rc}
+    rc, out, err = ctx.run(f"quotes-{n}", [
+        str(ctx.scripts / "check_quotes.py"), str(w / review), str(w / merged),
+        "--workdir", str(w), "--evidence-report", str(w / EVIDENCE_REPORT_PATH)])
+    quotes = {**pipeline_parse.parse_quotes(rc, out, err), "returncode": rc}
+    result.update(lint=lint, evidence=evidence, quotes=quotes)
+
+    blocking, advisory, applied = _findings(
+        lint=lint, evidence=evidence, quotes=quotes, build=_record_result(ctx, "build"),
+        refs=_record_result(ctx, "refs"),
+        waivers=waivers, assembler_reports=assembler_reports)
+    result["waivers_applied"] = applied
+    crashed = any(p["status"] == "crashed" for p in (lint, evidence, quotes))
+    if check_inputs(ctx, revision) != inputs:
+        crashed = True
+        blocking.append({"source": "checker", "finding": "an input of the check changed "
+                         "while the checkers ran", "remedy": _R_CHECKER})
+    status = "crashed" if crashed else ("blocked" if blocking else "ok")
+    return _close_check(ctx, n, inputs, result, blocking, advisory, status)
+
+
+def _close_check(ctx: Ctx, n: int, inputs: dict, result: dict, blocking: list[dict],
+                 advisory: list[dict], status: str) -> StepResult:
+    _write_json_atomic(ctx.workdir / FINDINGS_PATH, {
+        "round": n, "blocking": blocking, "advisory": advisory,
+        "waivable_kinds": WAIVABLE_KINDS})
+    texts = [f["finding"] for f in blocking]
+    result = dict(result, advisory=[f["finding"] for f in advisory],
+                  findings_path=FINDINGS_PATH)
+    result["step_status"] = status
+    result["blocking"] = texts
+    ctx.store.write_record("check", inputs=inputs, outputs={}, result=result)
+    ctx.store.journal("end", unit="check", status=status)
+    return StepResult(status=status, blocking=texts,
+                      lines={"blocking": texts, "advisory": result["advisory"]})
+
+
+def check_is_clean_and_current(ctx: Ctx, revision: bool = False) -> bool:
+    """The check record exists, ran clean with no blocking finding, was judged
+    by today's checker code, and ``check_inputs`` recomputed now equals its
+    manifest exactly (R5). ``revision``: with the revision's paths."""
+    try:
+        rec = ctx.store.read_record("check")
+    except Exception:
+        return False
+    if not isinstance(rec, dict) or not isinstance(rec.get("result"), dict):
+        return False
+    res = rec["result"]
+    if res.get("step_status") != "ok" or res.get("blocking"):
+        return False
+    if res.get("checker_digest") != checker_digest(ctx):
+        return False
+    return rec.get("inputs") == check_inputs(ctx, revision)
+
+
+# ==================================================================== deliver
+#
+# Deliver is three steps (R12): split, clean-up, render. Each is safe to run
+# again when the caller's flag (split_done, cleanup_done, rendered_done) was
+# not set, and none sets a flag itself (R4). The review Markdown never
+# changes: each step hashes it before and after and blocks on a difference.
+
+INTENT_UNIT = "deliver-intent"
+INTERMEDIATE = "intermediate_files"
+
+# Stray API results at the workspace root, by targeted prefix (never a bare
+# *.json).
+STRAY_JSON_PATTERNS = (
+    "philpapers_*.json", "pp_*.json", "s2_*.json", "openalex_*.json", "stage3_*.json",
+    "arxiv_*.json", "core_*.json", "sep_*.json", "iep_*.json", "cites_*.json",
+    "recommendations_*.json", "verify_*.json", "encyclopedia_entries-*.json")
+STRAY_BIB_PATTERN = "literature-domain-*.bib"
+INTERMEDIATE_FILES = ("lit-review-plan.md", "task-progress.md", "synthesis-outline.md")
+INTERMEDIATE_PATTERNS = ("synthesis-section-*.md", "literature-domain-*.bib")
+# The safety net's keep list: the skill-driven review's, plus the PDF (interfaces.md 8.7).
+KEEP_PATTERNS = ("literature-review-*.md", "literature-review-*.docx",
+                 "literature-review-*.pdf", "literature-*.bib", "research-notes-*.md",
+                 INTERMEDIATE)
+# Empty directories at the workspace root that are never removed.
+KEEP_EMPTY_DIRS = frozenset({"reviews", "tests", "docs"})
+
+
+def relocated(ctx: Ctx, rel_path: str) -> str:
+    """Where a file checked before Deliver lives after Deliver, relative to
+    the review folder (R5): the review stays; the merged bib is the split's
+    backup ``intermediate_files/literature-<name>-merged.bib``; a domain bib
+    and ``tier-overrides.md`` move into ``intermediate_files/``; a path
+    already under ``intermediate_files/`` (the evidence report, the full
+    texts) stays."""
+    rel = Path(rel_path).as_posix()
+    if rel == _merged_rel(ctx):
+        return f"{INTERMEDIATE}/literature-{ctx.name}-merged.bib"
+    if "/" not in rel and (rel == OVERRIDES_PATH or fnmatch.fnmatchcase(rel, _DOMAIN_GLOB)):
+        return f"{INTERMEDIATE}/{rel}"
+    return rel
+
+
+def _review_hash(ctx: Ctx) -> str:
+    return sha256_file(ctx.workdir / _review_rel(ctx))
+
+
+def _next_step_name(ctx: Ctx, base: str) -> str:
+    """``<base>-<k>`` with k one past the highest saved run: a Deliver step
+    that runs again never overwrites its earlier raw streams (R11)."""
+    steps = ctx.workdir / PIPELINE_DIR / "steps"
+    pat = re.compile(rf"^{re.escape(base)}-(\d+)\.(?:out|err)$")
+    k = 0
+    if steps.is_dir():
+        for p in steps.iterdir():
+            m = pat.match(p.name)
+            if m:
+                k = max(k, int(m.group(1)))
+    return f"{base}-{k + 1}"
+
+
+def _intent(ctx: Ctx) -> dict | None:
+    try:
+        rec = ctx.store.read_record(INTENT_UNIT)
+    except Exception:  # an unreadable intent is no intent
+        return None
+    if (isinstance(rec, dict) and isinstance(rec.get("inputs"), dict)
+            and isinstance(rec.get("result"), dict)):
+        return rec
+    return None
+
+
+def check_identity(rec: dict) -> str:
+    """sha256 of a check record's whole content (canonical JSON): the
+    deliver-intent names the one check it was written from."""
+    text = json.dumps(rec, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def write_intent(ctx: Ctx, check: dict) -> None:
+    """The ``deliver-intent`` record from a clean, current check record:
+    inputs = the check's manifest, verbatim; result = the review path and
+    hash, today's ``checker_digest`` and the check record's identity, which
+    Publish verifies again."""
+    review = _review_rel(ctx)
+    ctx.store.write_record(INTENT_UNIT, inputs=dict(check["inputs"]), outputs={}, result={
+        "review": review, "review_sha256": check["inputs"][review],
+        "checker_digest": checker_digest(ctx), "check_sha256": check_identity(check)})
+
+
+def checked_mismatches(ctx: Ctx, inputs: dict, revision: bool = False) -> list[str]:
+    """Entries of a checked manifest whose bytes are not where they must be.
+    One expected location per entry: when a file exists at the ``relocated``
+    path, that file must hold the checked bytes; only when nothing is there
+    may the original path hold them. An entry recorded as missing must be
+    missing at both. ``revision``: nothing was relocated, so only the
+    original path counts (a revised folder still holds the old merged-bib
+    backup, which is not the track record that was checked)."""
+    bad = []
+    for rel, digest in sorted(inputs.items()):
+        where = rel if revision else relocated(ctx, rel)
+        moved = sha256_file(ctx.workdir / where) if where != rel else MISSING
+        if moved != MISSING:
+            if moved != digest:
+                bad.append(rel)
+        elif sha256_file(ctx.workdir / rel) != digest:
+            bad.append(rel)
+    return bad
+
+
+def _intent_mismatches(ctx: Ctx, intent: dict) -> list[str]:
+    return checked_mismatches(ctx, intent["inputs"])
+
+
+def _deliver_finish(ctx: Ctx, unit: str, *, before: str, outputs: dict, result: dict,
+                    status: str, blocking: list[str], lines: dict) -> StepResult:
+    """Record and journal a Deliver step; a review whose hash changed during
+    the step blocks it, whatever else happened."""
+    after = _review_hash(ctx)
+    blocking = list(blocking)
+    if after != before:
+        status = "blocked"
+        blocking.append(f"the review {_review_rel(ctx)} changed during {unit}")
+    result = dict(result, review_sha256_before=before, review_sha256_after=after,
+                  step_status=status, blocking=blocking)
+    ctx.store.write_record(unit, inputs={_review_rel(ctx): before}, outputs=outputs,
+                           result=result)
+    ctx.store.journal("end", unit=unit, status=status)
+    return StepResult(status=status, blocking=blocking, lines=lines)
+
+
+# ---------------------------------------------------------------------- split
+
+
+def step_split(ctx: Ctx) -> StepResult:
+    """``split_delivery.py <merged bib> --plan <plan>``.
+
+    Bound to a clean check first. When the check is clean and current now,
+    the record ``deliver-intent`` is (re)written (``write_intent``). When
+    it is not (a resumed Deliver: files may have moved, so the check cannot
+    be current), an existing intent must still hold under
+    ``checked_mismatches``: one expected location per entry. Otherwise the
+    step blocks and runs nothing.
+
+    An "already split" refusal (the split ran before) is recovered once:
+    the saved merged bib, if it holds the checked bytes, is copied back over
+    ``literature-<name>.bib`` and the split runs again. Exit 1 (nothing
+    written) blocks; ``SPLIT-ERROR`` / ``SPLIT-NOTICE`` lines are kept
+    verbatim and do not block; any other unreadable answer is a crash."""
+    unit = "split"
+    ctx.store.journal("begin", unit=unit)
+    w = ctx.workdir
+    review, merged = _review_rel(ctx), _merged_rel(ctx)
+    before = _review_hash(ctx)
+    backup = relocated(ctx, merged)
+    result: dict = {"review": review, "intent": None, "recovered_already_split": False,
+                    "runs": [], "split_errors": [], "split_notices": [], "written": []}
+
+    def refuse(reason: str) -> StepResult:
+        return _deliver_finish(ctx, unit, before=before, outputs={}, result=result,
+                               status="blocked", blocking=[reason], lines={})
+
+    if check_is_clean_and_current(ctx):
+        write_intent(ctx, ctx.store.read_record("check"))
+        result["intent"] = "written"
+    else:
+        intent = _intent(ctx)
+        if intent is None:
+            return refuse("Deliver refused: the check is not clean and current")
+        bad = _intent_mismatches(ctx, intent)
+        if bad:
+            return refuse("Deliver refused: checked files no longer hold the checked bytes: "
+                          + ", ".join(bad))
+        result["intent"] = "verified"
+    checked_merged = _intent(ctx)["inputs"].get(merged)
+
+    argv = [str(ctx.scripts / "split_delivery.py"), str(w / merged),
+            "--plan", str(w / "lit-review-plan.md")]
+
+    def split_once() -> dict:
+        name = _next_step_name(ctx, unit)
+        rc, out, err = ctx.run(name, argv)
+        parsed = pipeline_parse.parse_split(rc, out, err)
+        result["runs"].append({"step": name, "returncode": rc, "status": parsed["status"],
+                               "reason": parsed.get("reason")})
+        return {**parsed, "returncode": rc}
+
+    parsed = split_once()
+    if parsed["status"] == "refused" and parsed.get("already_split"):
+        if checked_merged is None or sha256_file(w / backup) != checked_merged:
+            return refuse(f"the bib was already split and {backup} does not hold the "
+                          "checked merged bib: " + (parsed.get("reason") or ""))
+        shutil.copyfile(w / backup, w / merged)
+        result["recovered_already_split"] = True
+        parsed = split_once()
+
+    lines = parsed.get("lines") or {}
+    result["split_errors"] = list(lines.get("error") or [])
+    result["split_notices"] = list(lines.get("notice") or [])
+    result["written"] = list(parsed.get("written") or [])
+    result["summary"] = parsed.get("summary")
+    out_lines = {"split_error": result["split_errors"], "split_notice": result["split_notices"]}
+    outputs = manifest(w, [merged, f"literature-{ctx.name}-annotated.bib",
+                           f"research-notes-{ctx.name}.md", backup])
+
+    if parsed["status"] == "refused" and parsed.get("already_split"):
+        status, blocking = "blocked", [parsed.get("reason") or "already split"]
+    elif parsed["status"] == "crashed" and parsed["returncode"] == 1:
+        status = "blocked"
+        blocking = [result["split_errors"][0] if result["split_errors"]
+                    else f"split_delivery.py wrote nothing: {parsed.get('reason')}"]
+    elif parsed["status"] == "crashed":
+        status, blocking = "crashed", [f"split_delivery.py crashed: {parsed.get('reason')}"]
+    else:   # ok, or refused with a file withheld: deliver what was written
+        status, blocking = "ok", []
+    return _deliver_finish(ctx, unit, before=before, outputs=outputs, result=result,
+                           status=status, blocking=blocking, lines=out_lines)
+
+
+# -------------------------------------------------------------------- cleanup
+
+
+def _move(src: Path, dst: Path) -> None:
+    """Move one entry. A rename where possible; across file systems (a stray
+    from the workspace into a local review folder) a copy under a temporary
+    name, renamed into place, then the source removed, so a kill never
+    leaves a partial file at ``dst``."""
+    try:
+        os.rename(src, dst)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    if src.is_dir():
+        shutil.move(str(src), str(dst))
+        return
+    tmp = dst.with_name(f".{dst.name}.part")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+    os.unlink(src)
+
+
+def _matches(name: str, patterns) -> bool:
+    return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+
+def step_cleanup(ctx: Ctx) -> StepResult:
+    """The clean-up of the skill-driven review, as Python. In order: the review folder's top-level
+    ``*.json`` into ``intermediate_files/json/``; ``lit-review-plan.md``
+    first, then ``task-progress.md``, ``synthesis-outline.md``, the section
+    files and the domain bibs into ``intermediate_files/``; the stray API
+    results and domain bibs at the WORKSPACE root into the folder's
+    ``intermediate_files/json/`` and ``intermediate_files/``; the safety net
+    (every top-level entry not on the keep list, dot-entries excepted as the
+    shell glob did); then the empty stray directories at the workspace root.
+
+    Every move is guarded: a source that is gone is skipped, a destination
+    that exists is never overwritten (the source stays, and is listed under
+    ``skipped``). Nothing moves out of ``intermediate_files/``; symlinks at
+    the workspace root stay. Runs no command; safe to repeat; never blocks
+    (except when the review's hash changed, which it cannot here)."""
+    unit = "cleanup"
+    ctx.store.journal("begin", unit=unit)
+    w, ws = ctx.workdir, ctx.workspace
+    before = _review_hash(ctx)
+    inter = w / INTERMEDIATE
+    jdir = inter / "json"
+    jdir.mkdir(parents=True, exist_ok=True)
+    moved: list[dict] = []
+    skipped: list[dict] = []
+
+    def label(p: Path) -> str:
+        try:
+            return p.relative_to(w).as_posix()
+        except ValueError:
+            return p.as_posix()
+
+    def move(src: Path, dst_dir: Path) -> None:
+        dst = dst_dir / src.name
+        if not os.path.lexists(src):
+            return
+        if os.path.lexists(dst):
+            skipped.append({"from": label(src), "to": label(dst),
+                            "why": "destination exists"})
+            return
+        _move(src, dst)
+        moved.append({"from": label(src), "to": label(dst)})
+
+    def entries(root: Path) -> list[Path]:
+        try:
+            return sorted(root.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return []
+
+    # 1. the folder's top-level JSON
+    for p in entries(w):
+        if fnmatch.fnmatchcase(p.name, "*.json") and p.is_file():
+            move(p, jdir)
+    # 2. the folder's intermediate files, the plan first
+    for name in INTERMEDIATE_FILES:
+        if (w / name).is_file():
+            move(w / name, inter)
+    for pattern in INTERMEDIATE_PATTERNS:
+        for p in entries(w):
+            if fnmatch.fnmatchcase(p.name, pattern) and p.is_file():
+                move(p, inter)
+    # 3. strays at the workspace root (after the folder's own files, so a
+    #    stray never takes the place of the review's own file)
+    if ws.resolve() != w.resolve():
+        for p in entries(ws):
+            if p.is_symlink() or not p.is_file():
+                continue
+            if _matches(p.name, STRAY_JSON_PATTERNS):
+                move(p, jdir)
+            elif fnmatch.fnmatchcase(p.name, STRAY_BIB_PATTERN):
+                move(p, inter)
+    # 4. the safety net
+    for p in entries(w):
+        if p.name.startswith(".") or _matches(p.name, KEEP_PATTERNS):
+            continue
+        move(p, inter)
+    # 5. empty stray directories at the workspace root
+    removed: list[str] = []
+    for p in entries(ws):
+        if (p.name.startswith(".") or p.name in KEEP_EMPTY_DIRS or p.is_symlink()
+                or not p.is_dir()):
+            continue
+        if p.resolve() == w.resolve() or w.resolve().is_relative_to(p.resolve()):
+            continue
+        try:
+            if any(p.iterdir()):
+                continue
+            os.rmdir(p)
+        except OSError:
+            continue
+        removed.append(p.name)
+
+    result = {"moved": moved, "skipped": skipped, "removed_dirs": removed}
+    return _deliver_finish(ctx, unit, before=before, outputs={}, result=result,
+                           status="ok", blocking=[],
+                           lines={"skipped": [f"{s['from']} -> {s['to']}: {s['why']}"
+                                              for s in skipped]})
+
+
+# --------------------------------------------------------------------- render
+
+
+def _last_line(*texts: str) -> str:
+    for text in texts:
+        rows = [r.strip() for r in text.splitlines() if r.strip()]
+        if rows:
+            return rows[-1]
+    return "no output"
+
+
+def step_render(ctx: Ctx) -> StepResult:
+    """DOCX with pandoc (the arguments of the skill-driven review) when
+    ``shutil.which("pandoc")`` finds it, through ``ctx.run_tool``; the PDF
+    with ``build_pdf.py`` when pandoc and lualatex both exist. A missing tool
+    or a failed build never blocks: the result names what was built and why
+    the rest was not, and keeps any ``WARN pdf-missing-characters`` line
+    verbatim. A DOCX or PDF left by an earlier render is removed first, so
+    the files on disk are exactly the ones this run built.
+
+    Refuses (blocked, nothing run) without a ``deliver-intent`` or when the
+    review's hash is not the checked one. Records outputs = the manifest of
+    the files built and ``built_from`` = the review's hash at build time."""
+    unit = "render"
+    ctx.store.journal("begin", unit=unit)
+    w = ctx.workdir
+    review = w / _review_rel(ctx)
+    docx_rel = f"literature-review-{ctx.name}.docx"
+    pdf_rel = f"literature-review-{ctx.name}.pdf"
+    before = _review_hash(ctx)
+    result: dict = {"built_from": before, "built": [], "not_built": [],
+                    "pdf_missing_characters": [], "docx": None, "pdf": None}
+
+    intent = _intent(ctx)
+    if intent is None or intent["result"].get("review_sha256") != before:
+        why = ("no deliver-intent record" if intent is None
+               else "the review is not the checked text")
+        return _deliver_finish(ctx, unit, before=before, outputs={}, result=result,
+                               status="blocked", blocking=[f"Render refused: {why}"], lines={})
+
+    for rel in (docx_rel, pdf_rel):
+        if (w / rel).is_file():
+            os.unlink(w / rel)
+
+    pandoc = shutil.which("pandoc")
+    lualatex = shutil.which("lualatex") if pandoc else None
+    if pandoc is None:
+        result["not_built"].append("DOCX and PDF not built: pandoc is not installed")
+    else:
+        if ctx.run_tool is None:
+            raise RuntimeError("step_render needs ctx.run_tool to run pandoc")
+        name = _next_step_name(ctx, "render-docx")
+        rc, out, err = ctx.run_tool(name, [
+            pandoc, str(review), "--from", "markdown", "--to", "docx",
+            "--output", str(w / docx_rel), "--citeproc",
+            f"--bibliography={w / _merged_rel(ctx)}"])
+        result["docx"] = {"step": name, "returncode": rc}
+        if rc == 0 and (w / docx_rel).is_file():
+            result["built"].append(docx_rel)
+        else:
+            result["not_built"].append(
+                f"DOCX not built: pandoc exited {rc}: {_last_line(err, out)}")
+
+        if lualatex is None:
+            result["not_built"].append("PDF not built: lualatex is not installed")
+        else:
+            name = _next_step_name(ctx, "render-pdf")
+            rc, out, err = ctx.run(name, [str(ctx.scripts / "build_pdf.py"), str(review),
+                                          str(w / pdf_rel)])
+            parsed = pipeline_parse.parse_build_pdf(rc, out, err)
+            result["pdf"] = {**parsed, "step": name, "returncode": rc}
+            result["pdf_missing_characters"] = list(
+                (parsed.get("lines") or {}).get("pdf_missing_characters") or [])
+            if parsed["status"] == "ok" and parsed.get("pdf_built") and (w / pdf_rel).is_file():
+                result["built"].append(pdf_rel)
+            elif parsed["status"] == "ok":
+                result["not_built"].append(f"PDF not built: {parsed.get('failure')}")
+            else:
+                result["not_built"].append(
+                    f"PDF not built: build_pdf.py crashed: {parsed.get('reason')}")
+
+    return _deliver_finish(ctx, unit, before=before, outputs=manifest(w, result["built"]),
+                           result=result, status="ok", blocking=[], lines={
+                               "built": list(result["built"]),
+                               "not_built": list(result["not_built"]),
+                               "pdf_missing_characters": list(result["pdf_missing_characters"])})

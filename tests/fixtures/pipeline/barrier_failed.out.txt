@@ -1,0 +1,1 @@
+{"status": "failed", "error": "no domain bib files found: literature-domain-1.bib, literature-domain-2.bib are missing or unusable", "domains": {"1": {"bib": "missing"}}}

@@ -565,7 +565,7 @@ def same_work_key(title: str, surname: str) -> tuple[str, str] | None:
     full: `title_key` does not decode LaTeX escapes, so a title keys
     differently depending on whether the caller pre-decoded it (measured
     2026-08-20: 149 of 8,517 titled entries diverge). Both declared consumers
-    -- the evidence barrier's annotation and `generate_bibliography`'s Phase 6
+    -- the evidence barrier's annotation and `generate_bibliography`'s Check-stage
     [SAME-WORK] advisory -- must pass the values as they stand in the .bib,
     NOT through `clean_bibtex_str`, which `generate_bibliography` applies
     elsewhere. One owner for the rule buys nothing if the two sides normalize
@@ -691,7 +691,7 @@ def first_author_surname(author: str | None, editor: str | None = "") -> str:
 
     Undecoded and braces kept, so it agrees with `generate_bibliography`'s
     `_raw_surname` and, through `year_suffix._first_surname_raw`, feeds
-    `fallback_key` and `same_work_key` the same text the Phase 6 advisory
+    `fallback_key` and `same_work_key` the same text the Check-stage advisory
     does. The comma/whitespace fallback runs when pybtex's `Person` raises
     or yields no surname; callers pass RAW field values (undecoded), as
     `same_work_key` requires.

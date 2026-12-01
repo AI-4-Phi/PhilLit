@@ -1,0 +1,1 @@
+Error: literature-cognitive-autonomy-ai-annotated.bib is the delivery-split annotated bibliography; it lacks the engine field year_suffix, so References would silently lose year letters (2009a -> 2009). Use literature-<name>.bib, the track record, or intermediate_files/literature-<name>-merged.bib instead. The review was not modified.

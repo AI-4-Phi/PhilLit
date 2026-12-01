@@ -1,0 +1,1 @@
+{"written": ["literature-cognitive-autonomy-ai.bib", "literature-cognitive-autonomy-ai-annotated.bib", "research-notes-cognitive-autonomy-ai.md"], "errors": [], "notices": [], "entries": 128, "research_blocks": 7, "domains": 7, "withheld_domains": 0, "backup": "literature-cognitive-autonomy-ai-merged.bib"}

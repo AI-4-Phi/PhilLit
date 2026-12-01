@@ -1,0 +1,2 @@
+SPLIT-ERROR: x
+{"written": [], "errors": ["x"], "notices": [], "entries": 1, "research_blocks": 0, "domains": 0, "withheld_domains": 0, "backup": null}

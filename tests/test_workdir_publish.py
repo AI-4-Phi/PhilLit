@@ -870,3 +870,23 @@ def test_the_still_syncing_refusal_names_its_limit(home, plain):
     (d / "notes.md").write_text("edited by the user", encoding="utf-8")
     with pytest.raises(wd.Refusal, match="cannot tell your edits from sync lag"):
         wd.cmd_activate(plain, "topic")
+
+
+def test_a_published_review_keeps_a_verifiable_digest(home, ws):
+    """The digest is reported only when the summary record binds it; the real
+    publish carries the pipeline's records and the bytes unchanged."""
+    sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
+    import pipeline_finish as fin  # noqa: PLC0415
+    from pipeline_store import Store, sha256_file  # noqa: PLC0415
+    local = _review(ws)
+    for rel, text in ((fin.RUN_SUMMARY_PATH, "# Run summary\n"), (fin.RUN_DIGEST_PATH, "The review passed its checks.\n")):
+        (local / rel).write_text(text, encoding="utf-8")
+    Store(local).write_record("summary", inputs={}, outputs={
+        rel: sha256_file(local / rel) for rel in (fin.RUN_SUMMARY_PATH, fin.RUN_DIGEST_PATH)},
+        result={"outcome": "ready"})
+    assert wd.cmd_publish(ws, abandon=False)["state"] == "published"
+    fin.write_outcome(ws, "topic", {"status": "published", "name": "topic"})
+    out = fin.reconcile_outcome(ws, "topic", None)
+    dest = ws / "reviews" / "topic"
+    assert out["status"] == "published"
+    assert out["digest_path"] == (dest / fin.RUN_DIGEST_PATH).as_posix()

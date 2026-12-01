@@ -1,0 +1,4 @@
+FAIL licence-lost: ghosh2026experimental (the stored text no longer matches the entry): "a quoted phrase" [line 9]
+FAIL bracket: Ghosh 2026: "[sic] altered" [line 9]
+FAIL ellipsis: Ghosh 2026: "a ... b" [line 9]
+QUOTES-SUMMARY: {"spans": 3, "titles_skipped": 0, "fulltext_attributed": 3, "fail_unclosed_quote": 0, "fail_licence_lost": 1, "fail_verbatim": 0, "fail_bracket": 1, "fail_ellipsis": 1, "fix_page": 0, "warn_cap": 0, "warn_uncited": 0, "warn_uncited_fulltext": 0, "watched": 1}

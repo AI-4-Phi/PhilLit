@@ -41,8 +41,8 @@ IMPORTANCE_ORDER = {'High': 3, 'Medium': 2, 'Low': 1}
 def check_intra_entry_duplicates(content: str) -> list[str]:
     """Warn about duplicate field names within BibTeX entries.
 
-    Lightweight safety-net check for Phase 6 aggregation. Does not crash or
-    fix — just prints warnings so operators notice if upstream validation
+    Lightweight safety-net check for the Build stage. Does not crash or
+    fix — just prints warnings so a reader notices if upstream validation
     was bypassed.
 
     Uses brace-depth tracking to avoid false positives from multi-line field
@@ -139,8 +139,8 @@ def _comparison_year(entry: str) -> str:
     script has no authority over which year is right, and the merge itself
     is a standing decision (tests pin that two copies of one DOI collapse
     even across a year difference), so the disagreement is REPORTED on
-    stderr - both keys, both years, the survivor - for the orchestrator to
-    adjudicate before generate_bibliography runs, never decided here."""
+    stderr - both keys, both years, the survivor - for the review-assembler to
+    adjudicate (the Check stage blocks on it until it does), never decided here."""
     f = _field(entry, "year")
     return same_work_year(f.value) if f is not None else ""
 
@@ -150,7 +150,7 @@ def _year_conflict_line(tag: str, existing: tuple, incoming: tuple,
     """The stderr line for a year disagreement between two copies of one
     work, or None when there is none. `existing`/`incoming` are
     (key, comparison_year, source_bib_name). Both copies, both years, both
-    source bibs and the survivor are named, so the orchestrator can fix the
+    source bibs and the survivor are named, so the review-assembler can fix the
     wrong domain bib without opening anything else. Printed to stderr like
     the [SUFFIX] conflict beside it (the merge lines themselves go to
     stdout): it is a warning about the merge, not part of its record."""
@@ -995,7 +995,7 @@ def restamp_merged(
     # "corroborated by a live fetch" only from schema_version 2 on (item
     # 15); in a version-1 report it means "the enrichment ledger matched",
     # which is precisely what the gate stopped accepting. Carrying such a
-    # flag across a Phase-6-only re-run would re-grant EVIDENCE-ABSTRACT on
+    # flag across a Build-only re-run would re-grant EVIDENCE-ABSTRACT on
     # ledger equality alone -- the same shape as the pre-exclusion
     # web_gate_passed blob the excluded_host re-check below refuses, and
     # fail-closed for the same reason. `isinstance(True, int)` is True but
@@ -1049,8 +1049,8 @@ def restamp_merged(
         # this re-verification the flag could not be carried across the merge at
         # all -- and without carrying it, EVERY web entry re-stamps
         # EVIDENCE-NONE here, silently making a cited source uncitable in
-        # Phase 6 after the writer already cited it. The excluded_host check
-        # closes a third grant site: a Phase-6-only re-run against a
+        # the Build stage after the writer already cited it. The excluded_host check
+        # closes a third grant site: a Build-only re-run against a
         # PRE-exclusion evidence_report.json can carry a blob with
         # web_gate_passed True for a now-excluded host (e.g. SEP); that must
         # not re-stamp EVIDENCE-WEB just because the URL matches.
@@ -1111,7 +1111,7 @@ def restamp_merged(
         )
         seen[key] = se.stamp_entry_text(entry, best)
         # A FULLTEXT attestation that does not survive is never silent:
-        # SKILL.md carries these lines into the final summary. Only when the
+        # the pipeline's run summary shows these lines verbatim. Only when the
         # merged entry lost the tier -- a contributor whose text the survivor
         # does not name is no loss while another contributor's grant holds.
         if best != se.TIER_FULLTEXT:

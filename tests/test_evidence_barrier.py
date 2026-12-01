@@ -1,4 +1,4 @@
-"""Tests for evidence_barrier.py -- the transactional Phase 3->4 driver."""
+"""Tests for evidence_barrier.py -- the transactional Evidence-stage driver."""
 import json
 import os
 import subprocess
@@ -193,7 +193,7 @@ def test_no_bibs_fails_closed(tmp_path):
 
 
 def test_no_bibs_summary_explains_why(tmp_path):
-    """A failed run's printed summary must say why: the orchestrator pipes it
+    """A failed run's printed summary must say why: a caller that pipes it
     through `tail`, which hides the exit code."""
     rd = tmp_path / "review"
     _domain(rd, 1, None)
@@ -2257,7 +2257,7 @@ def test_a_swallowed_splice_is_never_reported_as_neutralized(tmp_path, monkeypat
 
     That is the "never silently" policy violated on the error path, and it is
     a live drop hazard: two surviving stale letters read as a structurally
-    complete group in Phase 6, so a prose `Johnson (2024a)` drops the other
+    complete group in Check: References, so a prose `Johnson (2024a)` drops the other
     work -- with the barrier having reported the hazard as fixed.
 
     Fault injection mirrors the established shape in
@@ -2346,7 +2346,7 @@ def test_a_duplicate_venue_field_is_reverted_rather_than_emitted(tmp_path, monke
     """A compact pre-existing venue_status survives _strip_derived_fields (it
     only reaches a field OPENING its line), and add_field_to_entry cannot find
     a field with no whitespace before it -- so the add path inserts a SECOND
-    one and pybtex raises DuplicateField, which would take down all of Phase 6.
+    one and pybtex raises DuplicateField, which would take down all of Build and Check.
     Revert, report, keep the bib parseable."""
     sys.path.insert(0, str(SCRIPTS_DIR))
     import evidence_barrier
@@ -3568,7 +3568,7 @@ def test_compute_tier_never_grants_abstract_without_the_attestation(tmp_path, mo
 def test_a_crash_inside_the_corroborator_demotes_without_failing_the_run(tmp_path, monkeypatch):
     """The corroborator wraps each probe, but the shared client/limiter
     setup around them is not covered -- and a plumbing failure there must
-    not take down the whole Phase 3->4 gate for the review. Same treatment
+    not take down the whole Evidence-stage gate for the review. Same treatment
     _heal_abstract gives its own fetch: swallow, record, demote."""
     eb_mod = _barrier(monkeypatch)
     key = _corroboration_domain(tmp_path)
@@ -3981,8 +3981,8 @@ def test_run_ceiling_leaves_room_for_the_later_passes():
 # same_work_group: the barrier's advisory reprint annotation (the Reiman
 # defect -- a reprint and its original never merge, because a coherent
 # reprint year defeats the title axis by design, so the synthesis writer can
-# cite one essay as two positions). The annotation lands at the Phase 3->4
-# barrier because Phase 6's dedup runs after the prose is written.
+# cite one essay as two positions). The annotation lands at the evidence
+# barrier because Build's dedupe runs after the prose is written.
 # ---------------------------------------------------------------------------
 
 _SW_ORIGINAL = """@incollection{reiman1984panopticon,
@@ -4186,7 +4186,7 @@ def test_within_domain_pair_groups_too(tmp_path):
 
 def test_splice_failure_is_reverted_and_reported(tmp_path, monkeypatch):
     """The optional pass's one live data-loss shape. A splice that would
-    leave a DUPLICATE field costs all of Phase 6 (pybtex rejects it), so the
+    leave a DUPLICATE field costs all of Build and Check (pybtex rejects it), so the
     chunk is reverted -- and the loss is reported rather than swallowed,
     which is what the gate-failure policy forbids."""
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -4493,8 +4493,8 @@ def test_unparseable_bib_is_never_field_scanned(tmp_path, monkeypatch):
     # The property itself: the scanner never saw the refused text.
     assert not any("smith2020data" in c for c in scanned), (
         f"a bib pybtex refuses was field-scanned anyway: {scanned!r}")
-    # And it fails CLOSED -- nonzero is what stops the orchestrator advancing
-    # to Phase 4 (SKILL.md) -- with the file left byte-identical.
+    # And it fails CLOSED -- nonzero is what stops the pipeline advancing
+    # past the Evidence stage's barrier step -- with the file left byte-identical.
     assert rc != 0
     report = _report(rd)
     assert report["domains"]["1"]["bib"] == "malformed"
@@ -4698,7 +4698,7 @@ def test_an_absent_surname_also_stays_at_existence(tmp_path, monkeypatch):
 
 
 def test_a_degraded_run_names_its_causes_in_the_report_and_the_summary(tmp_path, monkeypatch, capsys):
-    """A bare `degraded` let an orchestrator report "I did not find
+    """A bare `degraded` let a run report "I did not find
     out why"; the 2026-10-06 cause was one failed SEP article."""
     import sys as _sys
     _sys.path.insert(0, str(SCRIPTS_DIR))

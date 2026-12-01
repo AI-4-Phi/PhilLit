@@ -1,4 +1,4 @@
-"""Tests for check_evidence.py (Phase 6 telemetry)."""
+"""Tests for check_evidence.py (Check: evidence check telemetry)."""
 
 import subprocess
 import sys
@@ -399,7 +399,7 @@ def test_comma_less_search_text_is_the_last_token_and_still_finds_the_full_name(
 def test_search_rule_never_raises_and_find_cites_escapes_whatever_it_yields():
     # "Never raises" was the prose rule's documented property; it moved owners
     # with the switch, and main() guards only falsiness, so an owner exception
-    # would crash Phase 6. The shapes are the old no-raise corpus plus the
+    # would crash the Check stage. The shapes are the old no-raise corpus plus the
     # search rule's own odd outputs: a bare brace, a metacharacter-led token,
     # escapes, a stray `and`, whitespace only.
     md = "As Doe (2020) argues, see (Doe 2020)."

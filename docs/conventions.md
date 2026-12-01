@@ -115,7 +115,7 @@ Combine the arXiv ID and annotation in a **single `note` field**. Do NOT use sep
 
 ### Venue Status Field (engine-stamped)
 
-`venue_status = {low-visibility}` is added by the evidence barrier (Phase 3→4)
+`venue_status = {low-visibility}` is added by the evidence barrier (Evidence stage)
 to entries whose `journal` resolves in OpenAlex as non-core, not DOAJ-listed,
 and with an h-index below 15. It is a caveat for the synthesis writer, not a
 claim about the work. Only flagged entries carry it — absence means "not
@@ -126,7 +126,7 @@ Agents must never write this field by hand.
 ### Status Notice Field (barrier-stamped)
 
 `status_notice = {<item>; <item>; ...}` is added by the evidence barrier
-(Phase 3→4) when CrossRef lists an update relation for the entry's own DOI,
+(Evidence stage) when CrossRef lists an update relation for the entry's own DOI,
 or the DOI is a CrossRef preprint. Items: `retraction <doi>`,
 `partial_retraction <doi>`, `withdrawal <doi>`, `expression_of_concern <doi>`,
 `correction <doi>` (CrossRef correction, erratum or corrigendum) and
@@ -153,7 +153,7 @@ states a status only from this field, in fixed wording (see
 
 ### Year Suffix Field (engine-stamped)
 
-`year_suffix = {a}` is added by the evidence barrier (Phase 3→4) when one
+`year_suffix = {a}` is added by the evidence barrier (Evidence stage) when one
 author has two or more works in the same year, following Chicago 15.18. The
 `year` field itself is never modified: `2010a` in a `year` field would be
 rejected by the `\d{4}` guards in `check_evidence.py` and `resolve_context.py`.
@@ -164,15 +164,15 @@ citekey with the same authors and year whose titles differ only by a subtitle
 (and whose DOIs do not conflict) count as one work. They are packed
 `a`, `b`, `c` with no gaps, and the barrier strips and re-derives them on every
 run — so if the bibliography changes between runs, a work's letter can change.
-That is safe within a review, because assignment happens at the Phase 3→4
-barrier and every writer runs after it; it is only a hazard if a bib is edited
+That is safe within a review, because assignment happens at the evidence
+barrier (Evidence stage) and every writer runs after it; it is only a hazard if a bib is edited
 and the renderer re-run without re-running the writers. Agents must never write
 this field by hand.
 
 ### Same Work Group Field (barrier-stamped)
 
 `same_work_group = {key1, key2, ...}` is added by the evidence barrier
-(Phase 3→4) to entries whose title and first author match across different
+(Evidence stage) to entries whose title and first author match across different
 years — usually one work cited twice via a reprint or reissue. It is an
 advisory for the synthesis writer, who cites the group once (see
 `agents/synthesis-writer.md`) rather than presenting the members as distinct
@@ -184,7 +184,7 @@ by hand.
 ### Full Text File Field (barrier-stamped)
 
 `fulltext_file = {intermediate_files/fulltext/<slug>.txt}` is added by the
-evidence barrier (Phase 3→4) to entries it stamps `EVIDENCE-FULLTEXT`: the
+evidence barrier (Evidence stage) to entries it stamps `EVIDENCE-FULLTEXT`: the
 path, relative to the review folder, of the text the barrier rendered from the
 stored PDF. Each page opens with a marker line: `[[page N]]` when the page
 carries the printed number the entry's `pages` field predicts, otherwise
@@ -276,9 +276,9 @@ Similar to sep_context but from IEP.
 
 ### Evidence Tiers (EVIDENCE-* keyword)
 
-The `EVIDENCE-*` token in `keywords` is the **single authority on citability** (one exception: a work the user's request asked to include, named by full title or by author and year. The orchestrator records it in `tier-overrides.md` and passes the planner and writers a `Tier override (user request)` line; they may then place it, and characterize it only from the user's own description, framed as the review's working account ("taken here to ..."), or else say no more than its title identifies; either way they say in reader-facing prose what this review did not verify ("this review did not verify that account"), never naming the request or the workflow, and never quote it. SKILL.md Phase 4 has the full rule), stamped mechanically by the evidence barrier at the Phase 3-to-4 boundary (and re-stamped attestation-aware on dedup merge — the one sanctioned mutation after the barrier; no stage adds content-evidence fields after it):
+The `EVIDENCE-*` token in `keywords` is the **single authority on citability** (one exception: a work the user's request asked to include, named by full title or by author and year. The pipeline's overrides step records it in `tier-overrides.md`, and the synthesis planner's and writers' briefs carry the override lines; they may then place it, and characterize it only from the user's own description, framed as the review's working account ("taken here to ..."), or else say no more than its title identifies; either way they say in reader-facing prose what this review did not verify ("this review did not verify that account"), never naming the request or the workflow, and never quote it. `pipeline_steps.match_named_work` decides which entry a named work matches; `agents/synthesis-writer.md` has the rule for what the override licenses), stamped mechanically by the evidence barrier at the evidence barrier (Evidence stage) (and re-stamped attestation-aware on dedup merge — the one sanctioned mutation after the barrier; no stage adds content-evidence fields after it):
 
-- `EVIDENCE-FULLTEXT` — the work's own text. A PDF stored by `acquire_fulltext.py` (from the user's Zotero library or PDF folder, with consent; a shared repository or the service's fetch channel (phillit-service); open access, which for a work without a DOI is found by title through OpenAlex, with an OpenAlex key; or a file the user handed over) that the barrier re-extracted, matched against its acquisition record's hash, and checked against the entry's identity (its verified DOI in the first pages, else title phrase plus first-author surname). Characterize/summarize/quote from the text file `fulltext_file` names; quotations at most 40 words, run into the text, at most 150 words per work across the review; a page locator only from a `[[page N]]` marker. Phase 6's quotation gate (`check_quotes.py`) checks every quotation attributed to such a work against its text.
+- `EVIDENCE-FULLTEXT` — the work's own text. A PDF stored by `acquire_fulltext.py` (from the user's Zotero library or PDF folder, with consent; a shared repository or the service's fetch channel (phillit-service); open access, which for a work without a DOI is found by title through OpenAlex, with an OpenAlex key; or a file the user handed over) that the barrier re-extracted, matched against its acquisition record's hash, and checked against the entry's identity (its verified DOI in the first pages, else title phrase plus first-author surname). Characterize/summarize/quote from the text file `fulltext_file` names; quotations at most 40 words, run into the text, at most 150 words per work across the review; a page locator only from a `[[page N]]` marker. The Check stage's quotation gate (`check_quotes.py`) checks every quotation attributed to such a work against its text.
 - `EVIDENCE-ABSTRACT` — abstract corroborated at the barrier by a live fetch that still served the same text; the enrichment ledger's hash still binds that text and decides candidacy, it is just no longer sufficient on its own. The text must also pass the barrier's usability screen (`abstract_usability.py`): a stub, keyword list, publisher page, opening extract or word salad earns no tier, however well it corroborates. Characterize/summarize/quote from the sourced abstract text
 - `EVIDENCE-CONTEXT` — barrier-written `sep_context`/`iep_context`: characterize from that description only, attributed in prose
 - `EVIDENCE-WEB` — a `@misc` web source that passed the barrier's **fetch gate**: the URL was corroborated this run (a same-domain 2xx, a same-domain bot-block, or an existing archive snapshot) AND a research-time capture written by `fetch_web.py` bound to that same URL passed all five checks (URL binding, HTTP status for script captures, boilerplate signatures, title anchor plus a length floor, and containment of every `web_span` the entry lists). Citable, with characterization grounded in the entry's `note`; no direct quotation of the work. Barrier-authored `urldate` and `archiveurl` are delivered alongside. Encyclopedia and index hosts (SEP and its mirrors, IEP, NDPR, PhilPapers) are excluded: `fetch_web.py` refuses them and the barrier buckets them as `excluded_host` without probing — SEP/IEP content reaches evidence through the encyclopedia context channel instead.
@@ -288,9 +288,9 @@ The `EVIDENCE-*` token in `keywords` is the **single authority on citability** (
 
 An entry with no `EVIDENCE-*` token is treated as `EVIDENCE-NONE` (fail-closed). Canonical keyword order: `topic-tags, Importance, EVIDENCE-*`, with any `METADATA_CLEANED:` marker last. The track-record bib keeps the tier tokens; the annotated (reference-manager) bib has them stripped (`split_delivery.py`).
 
-### INCOMPLETE Keyword Flag (Phase-3-only artifact)
+### INCOMPLETE Keyword Flag (Research-stage-only artifact)
 
-`INCOMPLETE` / `no-abstract` are added by `enrich_bibliography.py` when no abstract is found. They exist only for Phase 3 reporting (NOTABLE_GAPS): the evidence barrier consumes and strips them when it stamps tiers. No downstream stage may key any decision off `INCOMPLETE`.
+`INCOMPLETE` / `no-abstract` are added by `enrich_bibliography.py` when no abstract is found. They exist only for Research-stage reporting (NOTABLE_GAPS): the evidence barrier consumes and strips them when it stamps tiers. No downstream stage may key any decision off `INCOMPLETE`.
 
 ---
 
@@ -346,7 +346,7 @@ article with no issue date (online only) keeps its online year.
 the bibliography does not hold, prose names that work's author without a year,
 in the citing work's voice: "Parfit, as Gardner (2019) reports, ...". Never
 "Parfit (1986)" or "(Parfit 1986, cited in Gardner 2019)": the year is
-unverified, and the Phase 6 lint fails every author-year citation without a
+unverified, and the Check stage's lint fails every author-year citation without a
 References entry.
 
 ### Bibliography Format
@@ -370,7 +370,7 @@ Nelkin, Dana Kay. 2011. "Freedom and Responsibility." In The Oxford Handbook of 
 
 ## Automated Validation
 
-Hooks validate BibTeX automatically at two points: `validate_bib_write.py` checks `.bib` content at write time (PreToolUse on Write, PostToolUse on Edit), and the `SubagentStop` hook validates the bib of the `domain-literature-researcher` that stopped (its own file only, since its siblings may still be writing theirs):
+Hooks validate BibTeX at write time (`validate_bib_write.py`) and when a researcher stops (`SubagentStop`, its own bib only); wiring: docs/permissions-guide.md, Hook Configuration.
 
 ### 1. BibTeX Syntax Validation (`bib_validator.py`)
 - UTF-8 encoding check

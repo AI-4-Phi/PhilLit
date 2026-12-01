@@ -1,0 +1,1017 @@
+"""The review pipeline's run summary: built by rule from records and reports.
+
+``compose_summary(ctx, outcome=..., reason=...)`` reads the records under
+``intermediate_files/pipeline/records/``, the agents' reports under
+``intermediate_files/pipeline/reports/``, the planners' side files, the
+request, the state and the files the steps wrote, and returns the run report
+(a dict, written as ``run-report.json``) and the Markdown of
+``run-summary.md``. No model composes it, and it runs no command and writes
+nothing (``pipeline_finish.step_summary`` writes the files).
+``render_digest(report, summary_rel)`` is the short digest the user is shown
+(``run-digest.md``): one line per kind of problem the full report holds.
+
+Rules:
+
+- Every line that comes from a script or an agent report appears verbatim, in
+  its own fenced block (a fence longer than any backtick run in the line), so
+  a ``CHECK`` record that spans several physical lines, or odd spacing, keeps
+  every byte. Annotations go outside the fence.
+- A section with nothing to report is omitted.
+- A blocked or stopped summary opens with the reason and the sentence
+  ``CONTINUE_SENTENCE``. The opening lines for named works below
+  ``EVIDENCE-ABSTRACT`` come next (first, in a ready summary).
+- An agent unit that used every attempt without a valid report is described
+  as ``AGENT_FAILED``; the summary never guesses why.
+- Paths that Deliver moves are read where they are now: the original path,
+  else ``pipeline_steps.relocated`` (imported lazily, with the same mapping
+  as a fallback).
+
+Shapes read beyond the records of ``pipeline_steps`` (contracts for the
+state machine and the CLI): ``state["attempts"]`` ``{unit: int}``,
+``state["broadened"]`` ``[unit]``, ``state["worker_restarts"]`` int,
+``state["fix_round"]`` int; ``request.json`` ``named_works`` (as
+``step_overrides`` reads them) and ``anchors``: a list of ``{"title",
+"author", "year", "doi", "result"}``, where ``result`` is
+``pipeline_parse.parse_acquire_one``'s dict for that anchor.
+
+Standard library plus the repo's modules; nothing is read from the
+environment.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import re
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_HOOKS = _HERE.parent.parent.parent / "hooks"
+for _p in (str(_HERE), str(_HOOKS)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import pipeline_briefs  # noqa: E402
+from pipeline_store import PIPELINE_DIR, StoreError  # noqa: E402
+
+CONTINUE_SENTENCE = "Starting the review again continues it."
+AGENT_FAILED = "agent failed; cause unknown; starting the review again continues it"
+NAMED_WORK_RISK = ("the review did not verify what it argues, so any conclusion "
+                   "that depends on it needs your check against the text.")
+OVERRIDE_TAG = " [user-requested override]"
+PDF_CHARS_POINTER = "The Markdown and DOCX files keep the characters the PDF lacks."
+NOT_BUILT_NOTE = "A missing or failed DOCX or PDF build does not fail the review; the Markdown is the review."
+SUGGESTIONS_NOTE = (
+    "These links are unchecked search results; any of them may be a review, a CV "
+    "or another work. A checked copy of a work helps later reviews (in the "
+    "service, an upload joins the shared repository; locally, add it to Zotero "
+    "or the PDF folder).")
+
+OUTCOMES = ("ready", "blocked", "stopped")
+MAX_ATTEMPTS = 2   # pipeline.MAX_ATTEMPTS; not imported to keep this module free of the state machine
+
+REQUEST_PATH = f"{PIPELINE_DIR}/request.json"
+OVERRIDES_PATH = "tier-overrides.md"
+STEPS_DIR = f"{PIPELINE_DIR}/steps"
+
+ROLE_OF_PREFIX = {"plan": "planner", "research": "researcher", "outline": "synthesis-planner",
+                  "write": "writer", "assemble": "assembler"}
+_UNIT_RE = re.compile(r"^(plan|outline|research|write|assemble)(?:-(\d+))?$")
+_TICKS_RE = re.compile(r"`+")
+
+
+# ------------------------------------------------------------------ reading
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _record(ctx, unit: str) -> dict | None:
+    try:
+        rec = ctx.store.read_record(unit)
+    except StoreError:
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _result(ctx, unit: str) -> dict | None:
+    rec = _record(ctx, unit)
+    res = rec.get("result") if rec else None
+    return res if isinstance(res, dict) else None
+
+
+def _report(ctx, unit: str) -> dict | None:
+    """The unit's report, only when the unit was accepted (a record exists)
+    and the report is valid: a report the worker did not accept is no
+    agent's word."""
+    m = _UNIT_RE.match(unit)
+    if not m or _record(ctx, unit) is None:
+        return None
+    return pipeline_briefs.read_report(ctx.store, unit, ROLE_OF_PREFIX[m.group(1)])
+
+
+def _fallback_relocated(ctx, rel: str) -> str:
+    name = Path(rel).name
+    if rel == f"literature-{ctx.name}.bib":
+        return f"intermediate_files/literature-{ctx.name}-merged.bib"
+    if "/" not in rel and (rel == OVERRIDES_PATH or (name.startswith("literature-domain-")
+                                                     and name.endswith(".bib"))):
+        return f"intermediate_files/{name}"
+    return rel
+
+
+def relocated_rel(ctx, rel: str) -> str:
+    """Where Deliver puts ``rel`` (task 7a's ``relocated``, or the same
+    mapping when that function is not there)."""
+    try:
+        from pipeline_steps import relocated  # noqa: PLC0415 (lazy: built by task 7a)
+    except ImportError:
+        return _fallback_relocated(ctx, rel)
+    return relocated(ctx, rel)
+
+
+def locate(ctx, rel: str) -> Path:
+    """The delivered location of ``rel`` when a file is there, else ``rel``.
+    The delivered location first: after the split, the merged bib's original
+    path holds the track record, a different file."""
+    moved = ctx.workdir / relocated_rel(ctx, rel)
+    return moved if moved.is_file() else ctx.workdir / rel
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+# ------------------------------------------------------------ text helpers
+
+
+def _fence(text: str) -> str:
+    """``text`` byte for byte inside a fence longer than any backtick run."""
+    longest = max((len(m.group(0)) for m in _TICKS_RE.finditer(text)), default=0)
+    ticks = "`" * max(3, longest + 1)
+    return f"{ticks}\n{text}\n{ticks}"
+
+
+def _plain(raw) -> str:
+    """Raw BibTeX as plain text (``M{\\"u}ller`` as Müller)."""
+    if raw is None:
+        return ""
+    from generate_bibliography import clean_bibtex_str  # noqa: PLC0415
+    return clean_bibtex_str(str(raw)).strip()
+
+
+def _label(work: dict) -> str:
+    who = " ".join(str(x) for x in (work.get("author"), work.get("year")) if x)
+    title = work.get("title") or ""
+    if who and title:
+        return f'{who}, "{title}"'
+    return who or f'"{title}"'
+
+
+def _override_keys(line: str) -> list[str]:
+    from pipeline_steps import OVERRIDE_PREFIX  # noqa: PLC0415
+    head = line[len(OVERRIDE_PREFIX):].partition(" (")[0]
+    return [k.strip() for k in head.split(",") if k.strip()]
+
+
+# ------------------------------------------------------------- References
+
+
+def cited_keys(review_text: str, bib_data) -> set[str]:
+    """The citekeys the References matcher finds cited in ``review_text``:
+    ``generate_bibliography.find_cited_entries`` over the whole bib, so two
+    works by one author in one year are told apart exactly as References
+    tells them apart. Its stderr chatter is discarded."""
+    from generate_bibliography import find_cited_entries  # noqa: PLC0415
+    with contextlib.redirect_stderr(io.StringIO()):
+        return {key for key, _entry in find_cited_entries(review_text, bib_data)}
+
+
+def load_bib(path: Path):
+    """The bib parsed with pybtex (as generate_bibliography parses it), or
+    None when it is missing or does not parse."""
+    from pybtex.database import parse_file  # noqa: PLC0415
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return parse_file(str(path), bib_format="bibtex")
+    except Exception:  # noqa: BLE001 (an unparsable bib is no bib)
+        return None
+
+
+def review_cites(review_text: str, entry, bib_data) -> bool:
+    """True when the review cites the work: any of its citekeys (``entry`` is
+    a key, a list of keys, or a dict with ``key`` or ``keys``) is among the
+    keys the References matcher finds cited against ``bib_data``. The bib is
+    required: whether "Smith (2020)" cites one of two Smith 2020 works
+    depends on the other one."""
+    if isinstance(entry, str):
+        keys = {entry}
+    elif isinstance(entry, dict):
+        keys = set(entry.get("keys") or []) | ({entry["key"]} if entry.get("key") else set())
+    else:
+        keys = set(entry)
+    return bool(keys & cited_keys(review_text, bib_data))
+
+
+# ------------------------------------------------------------- gathering
+
+
+def _units(state: dict, prefix: str) -> list[str]:
+    found = set()
+    for unit in (state.get("attempts") or {}):
+        m = _UNIT_RE.match(str(unit))
+        if m and m.group(1) == prefix:
+            found.add(unit)
+    return sorted(found, key=lambda u: int(u.rsplit("-", 1)[1]) if "-" in u else 0)
+
+
+def _attempts(state: dict, unit: str) -> int:
+    try:
+        return int((state.get("attempts") or {}).get(unit, 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _plan_domains(ctx) -> list[dict]:
+    data = _read_json(pipeline_briefs.plan_json_path(ctx.store))
+    domains = data.get("domains") if isinstance(data, dict) else None
+    return [d for d in domains or [] if isinstance(d, dict) and isinstance(d.get("n"), int)]
+
+
+def _outline_sections(ctx) -> list[dict]:
+    data = _read_json(pipeline_briefs.outline_json_path(ctx.store))
+    sections = data.get("sections") if isinstance(data, dict) else None
+    return [s for s in sections or [] if isinstance(s, dict) and isinstance(s.get("n"), int)]
+
+
+def _notable_gaps(ctx, n: int) -> str | None:
+    """The NOTABLE_GAPS text of domain ``n``'s research block, verbatim as
+    the research-notes grammar reads it; None when there is none."""
+    from research_notes import is_research_block, parse_or_withhold  # noqa: PLC0415
+    from stamp_evidence import split_entries  # noqa: PLC0415
+    text = _read_text(locate(ctx, f"literature-domain-{n}.bib"))
+    if text is None:
+        return None
+    for chunk in split_entries(text):
+        if is_research_block(chunk):
+            notes = parse_or_withhold(chunk)
+            if notes.withheld is not None:
+                return None
+            for label, body in notes.sections:
+                if label == "NOTABLE_GAPS":
+                    return body
+    return None
+
+
+def _named_works(ctx, remaps: list) -> dict:
+    """Override lines (surviving keys, the user's words) and unidentified works."""
+    res = _result(ctx, "overrides") or {}
+    works = [w for w in res.get("works") or [] if isinstance(w, dict)]
+    out = {"below_abstract": [], "overrides": [], "not_identified": []}
+    from pipeline_steps import apply_key_remaps  # noqa: PLC0415
+    for w in works:
+        label = _label(w)
+        if w.get("status") != "matched":
+            what = "no work matches" if w.get("status") == "none" else "several works match"
+            out["not_identified"].append({"work": label, "why": what})
+            continue
+        line = w.get("line")
+        if not (w.get("line_written") and isinstance(line, str)):
+            continue
+        final_line = apply_key_remaps(line, remaps)[0] if remaps else line
+        entry = {"work": label, "line": final_line, "keys": _override_keys(final_line),
+                 "tier": w.get("tier") or "no tier", "cited": None}
+        out["overrides"].append(entry)
+        if w.get("below_abstract"):
+            out["below_abstract"].append(entry)
+    if out["overrides"]:
+        review = _read_text(ctx.workdir / f"literature-review-{ctx.name}.md")
+        bib_path = locate(ctx, f"literature-{ctx.name}.bib")
+        bib = load_bib(bib_path) if review is not None and bib_path.is_file() else None
+        if review is not None and bib is not None:
+            cited = cited_keys(review, bib)
+            for entry in out["overrides"]:
+                entry["cited"] = bool(set(entry["keys"]) & cited)
+    return out
+
+
+def _anchors(ctx, barrier: dict | None) -> dict:
+    request = _read_json(ctx.workdir / REQUEST_PATH)
+    anchors = request.get("anchors") if isinstance(request, dict) else None
+    out = {"without_pdf": [], "unbound": []}
+    for a in anchors or []:
+        if not isinstance(a, dict):
+            continue
+        res = a.get("result") if isinstance(a.get("result"), dict) else {}
+        outcome = res.get("outcome")
+        if outcome in ("acquired", "exists"):
+            continue
+        why = outcome or res.get("status") or "no result"
+        if res.get("status") in ("crashed", "refused") and res.get("reason"):
+            why = f"{why}: {res['reason']}"
+        out["without_pdf"].append({
+            "work": _label(a), "why": why,
+            "suggestions": [s for s in res.get("suggestions") or [] if isinstance(s, dict)],
+            "suggestions_error": res.get("suggestions_error")})
+    extract = ((barrier or {}).get("report_extract") or {}).get("fulltext") or {}
+    for u in extract.get("unbound_records") or []:
+        if isinstance(u, dict):
+            out["unbound"].append({k: u.get(k) for k in ("slug", "title", "surname", "year", "doi")})
+    return out
+
+
+def _assembler_rounds(ctx, state: dict) -> list[tuple[int, dict]]:
+    rounds = []
+    units = set(_units(state, "assemble"))
+    for path in sorted((ctx.workdir / pipeline_briefs.REPORTS_DIR).glob("assemble-*.json")):
+        units.add(path.stem)
+    for unit in units:
+        m = _UNIT_RE.match(unit)
+        if not m or not m.group(2):
+            continue
+        report = _report(ctx, unit)
+        if report is not None:
+            rounds.append((int(m.group(2)), report))
+    return sorted(rounds, key=lambda x: x[0])
+
+
+def _same(a, b) -> bool:
+    return isinstance(a, str) and isinstance(b, str) and a.strip() == b.strip()
+
+
+def _year_conflicts(build: dict | None, rounds: list, blocking: list[str]) -> list[dict]:
+    out = []
+    for c in (build or {}).get("year_conflicts") or []:
+        if not isinstance(c, dict):
+            continue
+        finding = c.get("finding") or ""
+        ended = None
+        for r, rep in rounds:
+            if any(_same(f, finding) for f in rep.get("fixed") or []):
+                ended = {"how": "fixed", "round": r}
+            for x in rep.get("left") or []:
+                if isinstance(x, dict) and _same(x.get("finding"), finding) \
+                        and isinstance(x.get("reason"), str) and x["reason"].strip():
+                    ended = {"how": "left", "round": r, "reason": x["reason"]}
+        if ended is None:
+            ended = {"how": "still blocking" if any(finding.strip() in b for b in blocking)
+                     else "not listed by the assembler"}
+        out.append({"finding": finding, "key": c.get("key"), "doi": c.get("doi"),
+                    "crossref_year": c.get("crossref_year"), "ended": ended})
+    return out
+
+
+def _quotes_summary_line(ctx, check: dict) -> str | None:
+    """The last run's QUOTES-SUMMARY line, verbatim from its raw stdout."""
+    n = check.get("round")
+    text = _read_text(ctx.workdir / STEPS_DIR / f"quotes-{n}.out") if n is not None else None
+    for line in reversed((text or "").split("\n")):
+        if line.startswith("QUOTES-SUMMARY: "):
+            return line.rstrip("\r")
+    return None
+
+
+def _agents(ctx, state: dict) -> dict:
+    roles: dict = {}
+    failed, unfinished = [], []
+    broadened = set(state.get("broadened") or [])
+    for unit in sorted(state.get("attempts") or {}):
+        m = _UNIT_RE.match(str(unit))
+        if not m:
+            continue
+        role = ROLE_OF_PREFIX[m.group(1)]
+        n = _attempts(state, unit)
+        accepted = _record(ctx, unit) is not None
+        roles.setdefault(role, {"units": 0, "attempts": 0, "retried": []})
+        roles[role]["units"] += 1
+        roles[role]["attempts"] += n
+        if n > 1:
+            roles[role]["retried"].append({"unit": unit, "attempts": n, "accepted": accepted})
+        if not accepted:
+            limit = MAX_ATTEMPTS + (1 if unit in broadened else 0)
+            (failed if n >= limit else unfinished).append({"unit": unit, "attempts": n})
+    try:
+        restarts = int(state.get("worker_restarts", 0) or 0)
+    except (TypeError, ValueError):
+        restarts = 0
+    return {"roles": roles, "failed": failed, "unfinished": unfinished,
+            "broadened": sorted(broadened), "worker_restarts": restarts}
+
+
+def gather(ctx, *, outcome: str, reason: str | None) -> dict:
+    """Everything the summary shows, as data (the run report)."""
+    try:
+        state = ctx.store.load_state()
+    except StoreError:
+        state = {}
+    build = _result(ctx, "build")
+    remaps = [list(r) for r in (build or {}).get("key_remaps") or []]
+    barrier = _result(ctx, "barrier")
+    gaps = _result(ctx, "gaps")
+    check = _result(ctx, "check")
+    refs = _result(ctx, "refs")
+    blocking = list((check or {}).get("blocking") or [])
+    rounds = _assembler_rounds(ctx, state)
+
+    domains = []
+    for d in _plan_domains(ctx):
+        unit = f"research-{d['n']}"
+        rep = _report(ctx, unit)
+        entry = {"n": d["n"], "name": d.get("name"), "accepted": rep is not None,
+                 "sources": rep.get("sources") if rep else None,
+                 "source_issues": list(rep.get("source_issues") or []) if rep else [],
+                 "notable_gaps": None}
+        if rep is not None and not entry["source_issues"]:
+            entry["notable_gaps"] = _notable_gaps(ctx, d["n"])
+        domains.append(entry)
+
+    sections = []
+    for s in _outline_sections(ctx):
+        rep = _report(ctx, f"write-{s['n']}")
+        sections.append({"n": s["n"], "heading": s.get("heading"), "source_checked": rep is not None,
+                         "claims_checked": rep.get("claims_checked") if rep else None,
+                         "unsupported_cut": list(rep.get("unsupported_cut") or []) if rep else [],
+                         "narrowed": list(rep.get("narrowed") or []) if rep else []})
+
+    evidence = (check or {}).get("evidence") or {}
+    quotes = (check or {}).get("quotes") or {}
+    final_round = rounds[-1] if rounds else None
+    split = _result(ctx, "split")
+    render = _result(ctx, "render")
+
+    revision = state.get("revision") if isinstance(state.get("revision"), dict) else None
+    report = {
+        "name": ctx.name,
+        "outcome": outcome,
+        "reason": reason,
+        "revision": None if revision is None else {"of": revision.get("of"),
+                                                   "note": revision.get("note")},
+        "named_works": _named_works(ctx, remaps),
+        "anchors": _anchors(ctx, barrier),
+        "gaps": None if gaps is None else {
+            "status": gaps.get("status"), "outcome": gaps.get("outcome"),
+            "counts": gaps.get("counts"), "suggested": gaps.get("suggested"),
+            "warnings": list((gaps.get("lines") or {}).get("warning") or []),
+            "errors": list((gaps.get("lines") or {}).get("error") or []),
+            "crash": list((gaps.get("lines") or {}).get("crash") or []),
+            "hard_limit": bool(gaps.get("hard_limit")),
+            "suggestions": [s for s in gaps.get("suggestions") or [] if isinstance(s, dict)]},
+        "barrier": None if barrier is None else {
+            "step_status": barrier.get("step_status"),
+            "outcome": barrier.get("outcome"),
+            "error": list((barrier.get("lines") or {}).get("error") or [])
+            or ([barrier["reason"]] if barrier.get("step_status") != "ok" and barrier.get("reason") else []),
+            "degraded_by": list(barrier.get("degraded_by") or []),
+            "summary": barrier.get("summary") if isinstance(barrier.get("summary"), dict) else {},
+            "report_extract": barrier.get("report_extract") or {}},
+        "domains": domains,
+        "sections": sections,
+        "build": None if build is None else {
+            "step_status": build.get("step_status"),
+            "blocking": list(build.get("blocking") or []) if build.get("step_status") != "ok" else [],
+            "fulltext_lost": list(build.get("fulltext_lost") or []),
+            "overrides_changed": list(build.get("overrides_changed") or []),
+            "heading_errors": list(build.get("heading_errors") or []),
+            "assemble_warnings": list(build.get("assemble_warnings") or []),
+            "key_remaps": remaps},
+        "year_conflicts": _year_conflicts(build, rounds, blocking),
+        "check": None if check is None else {
+            "round": check.get("round"), "step_status": check.get("step_status"),
+            "blocking": blocking,
+            "check_lines": list((evidence.get("lines") or {}).get("check") or []),
+            "evidence_warnings": list((evidence.get("lines") or {}).get("warning") or []),
+            "quotes_summary": _quotes_summary_line(ctx, check),
+            "quotes_counts": quotes.get("counts"),
+            "quotes_warnings": [w for w in (quotes.get("lines") or {}).get("warn") or []
+                                if w.startswith(("WARN uncited-fulltext:", "WARN cap:"))],
+            "waivers_applied": list(check.get("waivers_applied") or [])},
+        "references": None if refs is None else {
+            "letter": list((refs.get("lines") or {}).get("letter") or []),
+            "collision": [c for c in (refs.get("lines") or {}).get("collision") or []
+                          if " ambiguous: " in c]},
+        "fix_rounds": [{"round": r, "waived": list(rep.get("waived") or []),
+                        "bib_edits": list(rep.get("bib_edits") or [])} for r, rep in rounds],
+        "final_round": None if final_round is None else {
+            "round": final_round[0], "left": list(final_round[1].get("left") or []),
+            "retracted_not_stated": [x.get("sentence") for x in final_round[1].get("retracted_status") or []
+                                     if isinstance(x, dict) and x.get("states_status") is False]},
+        "delivery": {
+            "split_errors": list((split or {}).get("split_errors") or []),
+            "split_notices": list((split or {}).get("split_notices") or []),
+            "not_built": list((render or {}).get("not_built") or []),
+            "pdf_missing_characters": list((render or {}).get("pdf_missing_characters") or [])},
+        "agents": _agents(ctx, state),
+    }
+    report["counts"] = {
+        "domains": len(domains),
+        "domains_accepted": sum(1 for d in domains if d["accepted"]),
+        "sources": sum(d["sources"] or 0 for d in domains),
+        "source_issues": sum(len(d["source_issues"]) for d in domains),
+        "sections": len(sections),
+        "sections_source_checked": sum(1 for s in sections if s["source_checked"]),
+        "fix_rounds": len(rounds),
+        "check_lines": len(report["check"]["check_lines"]) if report["check"] else 0,
+        "blocking": len(blocking),
+        "year_conflicts": len(report["year_conflicts"]),
+    }
+    return report
+
+
+# -------------------------------------------------------------- rendering
+
+
+def _section(title: str, parts: list[str]) -> str | None:
+    parts = [p for p in parts if p]
+    return f"## {title}\n\n" + "\n\n".join(parts) if parts else None
+
+
+def _md_named(data: dict) -> list[str]:
+    nw = data["named_works"]
+    parts = []
+    for o in nw["overrides"]:
+        if o["cited"] is None:
+            cited = "Cited in the review: unknown (the review or its bibliography is not there)."
+        elif o["cited"]:
+            cited = "Cited in the review: yes."
+        else:
+            cited = "Cited in the review: no. The work is not included in the review."
+        parts.append(f"Tier override for {o['work']}:\n\n{_fence(o['line'])}\n\n{cited}")
+    for w in nw["not_identified"]:
+        parts.append(f"{w['work']}: the named work could not be identified ({w['why']}), "
+                     "so it has no override.")
+    return parts
+
+
+def _md_links(suggestions: list[dict]) -> str:
+    rows = []
+    for s in suggestions:
+        title = f": {s.get('title')}" if s.get("title") else ""
+        host = f" ({s.get('host')})" if s.get("host") else ""
+        rows.append(f"- {s.get('url')}{host}{title}")
+    return "\n".join(rows)
+
+
+def _md_anchors(data: dict) -> list[str]:
+    a = data["anchors"]
+    parts = []
+    for w in a["without_pdf"]:
+        text = f"{w['work']}: no PDF ({w['why']})."
+        if w["suggestions"]:
+            text += "\n\n" + _md_links(w["suggestions"])
+        elif w.get("suggestions_error"):
+            text += f" The link search failed: {w['suggestions_error']}"
+        else:
+            text += " No links were offered."
+        parts.append(text)
+    if any(w["suggestions"] for w in a["without_pdf"]):
+        parts.append(SUGGESTIONS_NOTE)
+    for u in a["unbound"]:
+        parts.append(f'{_plain(u.get("surname"))} {u.get("year") or ""}, "{_plain(u.get("title"))}": '
+                     "the stored PDF could not be bound to its bib entry (the usual cause is a "
+                     "year the metadata cleaner changed), so the review did not use its text.")
+    return parts
+
+
+def _md_gaps(data: dict) -> list[str]:
+    g = data["gaps"]
+    if g is None:
+        return []
+    parts = []
+    if g["crash"]:
+        parts.append("The gap-text pass did not finish normally; its output:")
+        parts.extend(_fence(x) for x in g["crash"])
+        if g["hard_limit"]:
+            parts.append("The pass was stopped; the PDFs it stored before then still count.")
+    else:
+        counts = ", ".join(f"{k} {v}" for k, v in (g["counts"] or {}).items())
+        parts.append(f"Gap texts: {counts or 'none'}; {g['suggested']} suggested.")
+    if g["errors"]:
+        parts.append("Errors:")
+        parts.extend(_fence(x) for x in g["errors"])
+    if g["warnings"]:
+        parts.append("Warnings:")
+        parts.extend(_fence(x) for x in g["warnings"])
+    if g["suggestions"]:
+        rows = []
+        for s in g["suggestions"]:
+            rows.append(f'{_plain(s.get("surname"))} {s.get("year") or ""}, "{_plain(s.get("title"))}":'
+                        f"\n\n{_md_links([x for x in s.get('suggestions') or [] if isinstance(x, dict)])}")
+        parts.append("Works without a text for which links were found:")
+        parts.extend(rows)
+        parts.append(SUGGESTIONS_NOTE + " This review was finished without them.")
+    return parts
+
+
+def _abstract_cut_sentence(ac: dict) -> str | None:
+    """The one sentence for an abstract check its bounds cut short, shared by
+    the full report and the digest."""
+    deadline = ac.get("corroboration_deadline") or 0
+    errors = (ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)
+    if deadline and errors:
+        return (f"{deadline} entries were cut short by the abstract check's bounds while "
+                f"its probes were failing ({ac.get('transport_failed') or 0} transport "
+                f"failures, {ac.get('probe_error') or 0} probe errors): check credentials "
+                "and connectivity (a missing or invalid S2_API_KEY, or an API outage) "
+                "before the next review.")
+    if deadline:
+        return (f"{deadline} entries did not fit the abstract check's time bound: those "
+                "works stay citable, without claims about what they argue.")
+    return None
+
+
+def _md_barrier(data: dict) -> list[str]:
+    b = data["barrier"]
+    if b is None:
+        return []
+    parts = []
+    if b["step_status"] != "ok":
+        parts.append("The evidence barrier failed:")
+        parts.extend(_fence(x) for x in b["error"])
+    if b["degraded_by"]:
+        parts.append("The barrier ran degraded, because of:")
+        parts.extend(_fence(x) for x in b["degraded_by"])
+    s, ex = b["summary"], b["report_extract"]
+    vv = s.get("venue_vetting") if isinstance(s.get("venue_vetting"), dict) else None
+    if vv and vv.get("status") != "complete":
+        why_obj = ex.get("venue_vetting") or {}
+        why = why_obj.get("reason") or why_obj.get("error") or "no reason given"
+        text = f"Venue check: {vv.get('status')} ({why})."
+        if vv.get("status") == "skipped":
+            text += " OPENALEX_API_KEY is optional; obtaining one is free."
+        parts.append(text)
+    sn = s.get("status_notice") if isinstance(s.get("status_notice"), dict) else None
+    if sn and sn.get("status") != "complete":
+        why = (ex.get("status_notice") or {}).get("reason") or sn.get("reason") or "no reason given"
+        parts.append(f"Publication-status lookup: {sn.get('status')} ({why}).")
+    ac = s.get("abstract_corroboration") if isinstance(s.get("abstract_corroboration"), dict) else None
+    if ac:
+        parts.append("Abstract check: " + ", ".join(f"{k} {v}" for k, v in ac.items()) + ".")
+        sentence = _abstract_cut_sentence(ac)
+        if sentence:
+            parts.append(sentence)
+    ft = s.get("fulltext") if isinstance(s.get("fulltext"), dict) else None
+    if ft:
+        bits = []
+        if ft.get("status") == "error":
+            err = (ex.get("fulltext") or {}).get("error")
+            bits.append(f"status error ({err}); no entry earned EVIDENCE-FULLTEXT this run"
+                        if err else "status error; no entry earned EVIDENCE-FULLTEXT this run")
+        rejected = ft.get("rejected") or {}
+        if isinstance(rejected, dict) and any(rejected.values()):
+            bits.append("rejected: " + ", ".join(f"{k} {v}" for k, v in rejected.items() if v))
+        if ft.get("deadline"):
+            bits.append(f"{ft['deadline']} PDFs not reached before the deadline")
+        if ft.get("unbound_records"):
+            bits.append(f"{ft['unbound_records']} stored PDFs matched no entry")
+        if bits:
+            parts.append("Full-text pass: " + "; ".join(bits) + ".")
+    return parts
+
+
+def _md_sources(data: dict) -> list[str]:
+    parts = []
+    for d in data["domains"]:
+        for issue in d["source_issues"]:
+            parts.append(_fence(f"Domain {d['name']}: {issue}"))
+    for d in data["domains"]:
+        if d["accepted"] and not d["source_issues"] and d["notable_gaps"]:
+            parts.append(f"Domain {d['name']} reported no source issues; its NOTABLE_GAPS "
+                         f"text:\n\n{_fence(d['notable_gaps'])}")
+    return parts
+
+
+def _md_sections(data: dict) -> list[str]:
+    parts = []
+    for s in data["sections"]:
+        name = f"Section {s['n']} ({s['heading']})"
+        if not s["source_checked"]:
+            parts.append(f"{name}: not source-checked (its writer gave no valid report).")
+            continue
+        if s["unsupported_cut"]:
+            parts.append(f"{name}, unsupported and cut:")
+            parts.extend(_fence(x) for x in s["unsupported_cut"])
+        if s["narrowed"]:
+            parts.append(f"{name}, narrowed:")
+            parts.extend(_fence(x) for x in s["narrowed"])
+    return parts
+
+
+def _md_build(data: dict) -> list[str]:
+    b = data["build"]
+    if b is None:
+        return []
+    parts = []
+    if b["blocking"]:
+        parts.append("The build step failed:")
+        parts.extend(_fence(x) for x in b["blocking"])
+    for title, key in (("Full texts lost in the merge:", "fulltext_lost"),
+                       ("Override lines that gained a surviving key:", "overrides_changed"),
+                       ("Heading errors:", "heading_errors"),
+                       ("Assembly warnings:", "assemble_warnings")):
+        if b[key]:
+            parts.append(title)
+            parts.extend(_fence(x) for x in b[key])
+    return parts
+
+
+def _md_years(data: dict) -> list[str]:
+    parts = []
+    for c in data["year_conflicts"]:
+        y = c["crossref_year"] if c["crossref_year"] is not None else "no year"
+        e = c["ended"]
+        if e["how"] == "fixed":
+            end = f"Ended: fixed in fix round {e['round']}."
+        elif e["how"] == "left":
+            end = f"Ended: left in fix round {e['round']}, with the reason:\n\n{_fence(e['reason'])}"
+        else:
+            end = f"Ended: {e['how']}."
+        parts.append(f"{_fence(c['finding'])}\n\nCrossRef (may be the online-first year): {y}.\n\n{end}")
+    return parts
+
+
+def _md_checks(data: dict) -> list[str]:
+    c = data["check"]
+    if c is None:
+        return []
+    parts = [f"Final check: round {c['round']}."]
+    if c["blocking"]:
+        parts.append("Blocking findings:")
+        parts.extend(_fence(x) for x in c["blocking"])
+    if c["check_lines"]:
+        parts.append("CHECK lines of the last run:")
+        for line in c["check_lines"]:
+            block = _fence(line)
+            if line.endswith(OVERRIDE_TAG):
+                block += "\n\nThe user asked for this work."
+            parts.append(block)
+    if c["evidence_warnings"]:
+        parts.extend(_fence(x) for x in c["evidence_warnings"])
+    fr = data["final_round"]
+    if fr and fr["retracted_not_stated"]:
+        parts.append("Sentences citing a retracted or withdrawn work whose passage does not "
+                     "state the status:")
+        parts.extend(_fence(x) for x in fr["retracted_not_stated"] if isinstance(x, str))
+    if c["quotes_summary"]:
+        parts.append(_fence(c["quotes_summary"]))
+    parts.extend(_fence(x) for x in c["quotes_warnings"])
+    refs = data["references"]
+    if refs:
+        if refs["letter"]:
+            parts.append("Year-letter lines from References:")
+            parts.extend(_fence(x) for x in refs["letter"])
+        if refs["collision"]:
+            parts.append("Unresolved citation collisions:")
+            parts.extend(_fence(x) for x in refs["collision"])
+    return parts
+
+
+def _md_rounds(data: dict) -> list[str]:
+    parts = []
+    for r in data["fix_rounds"]:
+        rows = []
+        for w in r["waived"]:
+            if isinstance(w, dict):
+                rows.append(f"Waived:\n\n{_fence(str(w.get('finding')))}\n\nReason:\n\n"
+                            f"{_fence(str(w.get('reason')))}")
+        for edit in r["bib_edits"]:
+            rows.append(f"Bib edit:\n\n{_fence(str(edit))}")
+        if rows:
+            parts.append(f"### Fix round {r['round']}\n\n" + "\n\n".join(rows))
+    fr = data["final_round"]
+    if fr and fr["left"]:
+        rows = []
+        for x in fr["left"]:
+            if isinstance(x, dict):
+                rows.append(f"{_fence(str(x.get('finding')))}\n\nReason:\n\n{_fence(str(x.get('reason')))}")
+        if rows:
+            parts.append(f"### Left by the final round ({fr['round']})\n\n" + "\n\n".join(rows))
+    return parts
+
+
+def _md_delivery(data: dict) -> list[str]:
+    d = data["delivery"]
+    parts = [_fence(x) for x in (*d["split_errors"], *d["split_notices"])]
+    if d["not_built"]:
+        parts.extend(_fence(x) for x in d["not_built"])
+        parts.append(NOT_BUILT_NOTE)
+    if d["pdf_missing_characters"]:
+        parts.extend(_fence(x) for x in d["pdf_missing_characters"])
+        parts.append(PDF_CHARS_POINTER)
+    return parts
+
+
+def _md_agents(data: dict) -> list[str]:
+    a = data["agents"]
+    parts = []
+    for row in a["failed"]:
+        parts.append(f"{row['unit']}: {AGENT_FAILED} (attempts: {row['attempts']}).")
+    for row in a["unfinished"]:
+        parts.append(f"{row['unit']}: no valid report yet (attempts: {row['attempts']}).")
+    for role in sorted(a["roles"]):
+        r = a["roles"][role]
+        line = f"{role}: {r['units']} unit(s), {r['attempts']} attempt(s)"
+        retried = [f"{x['unit']} took {x['attempts']} attempts" for x in r["retried"] if x["accepted"]]
+        parts.append(line + (f"; {', '.join(retried)}" if retried else "") + ".")
+    if a["broadened"]:
+        parts.append("Domains given a broadened attempt: " + ", ".join(a["broadened"]) + ".")
+    if a["worker_restarts"]:
+        parts.append(f"The pipeline worker was restarted {a['worker_restarts']} time(s).")
+    return parts
+
+
+def render_markdown(data: dict) -> str:
+    outcome, reason = data["outcome"], data["reason"]
+    blocks = [f"# Run summary: {data['name']}"]
+    rev = data.get("revision")
+    if rev:
+        source = rev.get("of") or "a delivered review (its name was not recorded)"
+        blocks.append(f"Revision of {source}: {rev.get('note') or ''}".rstrip())
+    if outcome in ("blocked", "stopped"):
+        word = "Blocked" if outcome == "blocked" else "Stopped"
+        blocks.append(f"{word}: {reason or 'no reason was recorded'}\n\n{CONTINUE_SENTENCE}")
+    for o in data["named_works"]["below_abstract"]:
+        blocks.append(f"{o['work']} ({', '.join(o['keys'])}, {o['tier']}): {NAMED_WORK_RISK}")
+    if outcome == "ready":
+        blocks.append("The review passed its checks. This summary was written just before "
+                      "the review was published.")
+    for title, fn in (("Named works", _md_named), ("Anchors", _md_anchors),
+                      ("Gap texts", _md_gaps), ("Evidence barrier", _md_barrier),
+                      ("Source issues during literature search", _md_sources),
+                      ("Sections", _md_sections), ("Build", _md_build),
+                      ("Year conflicts", _md_years), ("Checks", _md_checks),
+                      ("Fix rounds", _md_rounds), ("Delivery", _md_delivery),
+                      ("Agents", _md_agents)):
+        sec = _section(title, fn(data))
+        if sec:
+            blocks.append(sec)
+    return "\n\n".join(blocks) + "\n"
+
+
+# ------------------------------------------------------------------ digest
+
+# Plain names for the evidence tiers, in the order the digest lists them.
+_TIER_WORDS = (("EVIDENCE-FULLTEXT", "full text"), ("EVIDENCE-ABSTRACT", "abstract"),
+               ("EVIDENCE-WEB", "web page"), ("EVIDENCE-CONTEXT", "encyclopedia context"),
+               ("EVIDENCE-EXISTENCE", "existence only"), ("EVIDENCE-NONE", "none"))
+
+
+def _n(count: int, one: str, many: str | None = None) -> str:
+    return f"{count} {one if count == 1 else (many or one + 's')}"
+
+
+def render_digest(data: dict, summary_rel: str) -> str:
+    """The short digest the user is shown at the end: a fixed-rule
+    view of the run report. It names every kind of problem the full report
+    holds as one line with a count and the full report's section, and never
+    a problem the report does not hold; the opening lines (outcome, reason,
+    named works below EVIDENCE-ABSTRACT) are the full report's own. The last
+    line points to ``summary_rel``."""
+    outcome, reason = data["outcome"], data["reason"]
+    lines = []
+    rev = data.get("revision")
+    if rev:
+        source = rev.get("of") or "a delivered review (its name was not recorded)"
+        lines.append(f"Revision of {source}: {rev.get('note') or ''}".rstrip())
+    if outcome in ("blocked", "stopped"):
+        word = "Blocked" if outcome == "blocked" else "Stopped"
+        lines.append(f"{word}: {reason or 'no reason was recorded'} {CONTINUE_SENTENCE}")
+    else:
+        lines.append("The review passed its checks.")
+    for o in data["named_works"]["below_abstract"]:
+        lines.append(f"{o['work']} ({', '.join(o['keys'])}, {o['tier']}): {NAMED_WORK_RISK}")
+
+    c = data["counts"]
+    lines.append(f"Coverage: {c['domains_accepted']} of {_n(c['domains'], 'domain')} researched, "
+                 f"{_n(c['sources'], 'source')}; {c['sections_source_checked']} of "
+                 f"{_n(c['sections'], 'section')} source-checked.")
+    b = data["barrier"] or {}
+    summary = b.get("summary") or {}
+    tiers = summary.get("tiers") if isinstance(summary.get("tiers"), dict) else {}
+    if tiers:
+        known = dict(_TIER_WORDS)
+        bits = [f"{tiers[k]} {w}" for k, w in _TIER_WORDS if tiers.get(k)]
+        bits += [f"{v} {k}" for k, v in tiers.items() if k not in known and v]
+        lines.append("Evidence per bibliography entry: " + ", ".join(bits) + ".")
+    if data["barrier"] is None:
+        if outcome != "ready":
+            lines.append("The evidence barrier has not run.")
+    elif b.get("step_status") != "ok":
+        lines.append("The evidence barrier failed (see Evidence barrier).")
+    elif b.get("degraded_by"):
+        lines.append("The evidence barrier ran degraded (see Evidence barrier).")
+    ac = summary.get("abstract_corroboration")
+    sentence = _abstract_cut_sentence(ac) if isinstance(ac, dict) else None
+    if sentence:
+        lines.append(sentence)
+    elif isinstance(ac, dict) and ((ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)):
+        lines.append(f"The abstract check had {ac.get('transport_failed') or 0} transport failures "
+                     f"and {ac.get('probe_error') or 0} probe errors (see Evidence barrier).")
+    for key, label in (("venue_vetting", "Venue check"), ("status_notice", "Publication-status lookup")):
+        part = summary.get(key)
+        if isinstance(part, dict) and part.get("status") not in (None, "complete"):
+            lines.append(f"{label}: {part.get('status')} (see Evidence barrier).")
+    ft = summary.get("fulltext")
+    if isinstance(ft, dict) and (ft.get("status") == "error" or ft.get("deadline")
+                                 or ft.get("unbound_records")
+                                 or any((ft.get("rejected") or {}).values())):
+        lines.append("The full-text pass reported problems (see Evidence barrier).")
+
+    if c["sections_source_checked"] < c["sections"]:
+        lines.append(f"{_n(c['sections'] - c['sections_source_checked'], 'section')} not "
+                     "source-checked (see Sections).")
+    if c["domains_accepted"] < c["domains"]:
+        lines.append(f"{_n(c['domains'] - c['domains_accepted'], 'domain')} without accepted "
+                     "research (see Agents).")
+    named = data["named_works"]
+    for w in named["not_identified"]:
+        lines.append(f"{w['work']}: the named work could not be identified ({w['why']}), "
+                     "so it has no override (see Named works).")
+    for o in named["overrides"]:
+        cited = {True: "cited", False: "not cited, so not included",
+                 None: "citation unknown"}[o["cited"]]
+        lines.append(f"{o['work']}: admitted by a tier override ({o['tier']}); {cited} "
+                     "(see Named works).")
+    anchors = data["anchors"]
+    if anchors["without_pdf"] or anchors["unbound"]:
+        lines.append(f"{_n(len(anchors['without_pdf']) + len(anchors['unbound']), 'anchor work')} "
+                     "without a usable PDF (see Anchors).")
+    g = data["gaps"]
+    if g is not None:
+        if g["crash"] or g["errors"]:
+            lines.append("The gap-text pass reported errors (see Gap texts).")
+        missing = (g["counts"] or {}).get("not_found") or 0
+        if missing:
+            text = f"{_n(missing, 'work')} without a full text found"
+            if g["suggestions"]:
+                text += f"; links for {len(g['suggestions'])} are in the full report (see Gap texts)"
+            lines.append(text + ".")
+    if c["source_issues"]:
+        lines.append(f"{_n(c['source_issues'], 'search-source issue')} during the literature "
+                     "search (see Source issues during literature search).")
+    cut = sum(len(s["unsupported_cut"]) for s in data["sections"])
+    narrowed = sum(len(s["narrowed"]) for s in data["sections"])
+    if cut or narrowed:
+        bits = [b for b in (cut and f"cut {_n(cut, 'unsupported claim')}",
+                            narrowed and f"narrowed {_n(narrowed, 'claim')}") if b]
+        lines.append("Writers " + " and ".join(bits) + " (see Sections).")
+    build = data["build"] or {}
+    if build.get("fulltext_lost"):
+        lines.append(f"{_n(len(build['fulltext_lost']), 'work')} lost the full-text tier in the "
+                     "merge (see Build).")
+    if build.get("assemble_warnings") or build.get("heading_errors"):
+        lines.append("Assembly warnings (see Build).")
+    if data["year_conflicts"]:
+        lines.append(f"{_n(len(data['year_conflicts']), 'year conflict')} (see Year conflicts).")
+    refs = data["references"] or {}
+    ref_lines = len(refs.get("letter") or []) + len(refs.get("collision") or [])
+    if ref_lines:
+        lines.append(f"{_n(ref_lines, 'reference-list line')} to check (see Build).")
+    check = data["check"] or {}
+    if check.get("blocking"):
+        lines.append(f"{_n(len(check['blocking']), 'blocking finding')} (see Checks).")
+    fr = data["final_round"] or {}
+    retracted = [x for x in fr.get("retracted_not_stated") or [] if isinstance(x, str)]
+    if retracted:
+        verb = "cites" if len(retracted) == 1 else "cite"
+        lines.append(f"{_n(len(retracted), 'sentence')} {verb} a retracted or withdrawn work "
+                     "without stating it (see Checks).")
+    if check.get("check_lines"):
+        lines.append(f"{_n(len(check['check_lines']), 'advisory CHECK line')} (see Checks).")
+    warnings = len(check.get("evidence_warnings") or []) + len(check.get("quotes_warnings") or [])
+    if warnings:
+        lines.append(f"{_n(warnings, 'check warning')} (see Checks).")
+    waived = sum(len(r["waived"]) for r in data["fix_rounds"])
+    edits = sum(len(r["bib_edits"]) for r in data["fix_rounds"])
+    left = len(fr.get("left") or [])
+    if waived or edits or left:
+        bits = [b for b in (waived and f"waived {_n(waived, 'lint finding')}",
+                            edits and f"edited the bibliography {_n(edits, 'time')}",
+                            left and f"left {_n(left, 'finding')} with a reason") if b]
+        lines.append("The assembler " + ", ".join(bits) + " (see Fix rounds).")
+    d = data["delivery"]
+    if d["not_built"] or d["split_errors"] or d["pdf_missing_characters"]:
+        lines.append("Delivery problems (see Delivery).")
+    elif d["split_notices"]:
+        lines.append("Delivery notes (see Delivery).")
+    agents = data["agents"]
+    if agents.get("failed") or agents.get("unfinished"):
+        lines.append("Some agents gave no valid report (see Agents).")
+    lines.append(f"Full report: {summary_rel}")
+    return "\n".join(lines) + "\n"
+
+
+def compose_summary(ctx, *, outcome: str, reason: str | None) -> tuple[dict, str]:
+    """(run report, Markdown) for ``outcome`` ready | blocked | stopped."""
+    if outcome not in OUTCOMES:
+        raise ValueError(f"unknown outcome: {outcome!r}")
+    data = gather(ctx, outcome=outcome, reason=reason)
+    return data, render_markdown(data)

@@ -1,0 +1,7 @@
+WARN prose-quality: line 12: gendered pronoun in a paragraph that cites a work (he) - if it refers to a cited author and no text the review was given uses it for that author, use the surname or 'they' (WARN)
+WARN prose-quality: line 28: gendered pronoun in a paragraph that cites a work (her, she) - if it refers to a cited author and no text the review was given uses it for that author, use the surname or 'they' (WARN)
+WARN prose-quality: line 32: gendered pronoun in a paragraph that cites a work (her, hers) - if it refers to a cited author and no text the review was given uses it for that author, use the surname or 'they' (WARN)
+WARN prose-quality: line 38: gendered pronoun in a paragraph that cites a work (he) - if it refers to a cited author and no text the review was given uses it for that author, use the surname or 'they' (WARN)
+WARN prose-quality: line 58: gendered pronoun in a paragraph that cites a work (he) - if it refers to a cited author and no text the review was given uses it for that author, use the surname or 'they' (WARN)
+WARN prose-quality: line 70: gendered pronoun in a paragraph that cites a work (he) - if it refers to a cited author and no text the review was given uses it for that author, use the surname or 'they' (WARN)
+WARN prose-quality: line 218: gendered pronoun in a paragraph that cites a work (he) - if it refers to a cited author and no text the review was given uses it for that author, use the surname or 'they' (WARN)

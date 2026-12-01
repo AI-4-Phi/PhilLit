@@ -1,0 +1,15 @@
+Matched 5/9 BibTeX entries as cited
+  [COLLISION] ambiguous: lee2025impact, lee2025hidden share surname/year and no parseable citation form discriminates - all kept, possible phantom references
+  [COLLISION] ambiguous: instance 'Lee 2025' (surname-year) matches lee2025impact, lee2025hidden
+  [COLLISION] dropped lee2025other: shares surname/year with lee2025impact and no citation instance supports it
+  [COLLISION] kept lee2025kept: no citation instance supports it, but the prose mentions 2025b - keeping it rather than dropping a cited work
+  [TITLE] added lee2025title: the prose cites its title
+  [LETTER] cited smith2024a (2024a) but not smith2024b (2024b): the year letters no longer run a, b, ... - left as is; report this line in the final summary
+  [SAME-WORK] 'kant1785groundwork' (1785), 'kant1997groundwork' (1997) share title and first author across years - likely ONE work cited as two (reprint); the prose should treat them as one work or distinguish the editions explicitly
+  [SAME-WORK] advisory failed: boom
+  + lee2025hidden
+  + lee2025impact
+  + smith2024a
+  + kant1785groundwork
+  + kant1997groundwork
+Wrote ## References (5 entries) to /tmp/w/literature-review-demo.md

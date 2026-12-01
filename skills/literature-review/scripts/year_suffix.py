@@ -1,7 +1,7 @@
 """Chicago a/b letters for same-author same-year works.
 
 Assignment happens ONCE, in the evidence barrier, over the union of every
-domain bib -- before Phase 5, because the information is lost at write time
+domain bib -- before the Write stage, because the information is lost at write time
 and the writers are what must carry it into the prose.
 
 The unit of assignment is a WORK, not a bib entry: the same paper routinely
@@ -10,7 +10,7 @@ copies different letters would break every sentence written against the other
 copy. Work identity follows `dedupe_bib`'s: same normalized DOI, or same
 `bib_identity.fallback_key` (title/year/surname), with dedupe's own refusal to
 merge across CONFLICTING non-empty DOI values. Sharing the identity rule is
-what keeps the Phase 6 merge and this pass from disagreeing. Dedupe's first
+what keeps the Build-stage merge and this pass from disagreeing. Dedupe's first
 pass also merges every pair of copies that share a citekey; this pass takes
 only the safe part of that (an entry's optional `key`): one key, one author
 signature and year, titles differing only by a subtitle, no conflicting DOIs
@@ -40,7 +40,7 @@ letter could survive to leave a gap.
 The practical consequence is real and belongs to the caller, not here: a
 re-run whose bibliography changed can move a letter that prose was already
 written against. Within one review that is safe, because assignment happens at
-the Phase 3->4 barrier and every writer runs after it. It is only a hazard if
+the Evidence-stage barrier and every writer runs after it. It is only a hazard if
 a bib is edited and the renderer re-run without re-running the writers.
 Entry ids must have a stable `repr()` across a run (true of the str/tuple/int
 ids every caller uses; NOT true of a frozenset or a plain object, whose repr

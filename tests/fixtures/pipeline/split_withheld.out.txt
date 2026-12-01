@@ -1,0 +1,3 @@
+SPLIT-ERROR: research-notes-demo.md not written: [Errno 28] No space left on device
+SPLIT-NOTICE: research-notes-demo.md: the notes for domain 2 were withheld (an unrecognised label in its block)
+{"written": ["literature-demo.bib", "literature-demo-annotated.bib"], "errors": ["research-notes-demo.md not written: [Errno 28] No space left on device"], "notices": ["research-notes-demo.md: the notes for domain 2 were withheld (an unrecognised label in its block)"], "entries": 40, "research_blocks": 3, "domains": 3, "withheld_domains": 1, "backup": "literature-demo-merged.bib"}

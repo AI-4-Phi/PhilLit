@@ -3,7 +3,7 @@
 `status_notice = {<item>; <item>; ...}`, each item `<category> <notice-doi>`
 or the bare `preprint`, ordered by CATEGORY_ORDER then notice DOI. The
 barrier's lookup (`status_notice.py`) writes values with `format_items`;
-Phase 6 telemetry (`check_evidence.py`) reads them with `categories` and
+Check-stage telemetry (`check_evidence.py`) reads them with `categories` and
 `parse_items`. Standard library only, so a reader never pulls in the
 network stack. Consumers bind these names as aliases, never copies.
 """

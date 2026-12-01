@@ -1,0 +1,12 @@
+{
+  "status": "rejected",
+  "slug": "doi-10.1111_j.1933-1592.2001.tb00093.x-491a75ebe23e",
+  "source": "openalex",
+  "tried": [
+    {
+      "source": "openalex",
+      "outcome": "rejected",
+      "detail": "title mismatch"
+    }
+  ]
+}

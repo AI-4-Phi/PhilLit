@@ -1,0 +1,1 @@
+{"status": "failed", "self_check_failed": {"literature-domain-1.bib": ["carter2020intellectual"]}, "error": "self-check: the barrier's output changed fields it does not own; nothing was written"}

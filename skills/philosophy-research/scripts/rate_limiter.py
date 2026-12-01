@@ -372,7 +372,7 @@ def openalex_params(email: str = "") -> dict:
 
     OpenAlex metering context (why there is a key at all): an
     unauthenticated client gets $0.10/day -- about 100 full-text searches,
-    which one review's Phase 3 can approach on its own. A FREE key raises
+    which one review's Research stage can approach on its own. A FREE key raises
     that to $1/day and makes single-entity lookups (`works/doi:...`, the
     abstract-resolution path) unmetered. The key is optional: without it
     every call behaves exactly as before.

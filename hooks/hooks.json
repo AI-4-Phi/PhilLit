@@ -48,29 +48,38 @@
         ]
       },
       {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" pipeline hooks/block_ledger_write.py || echo '{\"systemMessage\": \"PhilLit: pipeline-record write-protection gate could not run (uv failure) - the write was allowed.\"}'"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" pipeline hooks/block_ledger_write.py || echo '{\"systemMessage\": \"PhilLit: pipeline-record write-protection gate could not run (uv failure) - the edit was allowed.\"}'"
+          }
+        ]
+      },
+      {
+        "matcher": "NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" pipeline hooks/block_ledger_write.py || echo '{\"systemMessage\": \"PhilLit: pipeline-record write-protection gate could not run (uv failure) - the edit was allowed.\"}'"
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" run_in_background hooks/block_background_bash.py || echo '{\"systemMessage\": \"PhilLit: background-bash gate could not run (uv failure) - the call was allowed.\"}'"
-          }
-        ]
-      },
-      {
-        "matcher": "Agent",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" subagent_type hooks/block_subagent_background_dispatch.py || echo '{\"systemMessage\": \"PhilLit: foreground-dispatch gate could not run (uv failure) - the dispatch was not forced to the foreground.\"}'"
-          }
-        ]
-      },
-      {
-        "matcher": "Task",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" subagent_type hooks/block_subagent_background_dispatch.py || echo '{\"systemMessage\": \"PhilLit: foreground-dispatch gate could not run (uv failure) - the dispatch was not forced to the foreground.\"}'"
           }
         ]
       }

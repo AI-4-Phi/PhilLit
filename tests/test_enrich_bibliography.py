@@ -1,5 +1,5 @@
 """
-Tests for enrich_bibliography.py (bibliography enrichment orchestrator).
+Tests for enrich_bibliography.py (bibliography enrichment driver).
 
 Tests cover:
 - BibTeX parsing

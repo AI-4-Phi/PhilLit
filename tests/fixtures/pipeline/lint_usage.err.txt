@@ -1,0 +1,1 @@
+Usage: python lint_md.py <markdown_file>

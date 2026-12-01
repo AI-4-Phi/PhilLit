@@ -262,7 +262,7 @@ class TestContractFold:
 
 class TestSameWorkKeys:
     """The advisory reprint-grouping axis the evidence barrier stamps and
-    generate_bibliography's Phase 6 advisory re-derives. One owner here, so
+    generate_bibliography's Check: References advisory re-derives. One owner here, so
     the two cannot drift apart on what counts as "the same work"."""
 
     def test_same_work_key_requires_both_components(self):
@@ -316,7 +316,7 @@ class TestAuthorListSplit:
     """One owner for splitting a BibTeX name list. pybtex is brace-aware;
     the naive `" and "` split it replaces was not, so a braced corporate
     author containing "and" keyed as `smith` in the barrier and as
-    `smith and jones institute` in Phase 6. The rows below that differ from
+    `smith and jones institute` in Check: References. The rows below that differ from
     the literal split (uppercase AND, doubled spaces) are documented
     changes: 0 of 9,157 local author/editor fields have either shape."""
 

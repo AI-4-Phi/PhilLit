@@ -1,0 +1,1 @@
+Usage: build_pdf.py <review.md> <review.pdf>

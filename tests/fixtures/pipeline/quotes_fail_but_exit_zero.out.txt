@@ -1,0 +1,2 @@
+FAIL verbatim: Kosmyna 2025: "x" [line 7]
+QUOTES-SUMMARY: {"spans": 1, "titles_skipped": 0, "fulltext_attributed": 1, "fail_unclosed_quote": 0, "fail_licence_lost": 0, "fail_verbatim": 1, "fail_bracket": 0, "fail_ellipsis": 0, "fix_page": 0, "warn_cap": 0, "warn_uncited": 0, "warn_uncited_fulltext": 0, "watched": 1}
