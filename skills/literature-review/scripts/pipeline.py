@@ -451,6 +451,10 @@ CALL_BOUND_MIN_WAIT = 480
 # --until: a call whose own overhead always leaves less than the floor must
 # not stall the review on endless yields.
 MAX_YIELDS = 2
+# ... but only with at least this much of the call left (UNTIL_MARGIN plus a
+# minute for parsing and the writes); with less, the run blocks and says to
+# raise the wait, since a step started then would be killed mid-way.
+ESCALATE_MIN_SECONDS = 90.0
 EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
                     "intermediate_files/pipeline/steps/")
 SUPERSEDED = {"action": "superseded"}
@@ -945,16 +949,17 @@ def _barrier_plan(ctx) -> dict:
 
 
 def _planned_from(chain, start: str, end: str) -> bool:
-    """Does the plan's chain of barrier writes lead from ``start`` to ``end``?"""
-    seen, cur = set(), start
-    while cur not in seen:
-        seen.add(cur)
-        nxt = [a for b, a in chain if b == cur and a not in seen]
-        if end in nxt:
-            return True
-        if not nxt:
-            return False
-        cur = nxt[-1]
+    """Does the plan's chain of barrier writes lead from ``start`` to ``end``
+    (one or more announced writes, along any branch)?"""
+    seen, frontier = set(), [start]
+    while frontier:
+        cur = frontier.pop()
+        for b, a in chain:
+            if b == cur and a not in seen:
+                if a == end:
+                    return True
+                seen.add(a)
+                frontier.append(a)
     return False
 
 
@@ -1322,8 +1327,20 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
             if ends is not None and call_bound():
                 left = ends - time.time()
                 streak = state.get("yield_streak") if isinstance(state.get("yield_streak"), dict) else {}
-                if (left < STEP_FLOOR.get(d.step, STEP_FLOOR_DEFAULT)
-                        and _int(streak.get(d.step)) < MAX_YIELDS):
+                short = left < STEP_FLOOR.get(d.step, STEP_FLOOR_DEFAULT)
+                if short and _int(streak.get(d.step)) >= MAX_YIELDS and left < ESCALATE_MIN_SECONDS:
+                    d = _blocked(d.phase, f"The {d.step} step needs more of each `next` call "
+                                          f"than this host leaves ({int(left)} s left after "
+                                          f"{MAX_YIELDS} fresh calls); raise {NEXT_WAIT_ENV} "
+                                          "and the Bash tool's timeout to match.")
+                    state["done"] = {"status": "blocked", "reason": d.reason, "phase": d.phase}
+                    state["worker_active"] = False
+                    store.save_state(state)
+                    pipeline_finish.step_summary(ctx, outcome="blocked", reason=d.reason)
+                    store.journal("blocked", reason=d.reason)
+                    write_progress(ctx, state)
+                    return
+                if short and _int(streak.get(d.step)) < MAX_YIELDS:
                     # Yield: this step would not fit the rest of the call, and
                     # a worker killed mid-step counts as a restart. A clean
                     # exit with worker_active cleared is none; the next call

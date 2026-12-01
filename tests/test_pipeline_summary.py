@@ -681,3 +681,11 @@ def test_a_rejection_of_an_earlier_attempt_is_not_the_cause(tmp_path):
     _data, md = sm.compose_summary(ctx, outcome="blocked", reason="write-4 failed")
     assert "old reason" not in md
     assert f"write-4: {sm.AGENT_FAILED} (attempts: 2)." in md
+
+
+
+def test_a_probe_error_stop_is_not_called_a_time_bound():
+    """Kimi round 2: three plumbing exceptions stop the pass; the summary says
+    so instead of blaming the time bound."""
+    s = sm._abstract_cut_sentence({"corroboration_deadline": 5, "probe_error": 3})
+    assert "plumbing failed 3 times" in s and "time bound" not in s

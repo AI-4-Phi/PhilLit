@@ -982,6 +982,7 @@ def test_a_bib_at_the_barriers_planned_hash_keeps_its_research_unit_current(revi
         "literature-domain-1.bib": [[h0, h1], [h1, "h2"]]}}), encoding="utf-8")
     assert pl._planned_from(pl._barrier_plan(ctx)["literature-domain-1.bib"], h0, "h2")
     assert not pl._planned_from([["a", "b"], ["b", "a"]], "a", "c")   # a cycle ends
+    assert pl._planned_from([("A", "B"), ("A", "C"), ("B", "D")], "A", "D")   # any branch
 
 
 
@@ -1017,3 +1018,21 @@ def test_until_reaches_the_scripts_argv(review):
         assert argv[-2:] == ["--until", "1234.500"]
     st.step_gaps(ctx, 1)
     assert "--until" not in runner.argvs[-1]
+
+
+
+def test_escalation_blocks_when_even_a_fresh_call_leaves_too_little(review, monkeypatch):
+    """After MAX_YIELDS yields, a step with less than ESCALATE_MIN_SECONDS of
+    the call left is not started (it would be killed mid-way): the run
+    blocks and says to raise the wait."""
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _to_evidence(review, ensure, agents)
+    r = nxt(w, run, settled, ensure, timeout=300.0)          # gaps runs, barrier yields
+    for _ in range(pl.MAX_YIELDS):
+        r = nxt(w, run, settled, ensure, timeout=60.0)
+    assert r["action"] == "done" and "barrier" not in steps.calls
+    assert "PHILLIT_NEXT_WAIT" in state(w)["done"]["reason"]

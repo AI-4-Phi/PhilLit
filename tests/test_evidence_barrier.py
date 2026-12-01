@@ -4037,6 +4037,8 @@ def test_an_until_already_spent_fails_every_pass_closed(tmp_path, monkeypatch):
     assert [buckets[k]["outcome"] for k in keys] == ["corroboration_deadline"] * 2
     assert seen["deadline"] == 0.0
     assert report["status"] == "complete"       # no article to cut in this fixture
+    assert "EVIDENCE-ABSTRACT" not in (tmp_path / "literature-domain-1.bib").read_text(
+        encoding="utf-8")                        # the written bib, not only the report
 
 
 def test_without_until_the_article_fetch_keeps_its_own_bound(tmp_path, monkeypatch):
@@ -5474,3 +5476,48 @@ def test_the_write_plan_names_the_bytes_the_barrier_writes(tmp_path, monkeypatch
                       .read_text(encoding="utf-8"))
     chain = plan["bibs"]["literature-domain-1.bib"]
     assert chain[0] == [before, once] and chain[-1][0] == once
+
+
+def test_an_until_already_spent_starts_no_heal_and_grants_no_tier(tmp_path, monkeypatch):
+    """PL-55 (Kimi round 2): the heal branch under a spent --until. The same
+    entry that test_barrier_heals_a_mutated_abstract restores: here no heal
+    may start, and the WRITTEN bib must not reach EVIDENCE-ABSTRACT."""
+    import sys as _sys
+    import time as _t
+    _sys.path.insert(0, str(SCRIPTS_DIR))
+    import evidence_barrier
+    import stamp_evidence as se
+    true_text = ("Open access to data is predicated on assumptions "
+                 "that data can be reused. (See Supplementary Materials.)")
+    mutated = ("Open access to data is predicated on assumptions "
+               "that data can be reused.")
+    bib = ('@article{pasq2019,\n'
+           '  abstract_source = {s2},\n'
+           f'  abstract = {{{mutated}}},\n'
+           '  author = {Pasquetto, Irene V.},\n'
+           '  title = {Uses and Reuses},\n'
+           '  doi = {10.1162/99608f92.fc14bf2d},\n'
+           '  year = {2019},\n'
+           '  keywords = {data-reuse, Medium}\n'
+           '}')
+    enrichment = {"schema_version": 1, "bib_file": "literature-domain-1.bib",
+                  "entries": {"pasq2019": {
+                      "abstract_source": "s2",
+                      "abstract_sha256": se.abstract_hash(true_text)}}}
+    cleaning = _cleaning(1, {"pasq2019": {
+        "api_matched": True, "verified_identifier": "doi",
+        "verified_identifier_value": "10.1162/99608f92.fc14bf2d",
+        "entry_type": "article"}})
+    _domain(tmp_path, 1, bib, cleaning=cleaning, enrichment=enrichment)
+    monkeypatch.setattr(evidence_barrier.rc, "fetch_articles",
+                        lambda slugs, debug=False, deadline_seconds=None: ({}, []))
+
+    def _never(*a, **k):
+        raise AssertionError("a heal started after --until's share")
+    monkeypatch.setattr(evidence_barrier, "_heal_abstract", _never)
+    assert evidence_barrier.execute(tmp_path, 1, until=_t.time() + 5) == 0
+    report = json.loads((tmp_path / "intermediate_files" / "json"
+                         / "evidence_report.json").read_text(encoding="utf-8"))
+    assert report["heal_deadline"]["literature-domain-1.bib"] == ["pasq2019"]
+    out = (tmp_path / "literature-domain-1.bib").read_text(encoding="utf-8")
+    assert "EVIDENCE-ABSTRACT" not in out and true_text not in out

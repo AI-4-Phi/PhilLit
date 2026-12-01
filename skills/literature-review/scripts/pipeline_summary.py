@@ -664,7 +664,12 @@ def _abstract_cut_sentence(ac: dict, stopped=()) -> str | None:
                  if keys else " Check the service's status before the next review.")
         parts.append(text)
     deadline = ac.get("corroboration_deadline") or 0
-    if deadline:
+    errors = ac.get("probe_error") or 0
+    if deadline and errors:
+        parts.append(f"{deadline} entries were not checked after the abstract check's own "
+                     f"plumbing failed {errors} times (see the barrier's step output): those "
+                     "works stay citable, without claims about what they argue.")
+    elif deadline:
         parts.append(f"{deadline} entries did not fit the abstract check's time bound: those "
                      "works stay citable, without claims about what they argue.")
     return " ".join(parts) or None
