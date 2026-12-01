@@ -88,7 +88,7 @@ Or enable auto-update for the ai4phi marketplace in the `/plugin` → Marketplac
   </picture>
 </p>
 
-*A review in progress, as `/workflows` shows it: the plan is done, and eight researchers search the literature for their domains in parallel.*
+*A review in progress, as `/workflows` shows it: the plan is done, and eight researchers search the literature for their domains in parallel. Delivery runs inside the Check phase.*
 
 ## How It Works
 
