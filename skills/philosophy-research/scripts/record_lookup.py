@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""
+Cached single-record lookups for the Verify step.
+
+Library only (no CLI): each function fetches ONE record, or a few candidate
+records for a title, from one bibliographic source, through the same script
+function the command-line tool uses (same URL, rate limiter, key handling and
+record format), and caches the answer in the search cache (7-day TTL).
+
+Contract, the same for every function:
+
+    a record dict        the source has it (the script's own dict shape)
+    None                 a DEFINITIVE not-found: HTTP 404, a LookupError the
+                         script raised, or an empty answer with no sign of
+                         trouble on the way. Cached, so asking again is free.
+    raise LookupUnavailable(source, detail)
+                         anything else: a timeout, a dropped connection, a 5xx,
+                         a 429 that outlived the backoff, a missing key, an
+                         unexpected exception. NEVER cached: the next call
+                         asks the source again.
+
+"Not found" and "could not ask" must never be confused: Verify turns the first
+into a finding and the second into "unverified, try again".
+
+Two traps the classification handles:
+
+* KeyError and IndexError are LookupError subclasses. A malformed response that
+  raises one is "unavailable", not "not found": only a plain LookupError counts.
+* search_core.search_by_doi, s2_search.relevance_search and
+  search_openalex.search_works swallow 429s and network errors after their
+  retries and return what they have so far, usually nothing. An empty answer
+  is therefore trusted only if the backoff was never used (_Backoff.stressed);
+  OpenAlex also reports its failures in its error list.
+
+API keys and the contact address are read from os.environ at CALL time, never
+at import: the CLI that imports this module loads the workspace .env in its
+own main(), after imports have run.
+"""
+
+import os
+import re
+import sys
+from typing import Any, Callable, Optional
+
+import requests
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import s2_citations  # noqa: E402
+import s2_search  # noqa: E402
+import search_core  # noqa: E402
+import search_openalex  # noqa: E402
+import verify_paper  # noqa: E402
+from rate_limiter import ExponentialBackoff, get_limiter  # noqa: E402
+from search_cache import cache_key, get_cache, put_cache  # noqa: E402
+
+MAX_CANDIDATES = 5  # per source, for title_search
+
+
+class LookupUnavailable(Exception):
+    """The source could not be asked (or did not answer): not a not-found."""
+
+    def __init__(self, source: str, detail: str):
+        super().__init__(f"{source}: {detail}")
+        self.source = source
+        self.detail = detail
+
+
+class _Backoff(ExponentialBackoff):
+    """ExponentialBackoff that remembers it was used.
+
+    The scripts call backoff.wait() on every 429, 5xx and network error, and
+    only then. A search that comes back empty after wait() was called did not
+    find nothing; it failed quietly.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.stressed = False
+
+    def wait(self, attempt: int, retry_after: Optional[float] = None) -> bool:
+        self.stressed = True
+        return super().wait(attempt, retry_after=retry_after)
+
+
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def _detail(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {str(exc)[:200]}"
+
+
+def _run(source: str, fetch: Callable[[], Any]) -> Any:
+    """Run fetch(); a plain LookupError is None, any other failure unavailable."""
+    try:
+        return fetch()
+    except LookupUnavailable:
+        raise
+    except LookupError as exc:
+        if type(exc) is LookupError:
+            return None
+        raise LookupUnavailable(source, _detail(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - every other failure is "unavailable"
+        raise LookupUnavailable(source, _detail(exc)) from exc
+
+
+def _cached(name: str, source: str, args: dict, fetch: Callable[[], Any]) -> Any:
+    """Serve from the search cache, else fetch and cache. Failures raise."""
+    key = cache_key(f"lookup_{name}", **args)
+    hit = get_cache(key)
+    # The envelope lets a cached None (not-found) differ from a cache miss.
+    if isinstance(hit, dict) and "value" in hit:
+        return hit["value"]
+    value = _run(source, fetch)
+    put_cache(key, {"value": value})
+    return value
+
+
+_DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi\.org/|doi:)\s*", re.I)
+
+
+def _clean_doi(doi: str) -> str:
+    return _DOI_PREFIX.sub("", doi.strip())
+
+
+def _year_int(year: Optional[str]) -> Optional[int]:
+    year = (year or "").strip()
+    return int(year) if re.fullmatch(r"\d{4}", year) else None
+
+
+def _year_window(year: Optional[str]) -> Optional[str]:
+    """+/-1 year, the window CrossRef matching uses (print vs online-first)."""
+    y = _year_int(year)
+    return f"{y - 1}-{y + 1}" if y is not None else None
+
+
+# ---------------------------------------------------------------------------
+# Single records
+# ---------------------------------------------------------------------------
+
+def s2_record(paper_id: str) -> Optional[dict]:
+    """Semantic Scholar record by paperId, ARXIV:<id> or DOI:<doi>."""
+    paper_id = paper_id.strip()
+
+    def fetch():
+        key = _env("S2_API_KEY")
+        limiter = get_limiter("semantic_scholar", authenticated=bool(key))
+        backoff = _Backoff(max_attempts=5) if key else _Backoff(max_attempts=7, base_delay=2.0)
+        return s2_citations.get_paper_details(paper_id, key or None, limiter, backoff)
+
+    return _cached("s2_record", "s2", {"paper_id": paper_id}, fetch)
+
+
+def openalex_record(work_id_or_doi: str) -> Optional[dict]:
+    """OpenAlex record by work id (W...) or DOI."""
+    work_id_or_doi = work_id_or_doi.strip()
+
+    def fetch():
+        return search_openalex.get_work_by_id(
+            work_id_or_doi, _env("OPENALEX_EMAIL") or None,
+            get_limiter("openalex"), _Backoff(max_attempts=5))
+
+    return _cached("openalex_record", "openalex",
+                   {"work_id_or_doi": work_id_or_doi}, fetch)
+
+
+def _core_get_by_id(core_id: str, api_key: str, limiter, backoff) -> dict:
+    """GET /v3/works/{id}: search_core has no by-id function."""
+    url = f"{search_core.CORE_BASE_URL}/works/{core_id}"
+    headers = {"Authorization": f"Bearer {api_key}"}
+    for attempt in range(backoff.max_attempts):
+        limiter.wait()
+        try:
+            response = requests.get(url, headers=headers, timeout=30)
+            limiter.record()
+        except requests.exceptions.RequestException as exc:
+            if attempt < backoff.max_attempts - 1:
+                backoff.wait(attempt)
+                continue
+            raise RuntimeError(f"Network error: {exc}") from exc
+        status = response.status_code
+        if status == 200:
+            return search_core.format_work(response.json())
+        if status == 404:
+            raise LookupError(f"CORE work not found: {core_id}")
+        if status == 429 or status >= 500:
+            if not backoff.wait(attempt):
+                raise RuntimeError(f"CORE API error after retries: {status}")
+            continue
+        if status in (401, 403):
+            raise ValueError("Invalid or missing CORE API key")
+        raise RuntimeError(f"CORE API error: {status}")
+    raise RuntimeError("Max retries exceeded")
+
+
+def core_record(id_or_doi: str) -> Optional[dict]:
+    """CORE record by DOI (a search) or by CORE id (a GET of /v3/works/{id}).
+
+    Needs CORE_API_KEY: without it the unauthenticated tier only rate-limits,
+    so the lookup reports unavailable rather than guess.
+    """
+    ident = _clean_doi(id_or_doi)
+
+    def fetch():
+        key = _env("CORE_API_KEY")
+        if not key:
+            raise LookupUnavailable("core", "no CORE_API_KEY")
+        limiter = get_limiter("core")
+        backoff = _Backoff(max_attempts=5)
+        if ident.startswith("10."):
+            record = search_core.search_by_doi(ident, key, limiter, backoff)
+            if record is None and backoff.stressed:
+                raise LookupUnavailable(
+                    "core", "empty result after rate-limit or network errors")
+            return record
+        return _core_get_by_id(ident, key, limiter, backoff)
+
+    return _cached("core_record", "core", {"id_or_doi": ident}, fetch)
+
+
+def crossref_by_doi(doi: str) -> Optional[dict]:
+    """CrossRef record by DOI."""
+    doi = _clean_doi(doi)
+
+    def fetch():
+        return verify_paper.verify_by_doi(
+            doi, get_limiter("crossref"), _Backoff(max_attempts=5),
+            _env("CROSSREF_MAILTO"))
+
+    return _cached("crossref_by_doi", "crossref", {"doi": doi}, fetch)
+
+
+def crossref_search(title: str, author: Optional[str] = None,
+                    year: Optional[str] = None) -> Optional[dict]:
+    """CrossRef's best bibliographic match (score, author and year checked by
+    verify_paper.search_by_metadata), or None when it accepts none."""
+    def fetch():
+        return verify_paper.search_by_metadata(
+            title, author, _year_int(year), get_limiter("crossref"),
+            _Backoff(max_attempts=5), _env("CROSSREF_MAILTO"))
+
+    return _cached("crossref_search", "crossref",
+                   {"title": title, "author": author, "year": year}, fetch)
+
+
+# ---------------------------------------------------------------------------
+# Title search
+# ---------------------------------------------------------------------------
+
+def s2_title_search(title: str, year: Optional[str] = None) -> list[dict]:
+    """Up to five Semantic Scholar relevance hits for a title (year +/-1)."""
+    def fetch():
+        key = _env("S2_API_KEY")
+        limiter = get_limiter("semantic_scholar", authenticated=bool(key))
+        backoff = _Backoff(max_attempts=5) if key else _Backoff(max_attempts=7, base_delay=2.0)
+        results = s2_search.relevance_search(
+            title, MAX_CANDIDATES, _year_window(year), None, None,
+            key or None, limiter, backoff)
+        if not results and backoff.stressed:
+            raise LookupUnavailable(
+                "s2", "empty result after rate-limit or network errors")
+        return list(results[:MAX_CANDIDATES])
+
+    return _cached("s2_title_search", "s2", {"title": title, "year": year}, fetch)
+
+
+def openalex_title_search(title: str, year: Optional[str] = None) -> list[dict]:
+    """Up to five OpenAlex search hits for a title (year +/-1)."""
+    def fetch():
+        results, errors = search_openalex.search_works(
+            title, MAX_CANDIDATES, _year_window(year), None, False, None, None,
+            _env("OPENALEX_EMAIL") or None, get_limiter("openalex"),
+            _Backoff(max_attempts=5))
+        if not results and errors:
+            kinds = ", ".join(str(e.get("type", "error")) for e in errors)
+            raise LookupUnavailable("openalex", f"search failed ({kinds})")
+        return list(results[:MAX_CANDIDATES])
+
+    return _cached("openalex_title_search", "openalex",
+                   {"title": title, "year": year}, fetch)
+
+
+def title_search(title: str, year: Optional[str] = None,
+                 author: Optional[str] = None) -> list[tuple[str, dict]]:
+    """Candidate records for a title: [(source, record), ...].
+
+    Order: CrossRef (its one accepted match), then up to five Semantic Scholar
+    hits, then up to five OpenAlex hits. Each source is cached on its own.
+    A source that cannot be asked is skipped while others answered; if nothing
+    was found and any source was unavailable, the first unavailability is
+    raised, because an empty list would wrongly read as "no such work".
+    [] means every source answered and none had a candidate.
+    """
+    def crossref():
+        record = crossref_search(title, author, year)
+        return [record] if record else []
+
+    attempts = (
+        ("crossref", crossref),
+        ("s2", lambda: s2_title_search(title, year)),
+        ("openalex", lambda: openalex_title_search(title, year)),
+    )
+    found: list[tuple[str, dict]] = []
+    unavailable: list[LookupUnavailable] = []
+    for source, ask in attempts:
+        try:
+            found.extend((source, record) for record in ask())
+        except LookupUnavailable as exc:
+            unavailable.append(exc)
+    if not found and unavailable:
+        raise unavailable[0]
+    return found
