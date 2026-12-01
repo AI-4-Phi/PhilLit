@@ -611,21 +611,34 @@ def _md_gaps(data: dict) -> list[str]:
     return parts
 
 
-def _abstract_cut_sentence(ac: dict) -> str | None:
-    """The one sentence for an abstract check its bounds cut short, shared by
-    the full report and the digest."""
+_SOURCE_NAMES = {"s2": ("Semantic Scholar", "S2_API_KEY"), "core": ("CORE", "CORE_API_KEY"),
+                 "openalex": ("OpenAlex", None), "ndpr": ("NDPR", None)}
+
+
+def _abstract_cut_sentence(ac: dict, stopped=()) -> str | None:
+    """The sentences for an abstract check cut short, shared by the full
+    report and the digest. ``stopped`` is the barrier summary's
+    ``abstract_sources_stopped``: the sources the check stopped asking after
+    their own run of transport failures. The advice to check a key or an
+    outage goes with a stopped source only; a single failed probe is noise,
+    and advising on it misled a run whose keys were fine."""
+    parts = []
+    names = [str(x) for x in stopped or () if isinstance(x, str)]
+    if names:
+        shown = [_SOURCE_NAMES.get(n, (n, None))[0] for n in names]
+        keys = [k for n in names for k in [_SOURCE_NAMES.get(n, (n, None))[1]] if k]
+        failed = ac.get("transport_failed") or 0
+        text = (f"The abstract check stopped asking {' and '.join(shown)} after repeated "
+                f"connection failures; {failed} entries no other source could confirm stay "
+                "citable, without claims about what they argue.")
+        text += (f" Check {' and '.join(keys)} and the service's status before the next review."
+                 if keys else " Check the service's status before the next review.")
+        parts.append(text)
     deadline = ac.get("corroboration_deadline") or 0
-    errors = (ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)
-    if deadline and errors:
-        return (f"{deadline} entries were cut short by the abstract check's bounds while "
-                f"its probes were failing ({ac.get('transport_failed') or 0} transport "
-                f"failures, {ac.get('probe_error') or 0} probe errors): check credentials "
-                "and connectivity (a missing or invalid S2_API_KEY, or an API outage) "
-                "before the next review.")
     if deadline:
-        return (f"{deadline} entries did not fit the abstract check's time bound: those "
-                "works stay citable, without claims about what they argue.")
-    return None
+        parts.append(f"{deadline} entries did not fit the abstract check's time bound: those "
+                     "works stay citable, without claims about what they argue.")
+    return " ".join(parts) or None
 
 
 def _md_barrier(data: dict) -> list[str]:
@@ -655,7 +668,7 @@ def _md_barrier(data: dict) -> list[str]:
     ac = s.get("abstract_corroboration") if isinstance(s.get("abstract_corroboration"), dict) else None
     if ac:
         parts.append("Abstract check: " + ", ".join(f"{k} {v}" for k, v in ac.items()) + ".")
-        sentence = _abstract_cut_sentence(ac)
+        sentence = _abstract_cut_sentence(ac, s.get("abstract_sources_stopped") or ())
         if sentence:
             parts.append(sentence)
     ft = s.get("fulltext") if isinstance(s.get("fulltext"), dict) else None
@@ -909,7 +922,8 @@ def render_digest(data: dict, summary_rel: str) -> str:
     elif b.get("degraded_by"):
         lines.append("The evidence barrier ran degraded (see Evidence barrier).")
     ac = summary.get("abstract_corroboration")
-    sentence = _abstract_cut_sentence(ac) if isinstance(ac, dict) else None
+    sentence = (_abstract_cut_sentence(ac, summary.get("abstract_sources_stopped") or ())
+                if isinstance(ac, dict) else None)
     if sentence:
         lines.append(sentence)
     elif isinstance(ac, dict) and ((ac.get("transport_failed") or 0) + (ac.get("probe_error") or 0)):

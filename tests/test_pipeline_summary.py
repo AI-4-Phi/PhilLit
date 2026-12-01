@@ -553,7 +553,29 @@ def test_digest_abstract_cut_sentence_is_the_full_reports(tmp_path):
     digest = sm.render_digest(data, "x")
     md = sm.render_markdown(data)
     sentence = sm._abstract_cut_sentence(data["barrier"]["summary"]["abstract_corroboration"])
-    assert sentence.startswith("163 entries were cut short")
+    # PL-55: one failed probe is noise, so no credentials advice.
+    assert sentence.startswith("163 entries did not fit the abstract check's time bound")
+    assert "S2_API_KEY" not in sentence
+    assert sentence in digest and sentence in md
+
+
+def test_a_stopped_source_is_named_with_its_key(tmp_path):
+    """PL-55: the advice to check a key goes with a source the check stopped
+    asking, named, and with that source's key only."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    summary = data["barrier"]["summary"]
+    summary["abstract_corroboration"] = {
+        "candidates": 220, "corroborated": 150, "corroboration_deadline": 0,
+        "transport_failed": 40, "probe_error": 0}
+    summary["abstract_sources_stopped"] = ["core"]
+    digest = sm.render_digest(data, "x")
+    md = sm.render_markdown(data)
+    sentence = sm._abstract_cut_sentence(summary["abstract_corroboration"], ["core"])
+    assert sentence.startswith("The abstract check stopped asking CORE")
+    assert "CORE_API_KEY" in sentence and "S2_API_KEY" not in sentence
+    assert "40 entries" in sentence
     assert sentence in digest and sentence in md
 
 

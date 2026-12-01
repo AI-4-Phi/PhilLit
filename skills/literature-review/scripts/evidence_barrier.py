@@ -290,8 +290,9 @@ def _heal_abstract(fields: dict, ledger_entry: dict, debug: bool = False):
 # `_heal_abstract` gives its own fetch, for the same reason.
 #
 # CORROBORATION_DEADLINE: the pass ran out of budget or tripped its
-# consecutive-error breaker before reaching this candidate, which was
-# therefore never probed. PENDING, not disproven -- exactly like
+# consecutive probe-error breaker before reaching this candidate, which was
+# therefore never probed. (A dead SOURCE no longer stops the pass: see
+# enrich_bibliography.SourceHealth.) PENDING, not disproven -- exactly like
 # `transport_failed`: the barrier re-derives every attestation on every run,
 # so a re-run restores the tier, and an outage can only lower tiers.
 PROBE_UNAVAILABLE = "probe_unavailable"
@@ -352,7 +353,13 @@ class _CorroborationBudget:
     `corroboration_deadline`, carry a lower tier, and are re-derived on the
     next run -- so it is accepted rather than fixed with a second clock.
 
-    "Error" means a non-answer -- `transport_failed` or `probe_error`. A
+    "Error" means `probe_error`: an exception escaped the corroborator's
+    own plumbing, which no single source explains. A `transport_failed`
+    candidate neither counts nor resets (PL-55): outages are per SOURCE and
+    live in `self.sources`, the sweep's enrich_bibliography.SourceHealth,
+    which stops a dead source's probes and leaves every other source
+    asked. Counting them here too would let one dead source stop the pass
+    for all, which is what cost wf-t2-run1 202 of 220 candidates. A
     corroboration, a mismatch or an authoritative empty is an ANSWER: it
     tells the barrier something true about the entry, so it resets the
     streak exactly as a successful lookup does in venue_vetting. Both
@@ -386,6 +393,7 @@ class _CorroborationBudget:
         self._deadline = None
         self.consecutive_errors = 0
         self.stopped = False
+        self.sources = eb.SourceHealth()
 
     def allows_probe(self) -> bool:
         if self.stopped:
@@ -409,7 +417,7 @@ class _CorroborationBudget:
         return True
 
     def record(self, outcome: str) -> None:
-        if outcome in (eb.TRANSPORT_FAILED, PROBE_ERROR):
+        if outcome == PROBE_ERROR:
             self.consecutive_errors += 1
             if self.consecutive_errors >= self.max_consecutive_errors:
                 self.stopped = True
@@ -549,6 +557,7 @@ def _corroborate_candidate(fields: dict, budget: "_CorroborationBudget",
             os.environ.get("OPENALEX_EMAIL", ""),
             os.environ.get("CORE_API_KEY", ""),
             debug,
+            health=budget.sources,
         )
     except Exception:
         budget.record(PROBE_ERROR)
@@ -1432,6 +1441,10 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False):
     # request of either service runs past it.
     metadata_deadline = time.monotonic() + (
         vv.PASS_DEADLINE_SECONDS if vv is not None else 120.0)
+    # Per source, what the corroboration probes met (PL-55): which source
+    # stopped answering, and how long each source's probes took, so a slow
+    # or dead source is named rather than guessed from bucket counts.
+    report["abstract_sources"] = corroboration_budget.sources.report()
     status_values, status_report = _status_pass(
         domains, parsed, atts, context_values, healed, metadata_deadline)
     report["status_notice"] = status_report
@@ -2384,6 +2397,12 @@ def execute(review_dir: Path, n_domains: int, debug: bool = False) -> int:
         # forbids -- the report names the entries, this line makes the rate
         # visible without opening it.
         "abstract_corroboration": _corroboration_summary(report),
+        # The sources the corroboration sweep stopped asking (PL-55), each
+        # after its own run of transport failures; per-source detail is in
+        # the report's `abstract_sources`.
+        "abstract_sources_stopped": sorted(
+            s for s, v in (report.get("abstract_sources") or {}).items()
+            if isinstance(v, dict) and v.get("stopped")),
         # The status pass (PL-39): what reached the bib, by item category,
         # and why the rest was not checked. `reason` whenever not complete.
         "status_notice": _status_summary(report.get("status_notice")),

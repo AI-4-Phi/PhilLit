@@ -2076,3 +2076,89 @@ def test_ndpr_probe_falls_back_to_the_editor_surname():
     _, _, _, stubs = _corroborate(_fields(abstract_source="ndpr", author=None,
                                           editor="Roe, Ann and Poe, Bo"))
     assert stubs["ndpr"].kwargs_seen[0].get("author") == "Roe"
+
+
+# --- PL-55: one dead source stops only its own probes ---
+
+def _corroborate_with_health(health, fields, **kw):
+    """_corroborate with a shared SourceHealth passed through."""
+    import enrich_bibliography
+    import get_abstract
+
+    calls = []
+    stubs = {
+        "s2": _ProbeStub(calls, "s2", *kw.get("s2", (("empty", None),))),
+        "openalex": _ProbeStub(calls, "openalex", *kw.get("openalex", (("empty", None),))),
+        "core": _ProbeStub(calls, "core", *kw.get("core", (("empty", None),))),
+    }
+    with patch.object(get_abstract, "probe_s2", stubs["s2"]), \
+         patch.object(get_abstract, "probe_openalex", stubs["openalex"]), \
+         patch.object(get_abstract, "probe_core", stubs["core"]):
+        outcome, source = enrich_bibliography.corroborate_abstract(
+            fields, "s2-key", "mail@example.com", "core-key", health=health)
+    return outcome, source, calls
+
+
+def test_a_dead_source_is_stopped_after_its_own_streak():
+    """CORE fails on transport for three probes in a row (each with its one
+    retry): from then on CORE is never asked, while s2 still is."""
+    import enrich_bibliography as eb
+    health = eb.SourceHealth()
+    core_only = _fields(abstract_source="core", doi=None)
+    for _ in range(3):
+        outcome, _, calls = _corroborate_with_health(
+            health, core_only, core=(("transport", None),))
+        assert outcome == "transport_failed"
+        assert calls == ["core", "core"]       # the probe and its one retry
+    assert health.is_stopped("core")
+    outcome, _, calls = _corroborate_with_health(
+        health, core_only, core=(("transport", None),))
+    assert calls == []                          # no request to a stopped source
+    assert outcome == "transport_failed"        # a non-answer, never "empty"
+    # A claimed-core entry WITH a DOI still reaches the live s2 fallback.
+    outcome, source, calls = _corroborate_with_health(
+        health, _fields(abstract_source="core"),
+        s2=(("ok", CORROBORATE_ABSTRACT),))
+    assert (outcome, source) == ("corroborated", "s2")
+    assert "core" not in calls
+    assert not health.is_stopped("s2")
+
+
+def test_a_stopped_source_with_empty_fallbacks_is_not_an_authoritative_empty():
+    import enrich_bibliography as eb
+    health = eb.SourceHealth(max_consecutive=1)
+    _corroborate_with_health(health, _fields(abstract_source="core"),
+                             core=(("transport", None),))
+    assert health.is_stopped("core")
+    outcome, _, calls = _corroborate_with_health(
+        health, _fields(abstract_source="core"))
+    assert calls == ["s2", "openalex"]
+    assert outcome == "transport_failed"
+
+
+def test_a_zero_network_empty_does_not_reset_a_streak():
+    """A DOI-less entry gives s2 nothing to ask: that empty says nothing
+    about whether s2 is up, so it must not reset s2's streak."""
+    import enrich_bibliography as eb
+    health = eb.SourceHealth(max_consecutive=2)
+    _corroborate_with_health(health, _fields(), s2=(("transport", None),))
+    # Claimed s2, no DOI: s2 and openalex are unaskable; core answers empty.
+    _corroborate_with_health(health, _fields(doi=None))
+    assert not health.is_stopped("s2")
+    _corroborate_with_health(health, _fields(), s2=(("transport", None),))
+    assert health.is_stopped("s2")
+
+
+def test_a_real_answer_resets_the_streak_and_the_report_counts_probes():
+    import enrich_bibliography as eb
+    health = eb.SourceHealth(max_consecutive=2)
+    _corroborate_with_health(health, _fields(), s2=(("transport", None),))
+    _corroborate_with_health(health, _fields(), s2=(("empty", None),))
+    _corroborate_with_health(health, _fields(), s2=(("transport", None),))
+    assert not health.is_stopped("s2")
+    rep = health.report()["s2"]
+    assert rep["probes"] == 3
+    assert rep["answers"] == 1
+    assert rep["transport_failures"] == 2
+    assert rep["stopped"] is False
+    assert isinstance(rep["seconds"], float)
