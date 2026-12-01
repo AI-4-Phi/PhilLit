@@ -1,10 +1,10 @@
 ---
 id: PL-48
 title: Service hand-off note for the workflow engine
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-11-30T14:01:00Z'
+updated_date: '2026-12-01T00:24:00Z'
 labels: []
 dependencies: []
 type: docs
