@@ -399,7 +399,22 @@ WORKER_LOG = f"{PIPELINE_DIR}/steps/worker.log"
 PLAN_MD = "lit-review-plan.md"
 OUTLINE_MD = "synthesis-outline.md"
 PROGRESS = "task-progress.md"
-NEXT_WAIT = 120.0
+# How long one ``next`` call waits for the worker, and the step runner's Bash
+# timeout, which must outlast it. One value sets both (``start`` prints the
+# timeout in the workflow's args), so they cannot drift apart.
+#
+# The wait must cover the longest stretch the worker runs without an agent
+# (measured 41-139 s for Evidence): in Claude Code's Linux sandbox (bwrap, one
+# PID namespace per Bash call) the detached worker dies when the Bash call
+# that started it returns, so a stretch longer than one call is killed and
+# restarted until the restarts run out. 480 s plus the margin stays inside
+# the Bash tool's standard 600 s maximum; a host that needs more sets
+# PHILLIT_NEXT_WAIT and raises BASH_MAX_TIMEOUT_MS to match. The margin
+# leaves room for the publish that runs inside a ``next`` call.
+NEXT_WAIT = 480.0
+NEXT_WAIT_ENV = "PHILLIT_NEXT_WAIT"
+NEXT_WAIT_RANGE = (30, 7200)
+STEP_TIMEOUT_MARGIN = 80
 EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
                     "intermediate_files/pipeline/steps/")
 SUPERSEDED = {"action": "superseded"}
@@ -650,6 +665,9 @@ def _domain_name(ctx, n):
         return f"domain {n}"
 
 
+# The labels are an interface: phillit-service builds its live progress view
+# from them ("Domain n: <name>", "Write section n: <heading>", "Fix round n").
+# Tell the service before changing their shape.
 UNITS: dict[str, UnitSpec] = {
     "plan": UnitSpec(
         role="planner", agent="literature-review-planner", phase="Plan",
@@ -1296,7 +1314,7 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
     recomputes it. A ``publishing`` outcome file is reconciled first
     (``settle_publishing``: published when delivered, else interrupted); a
     ``refused`` one is then removed, so the publish is tried again.
-    ``launch`` (``{wrapper, agent_prefix, skill_name}``, from ``start``) is
+    ``launch`` (``{wrapper, agent_prefix, skill_name, next_wait}``, from ``start``) is
     stored, so a later ``start`` can rebuild the step-runner's command
     without them.
 
@@ -1582,13 +1600,14 @@ def worker_argv(workdir: Path, run_id: str) -> list[str]:
 
 
 def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | None = None,
-             publish: Callable | None = None, timeout: float = NEXT_WAIT,
+             publish: Callable | None = None, timeout: float | None = None,
              poll: float = 1.0, env: dict | None = None) -> dict:
     """``pipeline.py next``: the five rules of the spec, R3, R11 and R13.
 
     ``ensure`` replaces ``pipeline_worker.ensure_worker`` and ``publish``
     replaces ``pipeline_finish.step_publish`` in tests; ``timeout`` is how
-    long one call waits for the worker to reach the next action or the end."""
+    long one call waits for the worker to reach the next action or the end
+    (default: the wait ``start`` stored, see NEXT_WAIT)."""
     workdir = Path(workdir)
     if not workdir.is_dir():
         return _gone_reply(workdir)
@@ -1600,6 +1619,8 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
         return reply
     if todo == "publish":
         return _publish(workdir, state, publish, run_id)
+    if timeout is None:
+        timeout = stored_next_wait(state)
 
     def may_spawn(s: dict) -> bool:
         """Asked by ensure_worker under the state lock, before it spawns or
@@ -1673,6 +1694,30 @@ REVISION_MARK = f"{pipeline_steps.INTERMEDIATE}/.phillit-revision"
 
 def _refused(error: str, **extra) -> dict:
     return {"status": "refused", "error": error, **extra}
+
+
+def next_wait_setting() -> tuple[float | None, str | None]:
+    """The ``next`` wait in seconds: ``$PHILLIT_NEXT_WAIT`` (whole seconds in
+    NEXT_WAIT_RANGE), else NEXT_WAIT. Read per call, after ``.env`` loads.
+    Returns (seconds, None), or (None, error) for a value out of range."""
+    raw = os.environ.get(NEXT_WAIT_ENV, "").strip()
+    if not raw:
+        return NEXT_WAIT, None
+    lo, hi = NEXT_WAIT_RANGE
+    if not raw.isdigit() or not lo <= int(raw) <= hi:
+        return None, (f"{NEXT_WAIT_ENV} must be a whole number of seconds from {lo} "
+                      f"to {hi}, not {raw!r}")
+    return float(int(raw)), None
+
+
+def stored_next_wait(state: dict) -> float:
+    """The wait ``start`` stored for this review, else NEXT_WAIT."""
+    launch = state.get("launch") if isinstance(state.get("launch"), dict) else {}
+    value = launch.get("next_wait")
+    lo, hi = NEXT_WAIT_RANGE
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and lo <= value <= hi:
+        return float(value)
+    return NEXT_WAIT
 
 
 def run_script(argv: list, cwd) -> tuple[int, str, str]:
@@ -1842,6 +1887,10 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
         return _refused("start needs " + ", ".join(missing) + " (no earlier start stored them)")
     if not launch["wrapper"].strip():
         return _refused("--wrapper is empty")
+    wait, wait_error = next_wait_setting()
+    if wait_error:
+        return _refused(wait_error)
+    launch["next_wait"] = wait
     req = _read_json(w / REQUEST_PATH)
     stored_topic = req.get("topic") if isinstance(req, dict) else None
     topic = topic if isinstance(topic, str) and topic.strip() else None
@@ -1858,7 +1907,8 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
                              "--settled", ""])
     return {"workdir": w.as_posix(), "workspace": ws.as_posix(), "name": w.name, "run": run,
             "agent_prefix": launch["agent_prefix"], "skill_name": launch["skill_name"],
-            "next_command": next_command}
+            "next_command": next_command,
+            "step_timeout_ms": int((wait + STEP_TIMEOUT_MARGIN) * 1000)}
 
 
 def find_workdir(workspace: Path, name: str) -> Path | None:

@@ -21,6 +21,9 @@ export const meta = {
 // the id of the last action it settled, to next_command.
 
 const REQUIRED_ARGS = ['workdir', 'run', 'next_command', 'agent_prefix', 'skill_name']
+// The step runner's Bash timeout in ms, which pipeline.py start computes from
+// the same value as the wait of one next call, so the two cannot drift apart.
+const TIMEOUT_ARG = 'step_timeout_ms'
 const MAX_TURNS = 400
 const KNOWN_ACTIONS = ['agents', 'wait', 'done', 'superseded']
 const FIRST_PHASE = 'Plan'
@@ -28,6 +31,8 @@ const FIRST_PHASE = 'Plan'
 // so the body does not reference it (a test pins the two lists equal). They
 // are the stages in which something shows: Build, Deliver and Publish run
 // inside the pipeline's worker, during a step-runner call, and start no agent.
+// They are also an interface: phillit-service builds its live progress view
+// from them and from the agents' labels. Tell the service before changing them.
 const PHASE_TITLES = ['Plan', 'Research', 'Evidence', 'Outline', 'Write', 'Check']
 // Every stage the pipeline can name (its PHASES); a test pins this list too.
 const PIPELINE_STAGES = ['Plan', 'Research', 'Evidence', 'Outline', 'Write', 'Build', 'Check',
@@ -41,6 +46,8 @@ const startedBare = !args
   || args.run === ''
   || args.next_command === ''
   || args.skill_name === ''
+  || !Number.isInteger(args[TIMEOUT_ARG])
+  || args[TIMEOUT_ARG] <= 0
 
 if (startedBare) {
   return {
@@ -78,7 +85,8 @@ const announce = (stage) => {
 // One call of the step runner. Throws when the call fails or the reply is not
 // a line the pipeline could have printed.
 const askNext = async () => {
-  const prompt = 'Run this command with the Bash tool in the foreground with timeout 200000, '
+  const prompt = 'Run this command with the Bash tool in the foreground with timeout '
+    + String(args[TIMEOUT_ARG]) + ', '
     + 'and return its stdout line unchanged in "line":\n' + args.next_command + String(lastId)
   const out = await agent(prompt, {
     agentType: args.agent_prefix + 'step-runner',

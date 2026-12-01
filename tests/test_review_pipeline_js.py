@@ -29,6 +29,7 @@ ARGS = {
     "next_command": "bash /plugin/bin/run pipeline.py next /ws/review --run abc123 --settled ",
     "agent_prefix": PREFIX,
     "skill_name": "literature-review",
+    "step_timeout_ms": 560000,
 }
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -116,6 +117,10 @@ def test_the_body_repeats_the_phase_titles_and_never_reads_meta():
     {"args": {k: v for k, v in ARGS.items() if k != "run"}},
     {"args": {**ARGS, "workdir": ""}},
     {"args": {**ARGS, "agent_prefix": None}},
+    {"args": {k: v for k, v in ARGS.items() if k != "step_timeout_ms"}},
+    {"args": {**ARGS, "step_timeout_ms": 0}},
+    {"args": {**ARGS, "step_timeout_ms": "560000"}},
+    {"args": {**ARGS, "step_timeout_ms": 1.5}},
 ])
 def test_bare_start_is_blocked_and_runs_nothing(scenario):
     t = run(scenario)
@@ -163,7 +168,7 @@ def test_step_runner_prompt_and_options():
     assert call["opts"]["phase"] == "Plan"
     assert call["opts"]["schema"]["required"] == ["line"]
     assert call["prompt"] == (
-        'Run this command with the Bash tool in the foreground with timeout 200000, '
+        'Run this command with the Bash tool in the foreground with timeout 560000, '
         'and return its stdout line unchanged in "line":\n' + ARGS["next_command"] + "0")
 
 

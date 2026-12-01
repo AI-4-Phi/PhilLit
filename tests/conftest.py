@@ -223,8 +223,11 @@ def isolated_phillit_dirs(tmp_path, monkeypatch):
     ~/.cache/phillit: the search cache is a durable asset (7-day TTL), and
     deleting live rate-limit locks mid-review would let a concurrent session
     burst an API. Per-test tmp_path isolation also replaces the old
-    delete-before-and-after cleanup fixtures.
+    delete-before-and-after cleanup fixtures. PHILLIT_CACHE_DIR points every
+    other user of the cache root, subprocesses included, at tmp_path too.
     """
+    monkeypatch.setenv("PHILLIT_CACHE_DIR", str(tmp_path / "phillit-cache-root"))
+    monkeypatch.delenv("PHILLIT_NEXT_WAIT", raising=False)
     monkeypatch.setattr(RateLimiter, "LOCK_DIR", tmp_path / "phillit-ratelimits")
     monkeypatch.setattr(search_cache, "CACHE_DIR", tmp_path / "phillit-search-cache")
     monkeypatch.setattr(pipeline_store, "LOCK_DIR", tmp_path / "phillit-pipeline-locks")
