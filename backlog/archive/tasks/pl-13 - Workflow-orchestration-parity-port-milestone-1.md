@@ -1,10 +1,10 @@
 ---
 id: PL-13
 title: 'Workflow orchestration: parity port (milestone 1)'
-status: In Progress
+status: Done
 assignee: []
-created_date: 2026-09-25 19:18
-updated_date: '2026-11-30T16:10:00Z'
+created_date: '2026-09-25T19:18:00Z'
+updated_date: '2026-12-01T08:04:34Z'
 labels:
   - test-run
 dependencies:
