@@ -48,11 +48,18 @@ work, except the REISSUE rule -- a @book whose CrossRef year is later than a
 year another record attests for the same title and the same publisher takes
 the earlier year (a paperback reissue). A chapter (@incollection,
 @inproceedings) keeps its book's year: back-dating it to the original
-article would contradict the `booktitle` beside it.
+article would contradict the `booktitle` beside it (a REPRINTED chapter,
+whose source year is earlier than its book's, therefore matches and keeps
+the book's year). Years ONE apart, with title and surname agreeing, are an
+online-first pair: the later year is the citation year, because CrossRef's
+earliest date is the online one. CrossRef titles and containers are read
+with HTML tags stripped and entities decoded (`<i>Foo</i> &amp; Bar` ->
+`Foo \\& Bar`).
 """
 from __future__ import annotations
 
 import hashlib
+import html
 import itertools
 import re
 import string
@@ -172,6 +179,25 @@ def _crossref_names(raw) -> list[str]:
     return out
 
 
+# A tag-shaped run only (`<i>`, `</sub>`, `<span class="x">`), so a title
+# with a bare `<` or `>` keeps it.
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>")
+# LaTeX specials an entity can decode to; already-escaped ones are kept.
+_LATEX_SPECIAL_RE = re.compile(r"(?<!\\)([&%#])")
+
+
+def _from_html(value) -> str | None:
+    """CrossRef's title markup as BibTeX text: tags stripped, entities
+    decoded, and the LaTeX specials `&`, `%`, `#` escaped (`<i>Foo</i> &amp;
+    Bar` -> `Foo \\& Bar`). title_key folds the escape away, so identity
+    comparison is unaffected."""
+    s = _text(value)
+    if not s:
+        return None
+    s = html.unescape(_HTML_TAG_RE.sub("", s))
+    return _text(_LATEX_SPECIAL_RE.sub(r"\\\1", s))
+
+
 def _balanced(value: str) -> bool:
     depth = 0
     for ch in value:
@@ -246,7 +272,8 @@ def normalize(source_name: str, record: dict) -> dict:
         out["editors"] = _crossref_names(rec.get("editors"))
         out["year"] = _year(rec.get("year"))
         out["doi"] = _doi(rec.get("doi"))
-        out["venue"] = _text(rec.get("container_title"))
+        out["title"] = _from_html(rec.get("title"))
+        out["venue"] = _from_html(rec.get("container_title"))
         out["publisher"] = _text(rec.get("publisher"))
         out["volume"] = _text(rec.get("volume"))
         out["number"] = _text(rec.get("issue"))
@@ -292,18 +319,59 @@ def _reissue(other: dict, crossref: dict) -> bool:
     return bool(tk) and tk == title_key(other.get("title") or "") and _same_publisher(other, crossref)
 
 
-def identity_outcome(source: dict, crossref: dict | None) -> tuple[str, str]:
+def _crossref_surname(source: dict, crossref: dict) -> str:
+    """CrossRef's side of the surname axis. Its authors when it has any.
+    Its editors only when the source also has no authors, or when CrossRef
+    calls the work a @book (S2 and OpenAlex list an edited volume's editors
+    as its authors). A chapter in an edited volume whose CrossRef record
+    names only the book's editors has no comparable surname: "" skips it."""
+    if crossref.get("authors"):
+        return first_author_surname(" and ".join(crossref["authors"]), "")
+    if crossref.get("editors") and (not source.get("authors")
+                                    or crossref.get("bibtex_type") == "book"):
+        return first_author_surname("", " and ".join(crossref["editors"]))
+    return ""
+
+
+def _year_relation(source: dict, crossref: dict, others, title_ok: bool,
+                   sur_ok: bool | None) -> str | None:
+    """How the source year relates to CrossRef's when they differ, or None
+    when no rule accepts the difference. `reissue`: a @book whose earlier
+    year the source, or a record in `others` carrying the source's year,
+    attests with the same publisher and title. `reprint`: a chapter
+    (CrossRef's book is later than the source's year) whose title and
+    surname agree. `online-first`: years one apart, title and surname
+    agreeing."""
+    y_s, y_c = source["year"], crossref["year"]
+    if _reissue(source, crossref) or any(
+            o.get("year") == y_s and _reissue(o, crossref) for o in others or ()):
+        return "reissue"
+    if not (title_ok and sur_ok):
+        return None
+    if crossref.get("bibtex_type") in _CHAPTER_TYPES + ("inbook",) and int(y_s) < int(y_c):
+        return "reprint"
+    if abs(int(y_s) - int(y_c)) == 1:
+        return "online-first"
+    return None
+
+
+def identity_outcome(source: dict, crossref: dict | None,
+                     others=()) -> tuple[str, str]:
     """(outcome, detail) for a normalized source record against CrossRef's.
 
     `insufficient_identity` when the source has no title, or neither a year
     nor a first author (a title alone is never enough). `source_only` when
-    `crossref` is None. Otherwise each axis is compared where both records
-    carry it: the title must agree under `title_key`, and at least one of
-    year and first-author surname (editor when no author) must be compared
-    and agree; any compared axis that disagrees is `conflict`, naming both
-    values. The year axis also agrees under the reissue rule. A title pair
-    that differs only by a subtitle (`titles_differ_by_subtitle`) agrees
-    only when year AND surname were both compared and both agree."""
+    `crossref` is None, or when CrossRef shares only the title, or no title,
+    with the source: the work is kept without CrossRef's fields.
+
+    Otherwise each axis is compared where both records carry it. The title
+    must agree under `title_key`, after HTML is stripped from CrossRef's.
+    A pair that differs only by a subtitle (`titles_differ_by_subtitle`)
+    agrees only when the year and the surname were both compared and both
+    agree. The surname is compared per `_crossref_surname`. The year agrees
+    when equal, or under `_year_relation` (reissue, reprint, online-first),
+    where `others` may attest a reissue's publisher and earlier year. Any
+    compared axis that disagrees is `conflict`, naming both values."""
     name_s = source.get("source") or "source"
     if not source.get("title"):
         return "insufficient_identity", "the fetched record has no title"
@@ -312,40 +380,46 @@ def identity_outcome(source: dict, crossref: dict | None) -> tuple[str, str]:
         return "insufficient_identity", "the fetched record has no year and no first author"
     if crossref is None:
         return "source_only", "no CrossRef record"
+    t_s, t_c = source["title"], crossref.get("title") or ""
+    if not title_key(t_c):
+        return "source_only", "the CrossRef record has no title to compare"
 
     diffs, notes = [], []
-    t_s, t_c = source.get("title"), crossref.get("title") or ""
-    title_eq = bool(t_c) and title_key(t_s) == title_key(t_c)
-    subtitle = not title_eq and bool(t_c) and titles_differ_by_subtitle(t_s, t_c)
-    if not title_eq and not subtitle:
-        diffs.append(f"title: {name_s} {t_s!r} vs crossref {t_c!r}")
-
-    year_ok = None
-    y_s, y_c = source.get("year"), crossref.get("year")
-    if y_s and y_c:
-        year_ok = y_s == y_c or _reissue(source, crossref)
-        if not year_ok:
-            diffs.append(f"year: {name_s} {y_s} vs crossref {y_c}")
-        elif y_s != y_c:
-            notes.append(f"reissue: {name_s} {y_s}, crossref {y_c}")
+    title_eq = title_key(t_s) == title_key(t_c)
+    subtitle = not title_eq and titles_differ_by_subtitle(t_s, t_c)
 
     sur_ok = None
-    sur_c = _surname(crossref)
+    sur_c = _crossref_surname(source, crossref)
     if sur_s and sur_c:
         sur_ok = _same_surname(sur_s, sur_c)
         if not sur_ok:
             diffs.append(f"first author: {name_s} {sur_s} vs crossref {sur_c}")
 
-    if subtitle and not (year_ok and sur_ok):
+    year_ok = None
+    y_s, y_c = source.get("year"), crossref.get("year")
+    if y_s and y_c:
+        year_ok = y_s == y_c
+        if not year_ok:
+            relation = _year_relation(source, crossref, others,
+                                      title_eq or subtitle, sur_ok)
+            year_ok = relation is not None
+            if year_ok:
+                notes.append(f"{relation}: {name_s} {y_s}, crossref {y_c}")
+            else:
+                diffs.append(f"year: {name_s} {y_s} vs crossref {y_c}")
+
+    if not title_eq and not subtitle:
+        diffs.insert(0, f"title: {name_s} {t_s!r} vs crossref {t_c!r}")
+    elif subtitle and not (year_ok and sur_ok):
         diffs.insert(0, f"title: {name_s} {t_s!r} vs crossref {t_c!r} (subtitle only; "
                         "needs year and first author to agree)")
     if diffs:
         return "conflict", "; ".join(diffs)
     if year_ok is None and sur_ok is None:
-        return "insufficient_identity", "only the title is shared with CrossRef"
+        return "source_only", "only the title is comparable with CrossRef"
     if subtitle:
         notes.append("titles differ only by a subtitle")
-    return "matched", "; ".join(["title, year and first author agree"] + notes)
+    return "matched", "; ".join(["identity agrees"] + notes)
 
 
 # --- fields --------------------------------------------------------------------------
@@ -391,7 +465,14 @@ def build_fields(source: dict, crossref: dict | None,
     # People, as a unit from one record.
     people = next((r for r in ([crossref] if crossref else []) + [source]
                    if r.get("authors") or r.get("editors")), None)
-    if people is not None:
+    if (people is crossref and crossref is not None and entry_type in _CHAPTER_TYPES
+            and not crossref.get("authors") and source.get("authors")):
+        # A chapter whose CrossRef record names only the book's editors: the
+        # chapter's authors are the source's, the editors stay CrossRef's.
+        # Two roles from two records, not one list filled from another.
+        put("author", " and ".join(source["authors"]), source["source"])
+        put("editor", " and ".join(crossref["editors"]), "crossref")
+    elif people is not None:
         authors, editors = people.get("authors") or [], people.get("editors") or []
         if authors:
             put("author", " and ".join(authors), people["source"])
@@ -414,12 +495,19 @@ def build_fields(source: dict, crossref: dict | None,
     year, y_src = primary.get("year"), p_name
     if not year and crossref is not None:
         year, y_src = source.get("year"), source["source"]
+    reissued = False
     if entry_type == "book" and crossref is not None:
         for rec in [source] + list(others or []):
             if rec is crossref or rec.get("source") == "crossref":
                 continue
             if _reissue(rec, crossref) and (not year or int(rec["year"]) < int(year)):
-                year, y_src = rec["year"], rec["source"]
+                year, y_src, reissued = rec["year"], rec["source"], True
+    if (crossref is not None and not reissued and year and source.get("year")
+            and int(source["year"]) == int(year) + 1):
+        # Online-first: CrossRef's date is the earliest one, never the
+        # citation year; the later of two years one apart is the print year.
+        # A chapter's book year is already the later one (reprint rule).
+        year, y_src = source["year"], source["source"]
     put("year", year, y_src)
 
     if entry_type in ("article",) + _CHAPTER_TYPES:

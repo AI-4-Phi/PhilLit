@@ -88,6 +88,13 @@ def test_normalize_has_the_listed_keys(name, rec):
     assert isinstance(out["authors"], list) and isinstance(out["editors"], list)
 
 
+def test_normalize_core_values():
+    out = n("core", {"core_id": "1", "doi": "10.9/X", "title": "T", "authors": [{"name": "A B"}],
+                     "year": 2001, "publisher": "Springer", "journal": "Synthese"})
+    assert (out["venue"], out["publisher"], out["year"]) == ("Synthese", "Springer", "2001")
+    assert out["authors"] == ["A B"] and out["doi"] == "10.9/x"
+
+
 def test_normalize_unknown_source_raises():
     with pytest.raises(ValueError):
         bb.normalize("philpapers", {})
@@ -251,8 +258,97 @@ def test_reissue_rule_needs_same_publisher():
 
 
 def test_reissue_rule_needs_a_book():
-    oa, cr = _reissue_pair(typ="incollection")
+    # Not a book: the reissue rule does not fire. A chapter type would match
+    # as a reprint instead, so the guard is checked on a misc record.
+    oa, cr = _reissue_pair(typ="misc")
     assert bb.identity_outcome(oa, cr)[0] == "conflict"
+
+
+def test_reprinted_chapter_matches_and_keeps_the_books_year():
+    src = n("s2", s2(title="Trust and Antitrust", authors=("Annette Baier",), year=1986))
+    cr = n("crossref", crossref(title="Trust and Antitrust", authors=(("Baier", "Annette"),),
+                                typ="incollection", container="Moral Prejudices",
+                                publisher="Harvard University Press", year="1994"))
+    out, detail = bb.identity_outcome(src, cr)
+    assert out == "matched" and "reprint" in detail
+    _, fields, srcs = bb.build_fields(src, cr, [])
+    assert fields["year"] == "1994" and srcs["year"] == "crossref"
+
+
+def test_reprinted_chapter_needs_the_surname():
+    src = n("s2", s2(title="Trust and Antitrust", authors=("John Doe",), year=1986))
+    cr = n("crossref", crossref(title="Trust and Antitrust", authors=(("Baier", "Annette"),),
+                                typ="incollection", year="1994"))
+    assert bb.identity_outcome(src, cr)[0] == "conflict"
+
+
+def test_chapter_with_editor_only_crossref_matches_and_keeps_both_roles():
+    src = n("s2", s2(title="Trust in Science", authors=("Jane Roe",), year=2017, doi=None))
+    cr = n("crossref", crossref(title="Trust in Science", authors=(),
+                                editors=(("Faulkner", "Paul"),), typ="incollection",
+                                container="The Philosophy of Trust",
+                                publisher="Oxford University Press", year="2017",
+                                volume="", issue="", page=""))
+    out, detail = bb.identity_outcome(src, cr)
+    assert out == "matched", detail
+    _, fields, srcs = bb.build_fields(src, cr, [])
+    assert fields["author"] == "Jane Roe" and srcs["author"] == "s2"
+    assert fields["editor"] == "Faulkner, Paul" and srcs["editor"] == "crossref"
+
+
+def test_reissue_with_publisher_from_others():
+    s2rec = n("s2", s2(title="Sources of Normativity", authors=("Christine Korsgaard",),
+                       year=1996, doi=None, venue=None))
+    oa = n("openalex", openalex(year=1996, source={"name": "x", "type": "book series",
+                                                   "publisher": "Cambridge University Press"}))
+    oa_late = dict(oa, year="1998")
+    _, cr = _reissue_pair()
+    assert bb.identity_outcome(s2rec, cr)[0] == "conflict"
+    assert bb.identity_outcome(s2rec, cr, [oa_late])[0] == "conflict"
+    out, detail = bb.identity_outcome(s2rec, cr, [oa])
+    assert out == "matched" and "reissue" in detail
+    _, fields, srcs = bb.build_fields(s2rec, cr, [oa])
+    assert fields["year"] == "1996"
+
+
+def test_only_the_title_comparable_is_source_only():
+    src = n("s2", s2(authors=()))           # year only
+    cr = n("crossref", crossref(year=""))   # no year: only the title compares
+    assert bb.identity_outcome(src, cr)[0] == "source_only"
+
+
+def test_crossref_without_title_is_source_only():
+    out, _ = bb.identity_outcome(n("s2", s2()), n("crossref", crossref(title="")))
+    assert out == "source_only"
+
+
+def test_crossref_html_title_is_cleaned_and_matches():
+    cr = n("crossref", crossref(title="<i>Leviathan</i> &amp; Trust",
+                                container="Journal of <b>Ethics</b>"))
+    assert cr["title"] == "Leviathan \\& Trust"
+    assert cr["venue"] == "Journal of Ethics"
+    src = n("s2", s2(title="Leviathan & Trust"))
+    assert bb.identity_outcome(src, cr)[0] == "matched"
+    _, fields, _ = bb.build_fields(src, cr, [])
+    assert fields["title"] == "Leviathan \\& Trust"
+
+
+def test_online_first_years_one_apart_match_and_take_the_later():
+    src = n("s2", s2(year=2020))
+    cr = n("crossref", crossref(year="2019"))
+    out, detail = bb.identity_outcome(src, cr)
+    assert out == "matched" and "online-first" in detail
+    _, fields, srcs = bb.build_fields(src, cr, [])
+    assert fields["year"] == "2020" and srcs["year"] == "s2"
+    _, fields, srcs = bb.build_fields(n("s2", s2(year=2018)), n("crossref", crossref(year="2019")), [])
+    assert fields["year"] == "2019" and srcs["year"] == "crossref"
+
+
+def test_online_first_needs_the_surname():
+    src = n("s2", s2(year=2020, authors=("John Doe",)))
+    assert bb.identity_outcome(src, n("crossref", crossref(year="2019")))[0] == "conflict"
+    src = n("s2", s2(year=2020, authors=()))
+    assert bb.identity_outcome(src, n("crossref", crossref(year="2019")))[0] == "conflict"
 
 
 def test_reissue_rule_never_moves_a_later_source_year():
