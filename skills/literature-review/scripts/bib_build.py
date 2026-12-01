@@ -53,8 +53,9 @@ whose source year is earlier than its book's, therefore matches and keeps
 the book's year). Years ONE apart, with title and surname agreeing, are an
 online-first pair: the later year is the citation year, because CrossRef's
 earliest date is the online one. CrossRef titles and containers are read
-with HTML tags stripped and entities decoded (`<i>Foo</i> &amp; Bar` ->
-`Foo \\& Bar`).
+with HTML tags stripped and entities decoded. Every written value, from any
+source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
+except in `doi` and `url`.
 """
 from __future__ import annotations
 
@@ -187,15 +188,31 @@ _LATEX_SPECIAL_RE = re.compile(r"(?<!\\)([&%#])")
 
 
 def _from_html(value) -> str | None:
-    """CrossRef's title markup as BibTeX text: tags stripped, entities
-    decoded, and the LaTeX specials `&`, `%`, `#` escaped (`<i>Foo</i> &amp;
-    Bar` -> `Foo \\& Bar`). title_key folds the escape away, so identity
-    comparison is unaffected."""
+    """CrossRef's title markup as plain text: tags stripped, entities
+    decoded (`<i>Foo</i> &amp; Bar` -> `Foo & Bar`). Escaping happens once,
+    for every source, when a field is written (`_written`)."""
     s = _text(value)
     if not s:
         return None
-    s = html.unescape(_HTML_TAG_RE.sub("", s))
-    return _text(_LATEX_SPECIAL_RE.sub(r"\\\1", s))
+    return _text(html.unescape(_HTML_TAG_RE.sub("", s)))
+
+
+# Identifiers are written verbatim: a `%` or `#` in a DOI or URL is part of it.
+_VERBATIM_FIELDS = ("doi", "url")
+
+
+def _written(name: str, value) -> str | None:
+    """The one escaping path for every value this module writes, whatever
+    its source: `&`, `%`, `#` LaTeX-escaped unless already escaped (so it is
+    idempotent), except in `_VERBATIM_FIELDS`. None for an empty or
+    brace-unbalanced value: such a field is left out. title_key folds the
+    escape away, so identity comparison is unaffected."""
+    value = _text(value)
+    if not value or not _balanced(value):
+        return None
+    if name in _VERBATIM_FIELDS:
+        return value
+    return _LATEX_SPECIAL_RE.sub(r"\\\1", value)
 
 
 def _balanced(value: str) -> bool:
@@ -405,6 +422,12 @@ def identity_outcome(source: dict, crossref: dict | None,
             year_ok = relation is not None
             if year_ok:
                 notes.append(f"{relation}: {name_s} {y_s}, crossref {y_c}")
+            elif title_eq and sur_ok is None and not diffs:
+                # Title agrees, years differ, and no surname to tell a
+                # reprint or online-first pair from another work: keep the
+                # work on its own record, without CrossRef's fields.
+                return ("source_only", f"year: {name_s} {y_s} vs crossref {y_c}, "
+                        "and no comparable first author")
             else:
                 diffs.append(f"year: {name_s} {y_s} vs crossref {y_c}")
 
@@ -445,8 +468,8 @@ def build_fields(source: dict, crossref: dict | None,
     origin: dict[str, str] = {}
 
     def put(name, value, src):
-        value = _text(value)
-        if value and _balanced(value):
+        value = _written(name, value)
+        if value:
             fields[name] = value
             origin[name] = src
 
@@ -586,8 +609,8 @@ def web_fields(meta: dict, fills: dict, *, url: str | None = None) -> dict:
     out: dict[str, str] = {}
 
     def put(name, value):
-        value = _text(value)
-        if value and _balanced(value):
+        value = _written(name, value)
+        if value:
             out[name] = value
 
     put("title", meta.get("title") or fills.get("title"))

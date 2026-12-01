@@ -325,7 +325,7 @@ def test_crossref_without_title_is_source_only():
 def test_crossref_html_title_is_cleaned_and_matches():
     cr = n("crossref", crossref(title="<i>Leviathan</i> &amp; Trust",
                                 container="Journal of <b>Ethics</b>"))
-    assert cr["title"] == "Leviathan \\& Trust"
+    assert cr["title"] == "Leviathan & Trust"
     assert cr["venue"] == "Journal of Ethics"
     src = n("s2", s2(title="Leviathan & Trust"))
     assert bb.identity_outcome(src, cr)[0] == "matched"
@@ -347,8 +347,9 @@ def test_online_first_years_one_apart_match_and_take_the_later():
 def test_online_first_needs_the_surname():
     src = n("s2", s2(year=2020, authors=("John Doe",)))
     assert bb.identity_outcome(src, n("crossref", crossref(year="2019")))[0] == "conflict"
+    # no surname to compare: kept on its own record (fix round 2), not matched
     src = n("s2", s2(year=2020, authors=()))
-    assert bb.identity_outcome(src, n("crossref", crossref(year="2019")))[0] == "conflict"
+    assert bb.identity_outcome(src, n("crossref", crossref(year="2019")))[0] == "source_only"
 
 
 def test_reissue_rule_never_moves_a_later_source_year():
@@ -639,4 +640,62 @@ def test_built_entries_validate(tmp_path):
         texts.append(bb.entry_text(typ, bb.derive_key(fields, set()) + str(i), fields))
     p = tmp_path / "x.bib"
     p.write_text("\n".join(texts), encoding="utf-8")
+    assert bib_validator.validate_bib(p) == {"valid": True, "errors": []}
+
+
+# --- fix round 2 ----------------------------------------------------------------------
+
+def _editor_only_chapter(year):
+    return n("crossref", crossref(title="Trust and Antitrust", authors=(),
+                                  editors=(("Faulkner", "Paul"),), typ="incollection",
+                                  container="Moral Prejudices", year=year,
+                                  publisher="Harvard University Press"))
+
+
+def test_year_differs_and_no_comparable_surname_is_source_only():
+    # reprint shape: Baier 1986 vs an editor-only CrossRef chapter 1994
+    src = n("s2", s2(title="Trust and Antitrust", authors=("Annette Baier",), year=1986))
+    out, detail = bb.identity_outcome(src, _editor_only_chapter("1994"))
+    assert out == "source_only" and "1986" in detail and "1994" in detail
+    # online-first shape: Roe 2018 vs editor-only chapter 2017
+    src = n("s2", s2(title="Trust and Antitrust", authors=("Jane Roe",), year=2018))
+    assert bb.identity_outcome(src, _editor_only_chapter("2017"))[0] == "source_only"
+
+
+def test_year_differs_with_another_title_is_still_conflict():
+    src = n("s2", s2(title="Something Else Entirely", authors=("Annette Baier",), year=1986))
+    assert bb.identity_outcome(src, _editor_only_chapter("1994"))[0] == "conflict"
+
+
+def test_source_only_title_is_escaped():
+    _, fields, _ = bb.build_fields(n("s2", s2(title="Trust & Risk: 50% #1", doi=None)), None, [])
+    assert fields["title"] == "Trust \\& Risk: 50\\% \\#1"
+    assert fields["journal"] == "Ethics"
+
+
+def test_escaping_is_idempotent_and_spares_identifiers():
+    _, fields, _ = bb.build_fields(n("s2", s2(title="A \\& B", doi="10.1000/a%2Fb#c")), None, [])
+    assert fields["title"] == "A \\& B"
+    assert fields["doi"] == "10.1000/a%2fb#c"
+    f = bb.web_fields({"title": "Q&A", "authors": ["AT&T Labs"], "date": "2020"}, {},
+                      url="https://x.org/a?b=1%20c#frag")
+    assert f["title"] == "Q\\&A" and f["author"] == "AT\\&T Labs"
+    assert f["url"] == "https://x.org/a?b=1%20c#frag"
+
+
+def test_fuller_source_title_via_subtitle_is_escaped():
+    src = n("s2", s2(title="On the Nature of Trust: Risk & Reward"))
+    cr = n("crossref", crossref())
+    assert bb.identity_outcome(src, cr)[0] == "matched"
+    _, fields, srcs = bb.build_fields(src, cr, [])
+    assert fields["title"] == "On the Nature of Trust: Risk \\& Reward" and srcs["title"] == "s2"
+
+
+def test_escaped_entry_round_trips(tmp_path):
+    typ, fields, _ = bb.build_fields(n("s2", s2(title="Trust & Risk: 50% #1", doi=None)), None, [])
+    text = bb.entry_text(typ, "doe2019trust", fields)
+    assert bib_fields.parse_entry_fields(text) == fields
+    assert parse_string(text, "bibtex").entries["doe2019trust"].fields["title"] == fields["title"]
+    p = tmp_path / "x.bib"
+    p.write_text(text, encoding="utf-8")
     assert bib_validator.validate_bib(p) == {"valid": True, "errors": []}
