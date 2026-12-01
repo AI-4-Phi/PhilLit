@@ -76,6 +76,7 @@ The `domain-literature-researcher` subagent uses the `philosophy-research` skill
 | `fetch_web.py` | Research-time web-source capture behind the EVIDENCE-WEB gate; refuses the excluded encyclopedia hosts (SEP + mirrors, IEP, NDPR, PhilPapers) | Direct fetch |
 | `brave_search.py` | Web search fallback | Brave Search |
 | `search_cache.py` | Search result caching | — |
+| `cache_root.py` | The one owner of the cache folder (`PHILLIT_CACHE_DIR`): pipeline locks, search cache, rate-limit locks, PDF index | — |
 | `rate_limiter.py` | Shared rate limiting | — |
 | `output.py` | Shared output utilities | — |
 | `s2_formatters.py` | Shared S2 formatters/constants | — |
@@ -242,6 +243,7 @@ hooks/
 ├── setup-environment.sh                  # Session bootstrap: bridge PHILLIT_ROOT/PHILLIT_UV (and PHILLIT_ACTIVE inside a workspace) into CLAUDE_ENV_FILE
 ├── fast_gate.sh                          # Shell pre-filter for per-call gates: .phillit marker + stdin needle before uv starts
 ├── subagent_stop_bib.sh                  # Validate researcher BibTeX and clean its metadata when a researcher stops
+├── researcher_bibs.py                    # Names the stopping researcher's own bibs from its transcript (used by subagent_stop_bib.sh)
 ├── validate_bib_write.py                 # Validate .bib files as they are written and edited
 ├── block_background_bash.py              # Block run_in_background in subagents
 ├── block_ledger_write.py                 # Refuse file-tool writes to the attestation ledgers and to the pipeline's records, state and journal
