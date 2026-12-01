@@ -370,7 +370,7 @@ def test_writer_count_alone_is_not_a_source_check():
     assert pb.validate_report("writer", r)           # 2 claimed, 0 lines
     r = copy.deepcopy(REPORTS["writer"])
     r["claims_checked"] = 5
-    assert pb.validate_report("writer", r)           # count differs from lines
+    assert pb.validate_report("writer", r)           # more claims than lines
     r = copy.deepcopy(REPORTS["writer"])
     r["support_lines"] = ["no separators here", 'a | b | "c"']
     assert pb.validate_report("writer", r)           # not in the line shape
@@ -616,3 +616,10 @@ def test_retry_notes_are_plain_sentences():
     for note in (pb.RETRY_NOTE, pb.BROADEN_NOTE, pb.SUPPORT_LINES_NOTE):
         assert note.endswith(".") and "\n" not in note
         assert "CRITICAL" not in note
+
+
+def test_more_support_lines_than_claims_is_accepted():
+    """PL-64: 38 lines for 36 claims is more evidence, not a missing check."""
+    r = copy.deepcopy(REPORTS["writer"])
+    r["claims_checked"] = 1                         # 2 lines, 1 claim
+    assert pb.validate_report("writer", r) == []

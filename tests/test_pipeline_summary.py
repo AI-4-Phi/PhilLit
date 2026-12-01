@@ -653,3 +653,19 @@ def test_digest_cut_and_narrowed_wording(tmp_path):
     data["sections"][0]["narrowed"] = ["a", "b", "c"]
     digest = sm.render_digest(data, "x")
     assert "Writers narrowed 3 claims (see Sections)." in digest and "cut 0" not in digest
+
+
+def test_a_failed_agent_shows_its_last_rejection_reason(tmp_path):
+    """PL-64: the journal's unit_rejected reason is the cause, so the summary
+    shows it verbatim instead of "cause unknown"."""
+    ctx = make_ctx(tmp_path)
+    write_json(ctx, f"{PIPE}/outline.json", {"sections": [{"n": 4, "heading": "H", "bib_files": []}]})
+    ctx.store.save_state({"attempts": {"write-4": 2}})
+    ctx.store.journal("unit_rejected", unit="write-4", attempt="write-4-1", reason="first reason")
+    ctx.store.journal("unit_rejected", unit="write-4", attempt="write-4-2",
+                      reason="claims_checked is 41 but support_lines has only 40 lines")
+    _data, md = sm.compose_summary(ctx, outcome="blocked", reason="write-4 failed")
+    assert f"write-4: {sm.AGENT_REJECTED}(attempts: 2); {sm.CONTINUE_SENTENCE}" in md
+    assert "```\nclaims_checked is 41 but support_lines has only 40 lines\n```" in md
+    assert "first reason" not in md
+    assert sm.AGENT_FAILED not in md

@@ -21,7 +21,8 @@ Rules:
   ``CONTINUE_SENTENCE``. The opening lines for named works below
   ``EVIDENCE-ABSTRACT`` come next (first, in a ready summary).
 - An agent unit that used every attempt without a valid report is described
-  as ``AGENT_FAILED``; the summary never guesses why.
+  by the journal's last ``unit_rejected`` reason for it, verbatim, when there
+  is one, else as ``AGENT_FAILED``; the summary never guesses why.
 - Paths that Deliver moves are read where they are now: the original path,
   else ``pipeline_steps.relocated`` (imported lazily, with the same mapping
   as a fallback).
@@ -58,6 +59,7 @@ from pipeline_store import PIPELINE_DIR, StoreError  # noqa: E402
 
 CONTINUE_SENTENCE = "Starting the review again continues it."
 AGENT_FAILED = "agent failed; cause unknown; starting the review again continues it"
+AGENT_REJECTED = "agent failed; its last report was rejected: "
 NAMED_WORK_RISK = ("the review did not verify what it argues, so any conclusion "
                    "that depends on it needs your check against the text.")
 OVERRIDE_TAG = " [user-requested override]"
@@ -380,7 +382,28 @@ def _quotes_summary_line(ctx, check: dict) -> str | None:
     return None
 
 
+def _last_rejections(ctx) -> dict:
+    """``{unit: reason}``: the last ``unit_rejected`` reason the journal
+    holds for each unit (PL-64: a failed writer read "cause unknown" while
+    the journal named the exact reason). Unreadable lines are skipped."""
+    out: dict = {}
+    try:
+        text = ctx.store.journal_path.read_text(encoding="utf-8")
+    except (OSError, AttributeError):
+        return out
+    for line in text.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(ev, dict) and ev.get("event") == "unit_rejected"
+                and isinstance(ev.get("unit"), str) and isinstance(ev.get("reason"), str)):
+            out[ev["unit"]] = ev["reason"]
+    return out
+
+
 def _agents(ctx, state: dict) -> dict:
+    rejections = _last_rejections(ctx)
     roles: dict = {}
     failed, unfinished = [], []
     broadened = set(state.get("broadened") or [])
@@ -398,7 +421,8 @@ def _agents(ctx, state: dict) -> dict:
             roles[role]["retried"].append({"unit": unit, "attempts": n, "accepted": accepted})
         if not accepted:
             limit = MAX_ATTEMPTS + (1 if unit in broadened else 0)
-            (failed if n >= limit else unfinished).append({"unit": unit, "attempts": n})
+            (failed if n >= limit else unfinished).append(
+                {"unit": unit, "attempts": n, "rejected": rejections.get(unit)})
     try:
         restarts = int(state.get("worker_restarts", 0) or 0)
     except (TypeError, ValueError):
@@ -826,7 +850,12 @@ def _md_agents(data: dict) -> list[str]:
     a = data["agents"]
     parts = []
     for row in a["failed"]:
-        parts.append(f"{row['unit']}: {AGENT_FAILED} (attempts: {row['attempts']}).")
+        if row.get("rejected"):
+            parts.append(f"{row['unit']}: {AGENT_REJECTED}(attempts: {row['attempts']}); "
+                         f"{CONTINUE_SENTENCE}")
+            parts.append(_fence(row["rejected"]))
+        else:
+            parts.append(f"{row['unit']}: {AGENT_FAILED} (attempts: {row['attempts']}).")
     for row in a["unfinished"]:
         parts.append(f"{row['unit']}: no valid report yet (attempts: {row['attempts']}).")
     for role in sorted(a["roles"]):
