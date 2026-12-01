@@ -263,13 +263,35 @@ def remove_incomplete_flag(entry: str) -> str:
     return _rewrite_keywords(entry, _strip_tokens)
 
 
+def _has_verified_fulltext(entry: str) -> bool:
+    """The barrier stamped this copy EVIDENCE-FULLTEXT and it names its text
+    (see merge_entries, rule 0)."""
+    tokens = {t.strip() for t in _extract_keywords_value(entry).split(",")}
+    return "EVIDENCE-FULLTEXT" in tokens and bool(_extract_fulltext_file_value(entry))
+
+
 def merge_entries(entry1: str, entry2: str) -> tuple[str, str, int]:
     """
     Merge duplicate entries, preferring one with abstract and higher importance.
 
     Priority:
+    0. Entry with a verified full text (if only one has it; PL-58)
     1. Entry with abstract (if only one has it)
     2. Entry with higher importance (if both have or lack abstract)
+
+    Rule 0 exists because an EVIDENCE-FULLTEXT grant is bound to the
+    identity the barrier verified (DOI, title, authors, year): a survivor
+    with another identity -- the arXiv copy of a book chapter, or a DOI where
+    the full-text copy had none -- cannot keep it, and the re-stamp reports
+    `[FULLTEXT-LOST] ...: identity changed`. The abstract rule alone lost
+    two full texts that way in one run (ai-and-the-future-state, 2026-11-30).
+    "Verified full text" is the barrier's own stamp: the EVIDENCE-FULLTEXT
+    token in keywords AND a `fulltext_file` field. The field alone is not
+    enough, since a merge chain copies it up onto an earlier survivor that
+    was never verified against that text. Nothing here grants the tier: the
+    re-stamp re-verifies it. The losing copy's abstract is not carried: the
+    writers read the domain bibs before Build, and the tier, not the
+    abstract, decides what prose may claim.
 
     Returns:
         Tuple of (merged_entry, merge_reason, winner) where winner is 1 or 2.
@@ -278,11 +300,22 @@ def merge_entries(entry1: str, entry2: str) -> tuple[str, str, int]:
     has_abstract_2 = has_abstract(entry2)
     importance_1 = parse_importance(entry1)
     importance_2 = parse_importance(entry2)
+    fulltext_1 = _has_verified_fulltext(entry1)
+    fulltext_2 = _has_verified_fulltext(entry2)
 
     reason = ""
     winner = 1
 
-    if has_abstract_2 and not has_abstract_1:
+    if fulltext_1 != fulltext_2:
+        winner = 1 if fulltext_1 else 2
+        base = entry1 if fulltext_1 else entry2
+        other = importance_2 if fulltext_1 else importance_1
+        mine = importance_1 if fulltext_1 else importance_2
+        reason = "kept entry with verified full text"
+        if IMPORTANCE_ORDER.get(other, 0) > IMPORTANCE_ORDER.get(mine, 0):
+            base = upgrade_importance(base, other)
+            reason += f", upgraded to {other}"
+    elif has_abstract_2 and not has_abstract_1:
         base = entry2
         winner = 2
         reason = "preferred entry with abstract"
