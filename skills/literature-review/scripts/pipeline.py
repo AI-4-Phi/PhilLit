@@ -428,6 +428,24 @@ STEP_TIMEOUT_MARGIN = 80
 # and still does not raise the Bash tool's limit (the docs say where it goes).
 BASH_MAX_ENV = "BASH_MAX_TIMEOUT_MS"
 BASH_MAX_DEFAULT_MS = 600_000
+# Call-bound hosts (PL-55). Where the worker dies with the Bash call that
+# started it (Claude Code's Linux sandbox), a step must not start unless it
+# fits the rest of the call, and the long steps bound their network passes by
+# the call's end. ``call_bound`` decides: PHILLIT_CALL_BOUND=1/0 forces it;
+# unset, it holds on Linux when the CLI marked the command sandboxed
+# (``SANDBOX_RUNTIME=1``, set by Claude Code 2.1.333 for every sandboxed
+# Bash command). Not call-bound, nothing below applies.
+CALL_BOUND_ENV = "PHILLIT_CALL_BOUND"
+# Seconds of the call a step needs left to start, measured over 11 local run
+# journals (2026-12-01): barrier max 393 s, gaps max 139 s, every other step
+# 6 s or less.
+STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0}
+STEP_FLOOR_DEFAULT = 30.0
+# The long steps get ``--until`` = the call's end minus this.
+UNTIL_MARGIN = 30.0
+# The least wait ``start`` accepts on a call-bound host: the barrier's floor
+# plus the margin, so the barrier fits a fresh call.
+CALL_BOUND_MIN_WAIT = 450
 EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
                     "intermediate_files/pipeline/steps/")
 SUPERSEDED = {"action": "superseded"}
@@ -1037,8 +1055,8 @@ def default_steps() -> dict[str, Callable]:
     """Step name -> ``(ctx, args) -> StepResult``. Tests replace entries."""
     st, fin = pipeline_steps, pipeline_finish
     return {
-        "gaps": lambda ctx, a: st.step_gaps(ctx, a["n_domains"]),
-        "barrier": lambda ctx, a: st.step_barrier(ctx, a["n_domains"]),
+        "gaps": lambda ctx, a: st.step_gaps(ctx, a["n_domains"], until=a.get("until")),
+        "barrier": lambda ctx, a: st.step_barrier(ctx, a["n_domains"], until=a.get("until")),
         "overrides": lambda ctx, a: st.step_overrides(ctx),
         "build": lambda ctx, a: st.step_build(ctx, a["title"]),
         "refs": lambda ctx, a: st.step_refs(ctx, a["n"]),
@@ -1057,8 +1075,11 @@ _BLOCK_ON_FAILURE = ("overrides", "build", "refs", "split", "cleanup", "render",
 
 
 def _step_args(ctx, state: dict, facts: Facts, step: str) -> dict:
+    ends = _call_ends_at(state)
     args: dict = {"n_domains": len(facts.domains), "title": review_title(ctx),
-                  "round": facts.assemble_ok_rounds}
+                  "round": facts.assemble_ok_rounds,
+                  "until": (ends - UNTIL_MARGIN
+                            if ends is not None and call_bound() else None)}
     if step in ("refs", "check"):
         counts = state.setdefault("step_counts", {})
         counts[step] = _int(counts.get(step)) + 1
@@ -1256,6 +1277,20 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
                 state["worker_active"] = False
                 store.save_state(state)
                 return
+            ends = _call_ends_at(state)
+            if ends is not None and call_bound():
+                left = ends - time.time()
+                if left < STEP_FLOOR.get(d.step, STEP_FLOOR_DEFAULT):
+                    # Yield: this step would not fit the rest of the call, and
+                    # a worker killed mid-step counts as a restart. A clean
+                    # exit with worker_active cleared is none; the next call
+                    # starts a fresh worker with its whole wait ahead.
+                    state["worker_active"] = False
+                    state["yielded_at"] = ends
+                    store.journal("yield", step=d.step, left=round(left, 1))
+                    store.save_state(state)
+                    write_progress(ctx, state)
+                    return
             step = last_run = d.step
             args = _step_args(ctx, state, facts, step)
             store.journal("stage", step=step, phase=d.phase)
@@ -1639,12 +1674,26 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
         timeout = stored_next_wait(state)
     # The wait counts from the call's start, so the spawn below is inside it.
     deadline = time.monotonic() + timeout
+    # When this call ends, for a call-bound worker's floors and --until
+    # (PL-55). Written before any spawn, so the worker reads this call's end.
+    ends = time.time() + timeout
+    with store.state_lock():
+        s0 = store.load_state()
+        if s0.get("owner") == run_id:
+            s0["call_ends_at"] = ends
+            store.save_state(s0)
+
+    def yielded(s: dict) -> bool:
+        """The worker yielded for this call: it needs a fresh call."""
+        return s.get("yielded_at") == ends
 
     def may_spawn(s: dict) -> bool:
         """Asked by ensure_worker under the state lock, before it spawns or
         opens the worker log: still this run's, with work for a worker, and
         no publish has begun."""
         if s.get("owner") != run_id or s.get("ready_to_publish") or s.get("done"):
+            return False
+        if yielded(s):
             return False
         if not workdir.is_dir():
             return False
@@ -1674,7 +1723,7 @@ def cmd_next(workdir, run_id: str, settled: int | None, *, ensure: Callable | No
         action = s.get("action")
         if s.get("ready_to_publish") and not pipeline_worker.worker_running(workdir):
             return True
-        return (s.get("owner") != run_id or bool(s.get("done"))
+        return (s.get("owner") != run_id or bool(s.get("done")) or yielded(s)
                 or (_int(s.get("next_id")), bool(s.get("ready_to_publish"))) != before
                 or (isinstance(action, dict) and not action.get("settled")))
 
@@ -1737,6 +1786,23 @@ def bash_max_ms() -> int:
     raw = os.environ.get(BASH_MAX_ENV, "").strip()
     ok = raw.isascii() and raw.isdigit() and int(raw) > 0
     return int(raw) if ok else BASH_MAX_DEFAULT_MS
+
+
+def call_bound(env=None) -> bool:
+    """Does the worker die with the Bash call that started it? See
+    CALL_BOUND_ENV. Read per call, after ``.env`` loads."""
+    env = os.environ if env is None else env
+    raw = (env.get(CALL_BOUND_ENV) or "").strip()
+    if raw in ("0", "1"):
+        return raw == "1"
+    return sys.platform.startswith("linux") and env.get("SANDBOX_RUNTIME") == "1"
+
+
+def _call_ends_at(state: dict) -> float | None:
+    value = state.get("call_ends_at")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
 
 
 def stored_next_wait(state: dict) -> float:
@@ -1919,6 +1985,10 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     wait, wait_error = next_wait_setting()
     if wait_error:
         return _refused(wait_error)
+    if call_bound() and wait < CALL_BOUND_MIN_WAIT:
+        return _refused(f"{NEXT_WAIT_ENV}={int(wait)} is below {CALL_BOUND_MIN_WAIT} s: on a "
+                        "host where the worker ends with each call, the evidence barrier "
+                        "needs a call that long")
     if step_timeout_ms(wait) > bash_max_ms():
         return _refused(f"{NEXT_WAIT_ENV}={int(wait)} needs a Bash timeout of "
                         f"{step_timeout_ms(wait)} ms, above the Bash tool's maximum of "

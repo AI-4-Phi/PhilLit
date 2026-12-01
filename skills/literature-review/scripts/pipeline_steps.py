@@ -198,7 +198,12 @@ def _verbatim(rc: int, out: str, err: str) -> str:
 # ----------------------------------------------------------------------- gaps
 
 
-def step_gaps(ctx: Ctx, n_domains: int) -> StepResult:
+def _until_args(until: float | None) -> list[str]:
+    """``--until EPOCH`` for a call-bound worker (pipeline.py, PL-55)."""
+    return [] if until is None else ["--until", f"{until:.3f}"]
+
+
+def step_gaps(ctx: Ctx, n_domains: int, until: float | None = None) -> StepResult:
     """``acquire_fulltext.py W --gaps --domains N``. Never blocks: a crash or a
     hard-limit stop is recorded with its verbatim output and the run goes on
     to the barrier, as the skill-driven review did."""
@@ -207,7 +212,7 @@ def step_gaps(ctx: Ctx, n_domains: int) -> StepResult:
     bibs = _domain_bibs(n_domains)
     inputs = manifest(ctx.workdir, bibs)
     argv = [str(ctx.scripts / "acquire_fulltext.py"), str(ctx.workdir),
-            "--gaps", "--domains", str(n_domains)]
+            "--gaps", "--domains", str(n_domains), *_until_args(until)]
     rc, out, err = ctx.run(unit, argv)
     parsed = pipeline_parse.parse_gaps(rc, out, err)
     lines = dict(parsed.get("lines") or {})
@@ -252,7 +257,7 @@ def _report_extract(report: dict | None) -> dict:
     return out
 
 
-def step_barrier(ctx: Ctx, n_domains: int) -> StepResult:
+def step_barrier(ctx: Ctx, n_domains: int, until: float | None = None) -> StepResult:
     """``evidence_barrier.py W --domains N``. A nonzero exit blocks, with the
     summary's ``error`` line verbatim; exit 0 with output the parser does not
     accept is a crash, which blocks too; ``degraded`` passes with
@@ -268,7 +273,7 @@ def step_barrier(ctx: Ctx, n_domains: int) -> StepResult:
     ]
     inputs = manifest(ctx.workdir, read_only)
     argv = [str(ctx.scripts / "evidence_barrier.py"), str(ctx.workdir),
-            "--domains", str(n_domains)]
+            "--domains", str(n_domains), *_until_args(until)]
     rc, out, err = ctx.run(unit, argv)
     parsed = pipeline_parse.parse_barrier(rc, out, err)
     lines = dict(parsed.get("lines") or {})
