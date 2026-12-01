@@ -1,10 +1,10 @@
 ---
 id: PL-64
 title: A writer's support-line count blocks a review it should not
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-01T09:53:18Z'
-updated_date: '2026-12-01T13:49:25Z'
+updated_date: '2026-12-01T14:54:09Z'
 labels:
   - agents
 dependencies: []

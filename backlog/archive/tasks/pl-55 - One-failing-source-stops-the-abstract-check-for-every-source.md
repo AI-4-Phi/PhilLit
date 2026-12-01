@@ -1,10 +1,10 @@
 ---
 id: PL-55
 title: One failing source stops the abstract check for every source
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-26T13:22:00Z'
-updated_date: '2026-12-01T13:49:41Z'
+updated_date: '2026-12-01T14:54:09Z'
 labels:
   - barrier
 dependencies: []
