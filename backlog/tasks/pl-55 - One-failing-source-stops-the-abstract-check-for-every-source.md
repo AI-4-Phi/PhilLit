@@ -1,10 +1,10 @@
 ---
 id: PL-55
 title: One failing source stops the abstract check for every source
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-26T13:22:00Z'
-updated_date: '2026-11-30T13:01:00Z'
+updated_date: '2026-12-01T13:49:41Z'
 labels:
   - barrier
 dependencies: []
@@ -27,4 +27,6 @@ Scope: count consecutive failures per source, so that a dead source stops only i
 2026-11-27: stays open. Directions to consider: fail gracefully per source (one source's outage must not demote works that other sources can attest), or at least retry with exponential backoff before the breaker trips.
 
 2026-11-30: a second way the check ends early, without the breaker. In the run `~/phillit-runs/my-test/reviews/ai-and-the-future-state` only 1 probe failed (the breaker needs 3 in a row), yet 163 of 266 candidates ended at `corroboration_deadline`: the 300 s run ceiling (`CORROBORATION_RUN_CEILING_SECONDS`) cut a slow pass. Within the same 300 s, `wf-t3-noadv` made 203 Semantic Scholar probes and this run 62; two 30 s CORE timeouts explain part of it, and the logs carry no timestamps for the rest. The keys were set. Two follow-ups: (1) the ceiling's rationale (fit SKILL.md's 600 s Bash limit) does not hold in the workflow, where the detached worker runs the barrier, so the bound can be revisited; (2) `pipeline_summary.py` advises checking credentials whenever any probe failed, which was wrong here with a single failure.
+
+2026-12-01: built on branch pl55-corroboration: per-source breaker (SourceHealth), run-summary key advice only for a stopped source, ceiling 1,200 s on hosts that are not call-bound, and a call-bound mode for hosts whose worker dies with each next call (floors, yield, --until, barrier write plan). Not built: re-running the barrier on transport failures. The per-source breaker leaves an outage only the entries no live source can confirm, and an immediate re-run would meet the same outage. Slicing with a cache was specified, reviewed and dropped: it weakens the forgery defence. It comes back only if phillit-service's long-wait measurement fails.
 <!-- SECTION:NOTES:END -->

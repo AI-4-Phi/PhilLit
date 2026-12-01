@@ -3,9 +3,10 @@ id: PL-58
 title: >-
   Dedupe ignores the evidence tier, so a full-text copy loses to an abstract
   copy
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-30T13:01:00Z'
+updated_date: '2026-12-01T13:49:25Z'
 labels: []
 dependencies: []
 type: bug
