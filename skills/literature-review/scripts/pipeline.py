@@ -30,6 +30,9 @@ maintain them):
   terminal: it carries failures that ``Facts`` cannot see (the worker restart
   cap, a crashed build, references or deliver step, a split that wrote
   nothing, a publish refusal). A new ``start`` must clear it to resume.
+  ``"continuable": False`` marks a publish refusal a new start meets again
+  (``pipeline_finish.restart_clears``): the summary then gives the way out
+  instead of saying that starting again continues the review.
 
 Every key may be missing; ``decide`` reads them with defaults.
 
@@ -1687,6 +1690,10 @@ def _publish(workdir: Path, state: dict, publish: Callable | None, run_id: str) 
             if s.get("owner") == state.get("owner"):
                 s["done"] = {"status": "blocked", "reason": f"Publish refused: {reason}",
                              "phase": "Publish"}
+                if not pipeline_finish.restart_clears(res.get("blocking") or []):
+                    # A new start meets the same refusal: the summary must
+                    # not promise that it continues the review (PL-60).
+                    s["done"]["continuable"] = False
                 s["ready_to_publish"] = False
                 store.save_state(s)
                 pipeline_finish.step_summary(ctx, outcome="blocked",

@@ -543,6 +543,29 @@ def test_digest_blocked_opens_with_reason_and_continue_sentence(tmp_path):
     assert first == f"Blocked: 2 blocking findings remain. {sm.CONTINUE_SENTENCE}"
 
 
+def test_a_dead_end_block_names_the_way_out_instead_of_a_restart(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    reason = "Publish refused: the plugin's checks changed"
+    ctx.store.save_state({**ctx.store.load_state(), "done": {
+        "status": "blocked", "reason": reason, "phase": "Publish", "continuable": False}})
+    data, md = sm.compose_summary(ctx, outcome="blocked", reason=reason)
+    assert data["continuable"] is False
+    assert md.split("\n\n")[2] == sm.DEAD_END_SENTENCE
+    assert sm.CONTINUE_SENTENCE not in md
+    first = sm.render_digest(data, "x").splitlines()[0]
+    assert first == f"Blocked: {reason} {sm.DEAD_END_SENTENCE}"
+
+
+def test_a_stopped_run_is_always_continuable(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.save_state({**ctx.store.load_state(), "done": {
+        "status": "blocked", "reason": "r", "continuable": False}})
+    data, md = sm.compose_summary(ctx, outcome="stopped", reason="r")
+    assert data["continuable"] is True and sm.CONTINUE_SENTENCE in md
+
+
 def test_digest_abstract_cut_sentence_is_the_full_reports(tmp_path):
     ctx = make_ctx(tmp_path)
     build_rich(ctx)

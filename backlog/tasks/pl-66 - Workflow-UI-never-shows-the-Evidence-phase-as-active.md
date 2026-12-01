@@ -1,0 +1,18 @@
+---
+id: PL-66
+title: Workflow UI never shows the Evidence phase as active
+status: To Do
+assignee: []
+created_date: '2026-12-01T21:09:53Z'
+labels:
+  - workflow
+dependencies: []
+priority: low
+ordinal: 10000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+**Why:** `workflows/review-pipeline.js` calls `phase(reply.phase)` only when a `next` reply arrives, so the deterministic stretch after the researchers (gaps and barrier, measured 247 s on the service box, review 9fdbd8ec69064872) runs inside a step-runner call still labelled Research. The Workflow UI lists Evidence but never shows it active, and a host that maps phases to status says nothing for those minutes (the service worked around it on its side). Fix direction: the reply before a worker stretch names the phase the worker will run next, so the script can set it before the step-runner call. Accuracy is unaffected; this is status only.
+<!-- SECTION:DESCRIPTION:END -->

@@ -58,6 +58,11 @@ import pipeline_briefs  # noqa: E402
 from pipeline_store import PIPELINE_DIR, StoreError  # noqa: E402
 
 CONTINUE_SENTENCE = "Starting the review again continues it."
+# For a block a new start meets again (``state["done"]["continuable"]`` is
+# False: a Publish refusal ``pipeline_finish.restart_clears`` cannot clear).
+DEAD_END_SENTENCE = ("Starting the review again does not continue it: Publish would refuse "
+                     "again. Abandon this review to keep its files (they move to reviews/), "
+                     "then start a new review.")
 AGENT_FAILED = "agent failed; cause unknown; starting the review again continues it"
 AGENT_REJECTED = "agent failed; its last report was rejected: "
 NAMED_WORK_RISK = ("the review did not verify what it argues, so any conclusion "
@@ -482,6 +487,8 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "name": ctx.name,
         "outcome": outcome,
         "reason": reason,
+        "continuable": not (outcome == "blocked" and isinstance(state.get("done"), dict)
+                            and state["done"].get("continuable") is False),
         "revision": None if revision is None else {"of": revision.get("of"),
                                                    "note": revision.get("note")},
         "named_works": _named_works(ctx, remaps),
@@ -882,6 +889,11 @@ def _md_agents(data: dict) -> list[str]:
     return parts
 
 
+def _next_sentence(data: dict) -> str:
+    """What starting the review again does, for a blocked or stopped run."""
+    return CONTINUE_SENTENCE if data.get("continuable", True) else DEAD_END_SENTENCE
+
+
 def render_markdown(data: dict) -> str:
     outcome, reason = data["outcome"], data["reason"]
     blocks = [f"# Run summary: {data['name']}"]
@@ -891,7 +903,7 @@ def render_markdown(data: dict) -> str:
         blocks.append(f"Revision of {source}: {rev.get('note') or ''}".rstrip())
     if outcome in ("blocked", "stopped"):
         word = "Blocked" if outcome == "blocked" else "Stopped"
-        blocks.append(f"{word}: {reason or 'no reason was recorded'}\n\n{CONTINUE_SENTENCE}")
+        blocks.append(f"{word}: {reason or 'no reason was recorded'}\n\n{_next_sentence(data)}")
     for o in data["named_works"]["below_abstract"]:
         blocks.append(f"{o['work']} ({', '.join(o['keys'])}, {o['tier']}): {NAMED_WORK_RISK}")
     if outcome == "ready":
@@ -937,7 +949,7 @@ def render_digest(data: dict, summary_rel: str) -> str:
         lines.append(f"Revision of {source}: {rev.get('note') or ''}".rstrip())
     if outcome in ("blocked", "stopped"):
         word = "Blocked" if outcome == "blocked" else "Stopped"
-        lines.append(f"{word}: {reason or 'no reason was recorded'} {CONTINUE_SENTENCE}")
+        lines.append(f"{word}: {reason or 'no reason was recorded'} {_next_sentence(data)}")
     else:
         lines.append("The review passed its checks.")
     for o in data["named_works"]["below_abstract"]:

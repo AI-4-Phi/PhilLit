@@ -102,7 +102,7 @@ The workflow's completion arrives as a later message. Then run `pipeline.py outc
 
 - If it names a `digest_path`, read that file and reproduce its content in full, without shortening, merging or rewording any line, then give the `summary_path` as the full report. The digest is built by rule from the pipeline's records: every kind of problem the full report holds has a line in it. Show the full report only when the user asks for it. If it names only a `summary_path` (a review summarized before digests existed), reproduce that file the same way and give its path.
 - `published`: the review is in `reviews/[name]/`. If the `publish` object names a `leftover` (a local folder it could not delete; it is collected later) or an `unproven` entry (a local folder whose ownership could not be proven; the review itself was delivered), mention it verbatim.
-- `blocked` or `stopped`: give the `reason`, and say that starting the skill again continues the review.
+- `blocked` or `stopped`: give the `reason`, and say that starting the skill again continues the review. Exception: with `"continuable": false`, say instead that starting again would meet the same refusal, and that the user can abandon the review to keep its files in `reviews/` and then start a new review.
 - Any other status (`running`, `waiting`, `not_published`, `unknown`): give the status and `reason` verbatim, and say that starting the skill again continues the review.
 
 Then add what the summary cannot know:

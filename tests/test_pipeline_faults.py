@@ -27,6 +27,7 @@ from pipeline_harness import (  # noqa: E402
     default_agents, fin, fixture, inline_ensure, journal, pb, pl, planner, play, ps, real_ctx,
     st, state, writer,
 )
+import pipeline_summary as sm  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -239,12 +240,17 @@ def test_an_edit_after_deliver_makes_publish_refuse(tmp_path):
     assert_not_published(r)
     assert planted in r.summary()
     assert ps.Store(r.w).read_record("summary")["result"]["outcome"] == "blocked"
+    # a new start meets the same refusal, so nothing promises it continues (PL-60)
+    assert ps.Store(r.w).load_state()["done"]["continuable"] is False
+    assert sm.DEAD_END_SENTENCE in r.summary() and sm.CONTINUE_SENTENCE not in r.summary()
 
     # Deliver has moved the files, so nothing re-checks the text: a new start
     # refuses again and still publishes nothing
     replies = r.drive(default_agents(), run=r.restart())
     assert replies[-1]["status"] == "blocked" and planted in replies[-1]["reason"]
     assert_not_published(r)
+    assert ps.Store(r.w).load_state()["done"]["continuable"] is False
+    assert sm.DEAD_END_SENTENCE in r.summary() and sm.CONTINUE_SENTENCE not in r.summary()
 
 
 # ------------------------------------------------------- 5., 6. writer units

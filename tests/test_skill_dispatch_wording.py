@@ -97,6 +97,7 @@ def test_the_completion_runs_outcome_and_shows_the_digest_whole():
                    "`not_published`", "`unknown`"):
         assert status in DONE, status
     assert DONE.count("starting the skill again continues the review") == 2
+    assert 'with `"continuable": false`, say instead that starting again would meet' in DONE
     assert "`leftover`" in DONE and "`unproven`" in DONE
 
 

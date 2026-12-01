@@ -183,7 +183,8 @@ def test_publish_ready_refuses_when_the_checker_code_changed(tmp_path):
     assert fin.publish_ready(ctx) == []
     lint = scripts / "lint_md.py"
     lint.write_text(lint.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
-    assert fin.publish_ready(ctx) == ["the checker code changed after the clean check"]
+    assert fin.publish_ready(ctx) == [fin.CHECKER_CHANGED]
+    assert not fin.restart_clears(fin.publish_ready(ctx))
 
 
 def test_publish_ready_needs_an_ok_render_record(tmp_path):
@@ -436,6 +437,36 @@ def test_reconcile_blocked(tmp_path):
     out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
     assert out["status"] == "blocked" and out["reason"] == "3 fix rounds"
     assert out["summary_path"] == (ctx.workdir / fin.RUN_SUMMARY_PATH).as_posix()
+
+
+def test_reconcile_names_a_block_a_new_start_cannot_clear(tmp_path):
+    ctx = make_ctx(tmp_path)
+    ctx.store.save_state({"done": {"status": "blocked", "reason": "Publish refused: x",
+                                   "continuable": False}})
+    out = fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
+    assert out["status"] == "blocked" and out["continuable"] is False
+
+
+def test_reconcile_a_continuable_block_has_no_continuable_key(tmp_path):
+    ctx = make_ctx(tmp_path)
+    ctx.store.save_state({"done": {"status": "blocked", "reason": "3 fix rounds"}})
+    assert "continuable" not in fin.reconcile_outcome(ctx.workspace, NAME, ctx.workdir, now=NOW)
+
+
+@pytest.mark.parametrize("reasons,clears", [
+    ([], True),
+    (["a pipeline worker is running for this review"], True),
+    (["Deliver is not finished: rendered_done is not set"], True),
+    (["no summary record for a ready run"], True),
+    (["the state file is unreadable: boom"], True),
+    ([fin.CHECKER_CHANGED], False),
+    (["literature-review-demo.md differs from the text the clean check read"], False),
+    (["no deliver-intent record: Deliver has not started from a clean check"], False),
+    (["literature-review-demo.docx changed after it was built"], False),
+    (["a pipeline worker is running for this review", fin.CHECKER_CHANGED], False),
+])
+def test_restart_clears_only_the_refusals_a_new_start_revisits(reasons, clears):
+    assert fin.restart_clears(reasons) is clears
 
 
 def test_reconcile_running(tmp_path, monkeypatch):
