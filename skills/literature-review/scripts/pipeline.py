@@ -1809,14 +1809,21 @@ def bash_max_ms() -> int:
     return int(raw) if ok else BASH_MAX_DEFAULT_MS
 
 
-def call_bound(env=None) -> bool:
-    """Does the worker die with the Bash call that started it? See
-    CALL_BOUND_ENV. Read per call, after ``.env`` loads."""
+def call_bound_mode(env=None) -> tuple[bool, str]:
+    """(call-bound?, why), for ``call_bound`` and for ``start``'s output."""
     env = os.environ if env is None else env
     raw = (env.get(CALL_BOUND_ENV) or "").strip()
     if raw in ("0", "1"):
-        return raw == "1"
-    return sys.platform.startswith("linux") and env.get("SANDBOX_RUNTIME") == "1"
+        return raw == "1", f"{CALL_BOUND_ENV}={raw}"
+    if sys.platform.startswith("linux") and env.get("SANDBOX_RUNTIME") == "1":
+        return True, "Linux with SANDBOX_RUNTIME=1"
+    return False, f"{CALL_BOUND_ENV} unset and no Linux sandbox"
+
+
+def call_bound(env=None) -> bool:
+    """Does the worker die with the Bash call that started it? See
+    CALL_BOUND_ENV. Read per call, after ``.env`` loads."""
+    return call_bound_mode(env)[0]
 
 
 def _call_ends_at(state: dict) -> float | None:
@@ -2006,7 +2013,8 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     wait, wait_error = next_wait_setting()
     if wait_error:
         return _refused(wait_error)
-    if call_bound() and wait < CALL_BOUND_MIN_WAIT:
+    bound, bound_why = call_bound_mode()
+    if bound and wait < CALL_BOUND_MIN_WAIT:
         return _refused(f"{NEXT_WAIT_ENV}={int(wait)} is below {CALL_BOUND_MIN_WAIT} s: on a "
                         "host where the worker ends with each call, the evidence barrier "
                         "needs a call that long")
@@ -2034,6 +2042,9 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
         run = init_run(w, ws, w.name, topic=topic, target_length=target_length, launch=launch)
     except PublishInProgress:
         return _refused(f"{PUBLISH_BUSY}; run pipeline.py outcome to see how it ended")
+    # Which mode the run took, and why, so a host's run shows it without
+    # reading the environment (PL-55).
+    Store(w).journal("call_mode", call_bound=bound, why=bound_why, next_wait=wait)
     script = Path(__file__).resolve().relative_to(PLUGIN_ROOT).as_posix()
     next_command = " ".join([launch["wrapper"], shlex.quote(script), "next",
                              shlex.quote(w.as_posix()), "--run", shlex.quote(run),
