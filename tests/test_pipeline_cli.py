@@ -124,7 +124,7 @@ def test_start_takes_the_wait_from_the_environment(ws, home):
     assert pl.stored_next_wait(state(w)) == 1500
 
 
-@pytest.mark.parametrize("bad", ["abc", "-5", "10", "99999", "1.5"])
+@pytest.mark.parametrize("bad", ["abc", "-5", "10", "99999", "1.5", "\u00b2", "\u0663\u0660\u0660"])
 def test_start_refuses_a_wait_out_of_range(ws, home, bad):
     w = ws / "reviews" / NAME
     data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,

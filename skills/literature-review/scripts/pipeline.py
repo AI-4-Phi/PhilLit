@@ -142,10 +142,15 @@ import pipeline_finish  # noqa: E402
 import pipeline_parse  # noqa: E402
 import pipeline_steps  # noqa: E402
 import pipeline_store  # noqa: E402
-import cache_root  # noqa: E402 - pipeline_store loads it from the philosophy-research scripts
 import pipeline_worker  # noqa: E402
 from assemble_review import _valid_title as title_rule  # noqa: E402
 from pipeline_store import PIPELINE_DIR, Store, StoreError, manifest, sha256_file  # noqa: E402
+
+_RESEARCH = str(_HERE.parent.parent / "philosophy-research" / "scripts")
+sys.path.insert(0, _RESEARCH)
+import cache_root  # noqa: E402 - the one owner of PHILLIT_CACHE_DIR
+
+sys.path.remove(_RESEARCH)
 
 MAX_ATTEMPTS = 2            # per agent unit
 THIN_BIB_ENTRIES = 5        # a domain bib with fewer entries gets one more, broadened, attempt
@@ -417,7 +422,10 @@ NEXT_WAIT_ENV = "PHILLIT_NEXT_WAIT"
 NEXT_WAIT_RANGE = (30, 7200)
 STEP_TIMEOUT_MARGIN = 80
 # The Bash tool's largest timeout: BASH_MAX_TIMEOUT_MS, else Claude Code's
-# standard 600 s. ``start`` refuses a wait whose timeout would exceed it.
+# standard 600 s. ``start`` refuses a wait whose timeout would exceed it. The
+# Bash tool reads the variable from Claude Code's environment only; ``start``
+# also sees the workspace .env, so a value set only there passes this check
+# and still does not raise the Bash tool's limit (the docs say where it goes).
 BASH_MAX_ENV = "BASH_MAX_TIMEOUT_MS"
 BASH_MAX_DEFAULT_MS = 600_000
 EXHAUSTED_REASON = ("the pipeline worker failed 3 times; see "
@@ -1710,7 +1718,7 @@ def next_wait_setting() -> tuple[float | None, str | None]:
     if not raw:
         return NEXT_WAIT, None
     lo, hi = NEXT_WAIT_RANGE
-    if not raw.isdigit() or not lo <= int(raw) <= hi:
+    if not (raw.isascii() and raw.isdigit()) or not lo <= int(raw) <= hi:
         return None, (f"{NEXT_WAIT_ENV} must be a whole number of seconds from {lo} "
                       f"to {hi}, not {raw!r}")
     return float(int(raw)), None
@@ -1724,7 +1732,8 @@ def step_timeout_ms(wait: float) -> int:
 def bash_max_ms() -> int:
     """The Bash tool's largest timeout, as the session sets it."""
     raw = os.environ.get(BASH_MAX_ENV, "").strip()
-    return int(raw) if raw.isdigit() and int(raw) > 0 else BASH_MAX_DEFAULT_MS
+    ok = raw.isascii() and raw.isdigit() and int(raw) > 0
+    return int(raw) if ok else BASH_MAX_DEFAULT_MS
 
 
 def stored_next_wait(state: dict) -> float:
@@ -1910,7 +1919,8 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     if step_timeout_ms(wait) > bash_max_ms():
         return _refused(f"{NEXT_WAIT_ENV}={int(wait)} needs a Bash timeout of "
                         f"{step_timeout_ms(wait)} ms, above the Bash tool's maximum of "
-                        f"{bash_max_ms()} ms; raise {BASH_MAX_ENV} to match")
+                        f"{bash_max_ms()} ms; raise {BASH_MAX_ENV} to match in Claude "
+                        f"Code's own environment (the shell or settings.json env, not .env)")
     root = cache_root.configured_root()
     if root is not None and not root.is_absolute():
         return _refused(f"{cache_root.ENV_VAR} must be an absolute path, not {str(root)!r}")
