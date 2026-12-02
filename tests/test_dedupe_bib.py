@@ -2598,3 +2598,66 @@ class TestStatusNoticeMerge:
     def test_status_notice_is_not_a_substantive_union_field(self):
         import dedupe_bib
         assert "status_notice" not in dedupe_bib._SUBSTANTIVE_FIELDS
+
+
+# --- PL-43: a shared DOI on two works whose title and first author differ ---
+
+CHEN = ("@article{chen2026supporting,\n  author = {Chen, Wei},\n"
+        "  title = {Supporting or Replacing Students'Reasoning? Cognitive Offloading in "
+        "AI-Assisted Proof Learning},\n  year = {2026},\n  doi = {10.1/jiang},\n"
+        "  keywords = {offloading, High}\n}")
+JIANG = ("@article{jiang2025aibased,\n  author = {Jiang, Li},\n"
+         "  title = {AI-based cognitive offloading by students in higher education: Factors "
+         "influencing cognitive delegation to AI},\n  year = {2025},\n  doi = {10.1/jiang},\n"
+         "  keywords = {offloading, Medium}\n}")
+
+
+@pytest.mark.parametrize("same_file", [True, False])
+def test_a_shared_doi_on_two_works_is_no_merge(tmp_path, capsys, same_file):
+    """Measured shape (run pl43-t1): Verify kept the S2 work Chen 2026 on its
+    own record, with its own DOI, which is CrossRef's DOI of Jiang 2025, a
+    work another entry holds. Same domain and across domains: both stay."""
+    if same_file:
+        (tmp_path / "a.bib").write_text(CHEN + "\n\n" + JIANG + "\n", encoding="utf-8")
+        inputs = [tmp_path / "a.bib"]
+    else:
+        (tmp_path / "a.bib").write_text(JIANG + "\n", encoding="utf-8")
+        (tmp_path / "b.bib").write_text(CHEN + "\n", encoding="utf-8")
+        inputs = [tmp_path / "a.bib", tmp_path / "b.bib"]
+    out = tmp_path / "out.bib"
+    assert deduplicate_bib(inputs, out) == []
+    text = out.read_text(encoding="utf-8")
+    assert "{chen2026supporting," in text and "{jiang2025aibased," in text
+    stdout = capsys.readouterr().out
+    assert "[KEY-REMAP]" not in stdout
+    assert "[DEDUPE-DOI-REFUSED]" in stdout and "share DOI 10.1/jiang" in stdout
+    assert "but title and first author differ: kept both" in stdout
+
+
+def test_a_shared_doi_with_one_title_and_two_author_spellings_merges(tmp_path):
+    a = ("@article{kassar2020powers,\n  author = {Kassar, Nadja El},\n"
+         "  title = {The Powers of Individual and Collective Intellectual Self-Trust},\n"
+         "  year = {2020},\n  doi = {10.1080/x},\n  keywords = {trust, High}\n}")
+    b = a.replace("kassar2020powers", "elkassar2021powers").replace(
+        "Kassar, Nadja El", "El Kassar, Nadja").replace("{2020}", "{2021}")
+    (tmp_path / "a.bib").write_text(a + "\n\n" + b + "\n", encoding="utf-8")
+    assert len(deduplicate_bib([tmp_path / "a.bib"], tmp_path / "out.bib")) == 1
+
+
+def test_a_shared_doi_with_a_subtitle_and_one_surname_merges(tmp_path):
+    a = ("@article{carter2020intellectual,\n  author = {Carter, J. Adam},\n"
+         "  title = {Intellectual Autonomy},\n  year = {2020},\n  doi = {10.1007/y},\n"
+         "  keywords = {autonomy, High}\n}")
+    b = a.replace("carter2020intellectual", "carter2017intellectual").replace(
+        "{Intellectual Autonomy}", "{Intellectual Autonomy: Epistemic Dependence and Enhancement}")
+    (tmp_path / "a.bib").write_text(a + "\n\n" + b + "\n", encoding="utf-8")
+    assert len(deduplicate_bib([tmp_path / "a.bib"], tmp_path / "out.bib")) == 1
+
+
+def test_a_refused_doi_merge_is_information_for_build():
+    sys.path.insert(0, str(SCRIPT_DIR))
+    import pipeline_parse
+    out = ("  [DEDUPE-DOI-REFUSED] 'chen2026supporting' and 'jiang2025aibased' share DOI "
+           "10.1/jiang but title and first author differ: kept both\n  No duplicates found\n")
+    res = pipeline_parse.parse_dedupe(0, out, "")
+    assert res["status"] == "ok" and res["removed"] == 0
