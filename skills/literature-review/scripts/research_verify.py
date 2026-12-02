@@ -12,7 +12,10 @@ exception, for web works only.
 Per API candidate (the lookup policy):
 
 * Hint: `paperId`, `arxivId` / `arxiv_id`, `openalex_id`, `core_id`, `doi`,
-  else `title` + `year` + first-author surname. In an SEP/IEP fetch output
+  else `title` + `year` + first-author surname. An integer `record` is an
+  index into the top-level `results`; a string is an identifier, searched in
+  `results` and then in each result's `citations` / `references` (where
+  `s2_citations.py` nests its chained works). In an SEP/IEP fetch output
   (`results[0].bibliography`), `record` is the line's index (or its exact
   `raw` text) and a parsed line (`confidence == "high"`) gives a title hint;
   an unparsed line (every IEP line) is an `insufficient_identity` drop.
@@ -96,7 +99,7 @@ from bib_identity import (DOI_SHAPE, ascii_variants,  # noqa: E402
 from pipeline_store import sha256_file  # noqa: E402
 from record_lookup import LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 3
+VERIFY_VERSION = 4
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -315,9 +318,16 @@ def _hint_from_record(rec: dict) -> dict:
 _ID_FIELDS = ("paperId", "openalex_id", "core_id", "arxivId", "arxiv_id", "id", "url")
 
 
+# s2_citations.py nests the chained works under its one result.
+_NESTED_LISTS = ("citations", "references")
+
+
 def _locate(results: list, ref):
-    """The pointed record: an index, or the first record one of whose
-    identifiers (or DOI) equals `ref`."""
+    """The pointed record: a top-level index, or the first record one of
+    whose identifiers (or DOI) equals `ref`, searched in the top-level
+    results first and then in each result's `citations` and `references`
+    lists (an `s2_citations.py` output, whose chained works a finder points
+    at by paperId)."""
     if isinstance(ref, bool):
         return None
     if isinstance(ref, int):
@@ -326,15 +336,26 @@ def _locate(results: list, ref):
         return None
     ref = ref.strip()
     ref_doi = _doi(ref)
-    for rec in results:
+
+    def match(rec) -> bool:
         if not isinstance(rec, dict):
-            continue
+            return False
         for f in _ID_FIELDS:
             v = rec.get(f)
             if v is not None and str(v).strip() == ref:
-                return rec
-        if ref_doi and _doi(rec.get("doi")) == ref_doi:
+                return True
+        return bool(ref_doi and _doi(rec.get("doi")) == ref_doi)
+
+    for rec in results:
+        if match(rec):
             return rec
+    for rec in results:
+        if not isinstance(rec, dict):
+            continue
+        for name in _NESTED_LISTS:
+            for sub in rec.get(name) or []:
+                if match(sub):
+                    return sub
     return None
 
 

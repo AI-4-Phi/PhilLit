@@ -58,15 +58,16 @@ Write it with the Write tool to the path the brief names (`intermediate_files/re
   "domain": 3,
   "candidates": [
     {"file": "intermediate_files/json/s2_3_q1.json", "record": 4, "stage": "academic", "why": "defends the reliabilist reading the domain's second key question asks about"},
-    {"file": "intermediate_files/json/openalex_3_q1.json", "record": "https://openalex.org/W2034567890", "stage": "academic", "why": "2023 reply to Smith's argument"},
+    {"file": "intermediate_files/json/openalex_3_q1.json", "record": "W2034567890", "stage": "academic", "why": "2023 reply to Smith's argument"},
     {"file": "intermediate_files/json/s2_3_bib1.json", "record": 0, "stage": "sep", "why": "cited in the SEP entry's section 2 as the origin of the view"},
+    {"file": "intermediate_files/json/cites_3_seed1.json", "record": "649def34f8be52c8b66281af98ae884c09aef38b", "stage": "chaining", "why": "cites the seed and extends its argument to testimony"},
     {"stage": "web", "url": "https://example.org/post", "capture": "web-q1.json", "why": "the working group's position paper the focus names"}
   ]
 }
 ```
 
 - **`file`** is the path from the working directory, starting `intermediate_files/json/`: no absolute path, no bare file name.
-- **`record`** says which result in that file is the work: its index in the file's `results` list as a JSON number (`4`, not `"4"`), or one of its identifiers as a string (`paperId`, `openalex_id`, `core_id`, `arxiv_id`, or its DOI). For an SEP or IEP fetch output, it is the index of the line in `results[0].bibliography`.
+- **`record`** says which result in that file is the work: its index in the file's `results` list as a JSON number (`4`, not `"4"`), or one of its identifiers as a string (`paperId`, `openalex_id` such as `W2034567890`, `core_id`, `arxiv_id`, or its DOI). For an SEP or IEP fetch output, it is the index of the line in `results[0].bibliography`. **For a chained work (Stage 4), it is always the work's `paperId` as a string**: a chain file has one result, the seed, with the chained works nested in its `citations` and `references` lists, so an index would point at the seed.
 - **`stage`** is where you found it: `sep` (SEP or IEP, Stage 1), `philpapers` (Stage 2), `academic` (Stage 3), `chaining` (Stage 4), `web` (Stage 5).
 - **`why`** is one line on why the work belongs in this domain.
 - A **web candidate** has `stage`, `url`, `capture` (the capture's bare file name in `research/captures-N/`) and `why`, and no `file` or `record`.
@@ -115,7 +116,7 @@ wait
 grep -m1 '"status"' "$JSON_DIR"/sep_N_entry-*.json "$JSON_DIR"/iep_N_entry-*.json 2>/dev/null || true
 ```
 
-- **The slug file `research/slugs-N.json`** lists every entry you chose, SEP and IEP, as `{"sep_entries": [...], "iep_entries": [...]}`. The pipeline fetches each listed entry again to attach encyclopedia context to the works that cite it, so list what you chose. If you found nothing worth fetching, write `{"sep_entries": [], "iep_entries": []}` in a call of its own: a missing or malformed slug file fails your whole attempt.
+- **The slug file `research/slugs-N.json`** lists every entry you chose, SEP and IEP, as `{"sep_entries": [...], "iep_entries": [...]}`. The pipeline fetches each listed entry again to attach encyclopedia context to the works that cite it, so list what you chose. If you found nothing worth fetching, write `{"sep_entries": [], "iep_entries": []}` to `research/slugs-N.json` with the Write tool: a missing or malformed slug file fails your whole attempt.
 - Read the fetched entries once. Use their sections to understand the domain and their bibliographies to find works; search for those works as the candidates-file rules above say, in the Stage 3 call or a follow-up.
 - An encyclopedia entry is not itself a candidate: its context reaches the review through the slug file.
 - **Failure exit.** A fetch that fails gets one re-run. If it fails again, keep the slug listed and add the gap `Stage 1 fetch failed: <slug> (status: <status>)`, with the status from that slug's own status line (or `no status file` when its file is missing; never another slug's status). A discovery search that errors goes into `source_issues`, for example `SEP: error (rate limited)`.
@@ -135,7 +136,7 @@ bash "$PHILLIT_ROOT/bin/phillit-run" skills/philosophy-research/scripts/search_p
 bash "$PHILLIT_ROOT/bin/phillit-run" skills/philosophy-research/scripts/search_philpapers.py "{query}" --recent --output "$JSON_DIR/philpapers_N_recent.json"
 ```
 
-Compare the hits with the encyclopedia bibliographies and note what they add. **Failure exit:** a search that errors or answers in part goes into `source_issues` (`PhilPapers: partial (...)`), and you continue with the other stages.
+Compare the hits with the encyclopedia bibliographies and note what they add. A PhilPapers hit carries only a title, which the pipeline must look up by title alone; for a hit that matters, also search its title and author in Stage 3 and point at that result too. **Failure exit:** a search that errors or answers in part goes into `source_issues` (`PhilPapers: partial (...)`), and you continue with the other stages.
 
 Report line: `listed_per_search` names both PhilPapers files with their counts.
 
@@ -177,7 +178,7 @@ bash "$PHILLIT_ROOT/bin/phillit-run" skills/philosophy-research/scripts/s2_recom
 grep -m1 '"status"' "$JSON_DIR"/cites_N_*.json "$JSON_DIR"/recommendations_N_*.json 2>/dev/null || true
 ```
 
-(Every line uses the Semantic Scholar limiter, so they run in order.) Read the chain files once and add the works they surface on the same footing as search hits, with `stage` `chaining`. Then add exactly one of these lines to `gaps`:
+(Every line uses the Semantic Scholar limiter, so they run in order.) Read the chain files once and add the works they surface on the same footing as search hits, with `stage` `chaining` and the chained work's `paperId` as `record` (never an index: index 0 is the seed itself). A chained work whose `paperId` is `null` cannot be pointed at; search for it by title instead. Then add exactly one of these lines to `gaps`:
 
 - two or more usable seeds: chain at least two and feed them to the recommender; `Stage 4: <N> candidates inspected, <K> seeds chained`;
 - exactly one: chain it and recommend from it; `Stage 4: one seed available (candidates inspected: <N>)`;
@@ -217,7 +218,7 @@ cat <<'PAGE_TEXT' | bash "$PHILLIT_ROOT/bin/phillit-run" skills/philosophy-resea
 PAGE_TEXT
 ```
 
-`--fetched-with` names the tool you actually used, exactly as above. **Never pipe WebFetch output**: WebFetch returns another model's summary, not the page, so a capture of it proves nothing and the pipeline will not grant it web evidence. Never pipe text you wrote or edited yourself.
+`--fetched-with` names the tool you actually used, exactly as above. **Get the whole page**: `mcp__fetch__fetch` returns at most `max_length` characters per call (5000 by default), so raise `max_length` or page through with `start_index` until the tool says the content ends, and pipe all of it, in order. A truncated capture leaves the annotator without the rest of the page. **Never pipe WebFetch output**: WebFetch returns another model's summary, not the page, so a capture of it proves nothing and the pipeline will not grant it web evidence. Never pipe text you wrote or edited yourself.
 
 **Excluded hosts.** `fetch_web.py` refuses `plato.stanford.edu` and its mirrors, `iep.utm.edu`, `ndpr.nd.edu` and `philpapers.org`, writes no capture and still exits 0; its printed summary says so. Those hosts reach the review by their own routes: encyclopedia entries through the slug file, PhilPapers records through the work they index (search for it and point at the hit). Never list a web candidate for them.
 
@@ -257,7 +258,7 @@ Your brief gives the exact shape. A worked example:
 ```
 
 - `sources` is the number of candidates in your candidates file.
-- `listed_per_search` names **every** output file you wrote, an empty or failed search too, with the number of results it lists (its `count`; 0 for an error). The pipeline checks that each named file exists, so name only files you wrote, by their path from the working directory.
+- `listed_per_search` names **every** output file you wrote, an empty or failed search too, with the number of results it lists: its `count`, except for a chain file (`cites_*`), where it is `citations_count` plus `references_count` of its one result; 0 for an error. The pipeline checks that each named file exists, so name only files you wrote, by their path from the working directory.
 - `search_date` is today's date, `YYYY-MM-DD`; `search_sources` names the sources you searched. Both go into the domain's notes.
 - `gaps` lines go into the domain's notes as written, one per line. Write plain text: no `@`, no braces, no backslash.
 
@@ -268,7 +269,7 @@ Your brief gives the exact shape. A worked example:
 - [ ] Stage 3 ran: the four academic searches written, failures in `source_issues`.
 - [ ] Stage 4 ran: seeds chained and recommended, and exactly one `Stage 4` line in `gaps`.
 - [ ] Stage 5 ran: every web candidate captured under `research/captures-N/`, or a `Stage 5` line in `gaps`.
-- [ ] Every candidate's `file` starts `intermediate_files/json/`, and every `record` is an index number or an identifier string.
+- [ ] Every candidate's `file` starts `intermediate_files/json/`, and every `record` is an index number or an identifier string; every chained work's `record` is its `paperId`.
 - [ ] No candidate points at an IEP bibliography line or a low-confidence SEP line.
 - [ ] `listed_per_search` names every output file you wrote.
 - [ ] The report is your last write.

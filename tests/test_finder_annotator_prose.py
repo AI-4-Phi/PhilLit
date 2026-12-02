@@ -7,6 +7,7 @@ the notes. These tests pin the prose contract the pipeline's checks rely on.
 
 import argparse
 import importlib
+import json
 import re
 import string
 import sys
@@ -153,13 +154,30 @@ def test_annotator_states_the_validation_rules():
     assert "A doubt about metadata is always a drop" in text
 
 
-def test_annotator_example_validates_in_shape():
-    """The worked example's keys are the ones validate_annotations accepts."""
+def test_annotator_example_validates_against_a_matching_verified_file():
+    """A filled-in copy of the worked example passes validate_annotations."""
     text = _agent("literature-annotator")
+    block = text.split("## The annotations file", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
+    ann = json.loads(block)
+    abstract_sha, capture_sha = "a" * 64, "c" * 64
+    for w in ann["works"]:
+        if w.get("basis_sha256") == "<the record's abstract_sha256>":
+            w["basis_sha256"] = abstract_sha
+        elif w.get("basis_sha256") == "<the record's capture_sha256>":
+            w["basis_sha256"] = capture_sha
+    api = {"abstract_sha256": abstract_sha, "capture_sha256": None, "web": None}
+    verified = {"version": 1, "domain": 3, "records": [
+        dict(api, key="sosa2007virtue"),
+        {"key": "webpositionpaper3f2a1c", "abstract_sha256": None,
+         "capture_sha256": capture_sha, "missing": ["date"],
+         "web": {"url": "https://example.org/post", "capture": "web-q1.json",
+                 "meta": {"title": "Position paper", "authors": ["A Group"], "date": None}}},
+        dict(api, key="smith2019ethics"),
+    ]}
+    assert research_bib.validate_annotations(ann, verified) == []
+    # Every key validate_annotations accepts appears in the example.
     for key in research_bib._WORK_KEYS:
-        assert f'"{key}"' in text, key
-    for key in research_bib._TOP_KEYS:
-        assert f'"{key}"' in text, key
+        assert f'"{key}"' in block, key
 
 
 # --- the briefs ---------------------------------------------------------------

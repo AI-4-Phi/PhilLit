@@ -26,7 +26,8 @@ The verified file (`intermediate_files/research/verified-N.json`) holds `records
 - `entry_type` and `fields`: the verified metadata (author, title, year, journal or book, ...). Read it to judge the work; never correct it.
 - `outcome`: `matched` (CrossRef agrees with the source record) or `source_only` (no CrossRef record; a web work is always `source_only`).
 - `abstract` and `abstract_sha256`: the abstract text the pipeline found, and its hash. Either can be `null`.
-- `capture_sha256` and `web`: set only for a web work. `web.capture` is the name of its capture file in `intermediate_files/research/captures-N/`, `web.url` its address, `web.meta` the title, authors and date read from the page. `missing` lists which of `title`, `authors` and `date` the page's metadata lacks.
+- `capture_sha256` and `web`: set only for a web work. `web.capture` is the name of its capture file in `intermediate_files/research/captures-N/`, `web.url` its address, `web.meta` the title, authors and date read from the page.
+- `missing`: a top-level field of web records only. It lists which of `title`, `authors` and `date` the page's metadata lacks; these are the only fields you may fill.
 
 **For every web work, Read its capture file** (`<workdir>/intermediate_files/research/captures-N/<web.capture>`, a JSON file whose `text` is the page's text). The capture is the only text a web note may be written from.
 
@@ -63,7 +64,7 @@ If a work resists the three-part form, adapt: a substantive two-part note beats 
 The barrier checks a web work's `web_span` against its capture, and for a web work that passes, the writer may characterise the work from your note alone. So anything your note *attributes to the source* (a named framing, a quotation, "explicitly argues X") must actually appear in the capture's text. Do not import background knowledge as attribution: if a piece is usually read through Goodhart's Law but the page never says so, that framing belongs, unattributed, in RELEVANCE as your analysis ("this bridges to the Goodhart literature"), never as a claim about what the page states. The same holds for POSITION: reception and affiliation you cannot see on the page are your assessment; word them as such, or leave them out.
 
 - **`web_span`**: one or two runs of 6 to 40 words **copied** from the capture's `text`, each a separate string in the list. Copy, never paraphrase: spans are matched ignoring case, spacing, LaTeX escapes and Unicode compatibility forms, but nothing else. A span never contains `||`. A kept web work always has at least one span.
-- **`fill`**: you may supply `title`, `authors` (a list of full names) or `date` for a web work, and only for a field named in its record's `missing`. Each value must appear in the capture's text as written there. Never fill a field the metadata already has, even to correct it: a fill that disagrees with the metadata drops the work. A non-web work has no `fill` and no `web_span`.
+- **`fill`**: you may supply `title`, `authors` (a list of full names) or `date` for a web work, and only for a field named in its record's `missing`. Each value must appear in the capture's text as written there. Never fill a field the metadata already has, even with the same value and even to correct it: any fill of a field not in `missing` drops the work. **If `title` is in `missing`, fill it from the capture, or the work is dropped** (a web work without a title cannot be cited). A non-web work has no `fill` and no `web_span`.
 
 ## Keep or drop
 
