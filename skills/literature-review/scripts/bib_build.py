@@ -56,7 +56,8 @@ pair. For years one apart the later year is the citation year, because
 CrossRef's earliest date is the online one -- unless CrossRef's `year_basis`
 is in `metadata_cleaner`'s version-of-record set (bound here as
 `VERSION_OF_RECORD_BASES`): then CrossRef's year is the citation year. A wider
-gap takes CrossRef's year. CrossRef titles and containers are read with HTML
+gap (same DOI) follows the same rule: the later source year unless CrossRef's
+year has a version-of-record basis. CrossRef titles and containers are read with HTML
 tags stripped and entities decoded (a double-escaped no-break space too).
 Surnames agree under `_same_surname`, which also folds one name written two
 ways (`El Kassar` / `Kassar`, `Al-Anezi` / `Alanezi`, `Mızrak` / `Mizrak`).
@@ -336,13 +337,20 @@ def _surname_words(name: str) -> list[str]:
     return title_key("".join(c for c in s if not unicodedata.combining(c))).split()
 
 
+# Leading surname particles one record may keep and another drop
+# (`El Kassar` / `Kassar`), as `title_key` words.
+_SURNAME_PARTICLES = frozenset({
+    "el", "al", "de", "del", "della", "di", "da", "du", "des", "van", "von",
+    "der", "den", "la", "le", "bin", "ibn", "ben", "abu", "mac", "o"})
+
+
 def _same_surname(a: str, b: str) -> bool:
     """Do two first-author surnames name one person? Equal under `title_key`
     or `ascii_variants`, or one name written two ways: equal once spaces,
-    hyphens and apostrophes are dropped (`Alanezi` / `Al-Anezi`), one's
-    words a trailing run of the other's (`Kassar` / `El Kassar`: a particle
-    one record keeps in the surname), or equal with dotless `ı` read as `i`
-    (`Mızrak` / `Mizrak`). Local to this module: `bib_identity`'s folds are
+    hyphens and apostrophes are dropped (`Alanezi` / `Al-Anezi`), equal once
+    one's leading particles (`_SURNAME_PARTICLES`) are dropped (`Kassar` /
+    `El Kassar`; not `Smith` / `Jones Smith`), or equal with dotless `ı`
+    read as `i` (`Mızrak` / `Mizrak`). Local to this module: `bib_identity`'s folds are
     unchanged. A name that folds to no words (a CJK name) agrees only by
     the first two tests, so `Deng` / `邓` disagree."""
     ka, kb = title_key(a), title_key(b)
@@ -356,7 +364,26 @@ def _same_surname(a: str, b: str) -> bool:
     if "".join(wa) == "".join(wb):
         return True
     short, long_ = sorted((wa, wb), key=len)
-    return long_[len(long_) - len(short):] == short
+    extra = len(long_) - len(short)
+    return (extra > 0 and long_[extra:] == short
+            and all(w in _SURNAME_PARTICLES for w in long_[:extra]))
+
+
+def doi_names_two_works(title_a: str, surname_a: str, title_b: str, surname_b: str) -> bool:
+    """Do two entries sharing a DOI describe two works? Only when both
+    titles and both first-author surnames are present and BOTH disagree:
+    the titles under `title_key` and the subtitle rule, the surnames under
+    `_same_surname`. A database record can carry another work's DOI
+    (measured, PL-43: S2's Chen 2026 with CrossRef's DOI of Jiang 2025), and
+    a merge on it would make every citation of one cite the other. The one
+    owner of this rule; the DOI merges of `dedupe_bib` and
+    `generate_bibliography` bind it as an alias."""
+    if not (title_key(title_a) and title_key(title_b)
+            and title_key(surname_a) and title_key(surname_b)):
+        return False
+    titles_agree = (title_key(title_a) == title_key(title_b)
+                    or titles_differ_by_subtitle(title_a, title_b))
+    return not titles_agree and not _same_surname(surname_a, surname_b)
 
 
 def _same_publisher(a: dict, b: dict) -> bool:
@@ -570,10 +597,14 @@ def build_fields(source: dict, crossref: dict | None,
                 continue
             if _reissue(rec, crossref) and (not year or int(rec["year"]) < int(year)):
                 year, y_src, reissued = rec["year"], rec["source"], True
+    same_doi = bool(crossref is not None and source.get("doi")
+                    and source["doi"].lower() == (crossref.get("doi") or "").lower())
     if (crossref is not None and not reissued and year and source.get("year")
-            and int(source["year"]) == int(year) + 1
+            and (int(source["year"]) == int(year) + 1
+                 or (same_doi and int(source["year"]) > int(year)))
             and crossref.get("year_basis") not in VERSION_OF_RECORD_BASES):
-        # Online-first: years one apart, and CrossRef's year comes from no
+        # Online-first: years one apart (any gap on the source's own DOI,
+        # the source year the later), and CrossRef's year comes from no
         # version-of-record date (`created`, or no `year_basis`): the later
         # year is the print year. A version-of-record year is the citation
         # year by the cleaner's rule (metadata_cleaner._year_is_overwritable),

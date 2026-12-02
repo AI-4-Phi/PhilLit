@@ -40,6 +40,9 @@ sys.path.pop(0)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lint_md import find_refs_heading  # noqa: E402
 from stamp_evidence import TIER_RANK  # noqa: E402
+# The shared-DOI two-works rule (an alias; bib_build owns it, dedupe_bib
+# binds it too).
+from bib_build import doi_names_two_works  # noqa: E402
 
 sys.path.pop(0)
 
@@ -465,6 +468,16 @@ def _fallback_key(entry) -> tuple[str, str, str] | None:
     persons = entry.persons.get("author", []) or entry.persons.get("editor", [])
     surname = _get_full_surname(persons[0]) if persons else ""
     return fallback_key(_get_field(entry, "title"), _get_field(entry, "year"), surname)
+
+
+def _two_works(a, b) -> bool:
+    """Do two pybtex entries sharing a DOI describe two works
+    (`bib_build.doi_names_two_works`)?"""
+    def parts(e):
+        persons = e.persons.get("author", []) or e.persons.get("editor", [])
+        return _get_field(e, "title"), _get_full_surname(persons[0]) if persons else ""
+    (ta, sa), (tb, sb) = parts(a), parts(b)
+    return doi_names_two_works(ta, sa, tb, sb)
 
 
 def _substantive_field_count(entry) -> int:
@@ -2120,8 +2133,13 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
         fkey = _fallback_key(entry)
 
         existing_key = None
-        if norm_doi and norm_doi in seen_dois:
-            existing_key = seen_dois[norm_doi]
+        doi_owner = seen_dois.get(norm_doi) if norm_doi else None
+        if doi_owner is not None and _two_works(cited[doi_owner], entry):
+            print(f"  [DEDUP] refused: {key} and {doi_owner} share DOI {norm_doi} but "
+                  "title and first author differ: kept both", file=sys.stderr)
+            doi_owner = None
+        if doi_owner is not None:
+            existing_key = doi_owner
         elif fkey is not None and fkey in seen_titles:
             candidate = seen_titles[fkey]
             cand_dois = group_dois.get(candidate, set())
@@ -2162,8 +2180,9 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
                 print(f"  [DEDUP] {key} skipped, keeping {existing_key} (duplicate)", file=sys.stderr)
             continue
 
-        # New dedup group.
-        if norm_doi:
+        # New dedup group. A DOI already claimed (a refused two-works merge)
+        # keeps its first owner.
+        if norm_doi and norm_doi not in seen_dois:
             seen_dois[norm_doi] = key
         # Only claim the title key if unclaimed — a merge refused on DOI-set
         # grounds must not steal the first group's title pointer.

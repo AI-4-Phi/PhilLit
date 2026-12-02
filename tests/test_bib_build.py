@@ -751,13 +751,20 @@ def test_web_fields_keep_one_inverted_name():
     ("Alanezi", "Al-Anezi"),      # OpenAlex vs CrossRef
     ("Mızrak", "Mizrak"),         # dotless i (S2) vs CrossRef
     ("O'Neill", "ONeill"),
+    ("Neill", "O'Neill"),
+    ("Beauvoir", "de Beauvoir"),
+    ("Kassar", "El-Kassar"),
 ])
 def test_one_surname_written_two_ways_agrees(a, b):
     assert bb._same_surname(a, b) and bb._same_surname(b, a)
 
 
 @pytest.mark.parametrize("a,b", [("Chen", "Jiang"), ("Deng", "邓"), ("Kassar", "Kass"),
-                                 ("Smith", "")])
+                                 ("Smith", ""),
+                                 ("Smith", "Jones Smith"), ("Smith", "Jones-Smith"),
+                                 # a one-word surname vs an institution's last word
+                                 ("Media", "Korean Institute of Smart Media"),
+                                 ("Ukraine", "University of Economics and Law, Ukraine")])
 def test_other_surnames_still_disagree(a, b):
     assert not bb._same_surname(a, b) and not bb._same_surname(b, a)
 
@@ -813,3 +820,29 @@ def test_a_year_gap_without_a_shared_doi_stays_a_conflict():
     src, cr = _carter("10.1007/s11229-017-1549-y", "10.1007/s11229-017-1549-y")
     cr["authors"] = ["Jones, Ann"]
     assert bb.identity_outcome(src, cr)[0] == "conflict"
+
+
+def test_same_doi_wider_gap_follows_the_version_of_record_rule():
+    # Source later by more than one year on its own DOI: the source year,
+    # unless CrossRef's year has a version-of-record basis.
+    t = "Intellectual autonomy, epistemic dependence and cognitive enhancement"
+    src = n("s2", s2(title=t, authors=("J. Carter",), year=2020, doi="10.1007/c", venue="Synthese"))
+    for basis, want in (("created", "2020"), (None, "2020"), ("published-print", "2017")):
+        raw = crossref(title=t, authors=(("Carter", "J. Adam"),), year="2017", doi="10.1007/c",
+                       container="Synthese")
+        raw["year_basis"] = basis
+        cr = n("crossref", raw)
+        assert bb.identity_outcome(src, cr)[0] == "matched"
+        _, fields, _ = bb.build_fields(src, cr, [])
+        assert fields["year"] == want, basis
+
+
+def test_doi_names_two_works():
+    j = "AI-based cognitive offloading by students in higher education"
+    c = "Supporting or Replacing Students'Reasoning? Cognitive Offloading"
+    assert bb.doi_names_two_works(c, "Chen", j, "Jiang")
+    assert not bb.doi_names_two_works(c, "Chen", c, "Jiang")           # one title
+    assert not bb.doi_names_two_works(c, "Kassar", j, "El Kassar")    # one person
+    assert not bb.doi_names_two_works("Intellectual Autonomy", "Smith",
+                                  "Intellectual Autonomy: Epistemic Dependence", "Jones")
+    assert not bb.doi_names_two_works(c, "", j, "Jiang")              # nothing to compare

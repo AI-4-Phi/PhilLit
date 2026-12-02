@@ -23,8 +23,7 @@ from pybtex.database import parse_string
 # Import identity/matching helpers from bib_identity (single source of truth)
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
-from bib_identity import (fallback_key, normalize_doi, same_work_year,  # noqa: E402,F401
-                          title_key, titles_differ_by_subtitle)
+from bib_identity import fallback_key, normalize_doi, same_work_year, title_key  # noqa: E402,F401
 from bib_comments import is_verbatim_block  # noqa: E402
 from cleaning_marker import has_marker, marker_removed_fields  # noqa: E402
 
@@ -33,8 +32,8 @@ sys.path.pop(0)
 # Sibling module, same insert/pop idiom so a file-path load also works.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bib_fields  # noqa: E402
-# Verify's surname rule (an alias): one name written two ways is one person.
-from bib_build import _same_surname as same_surname  # noqa: E402
+# The shared-DOI two-works rule (an alias; bib_build owns it).
+from bib_build import doi_names_two_works  # noqa: E402
 
 sys.path.pop(0)
 
@@ -631,20 +630,12 @@ def _fallback_key(entry_text: str) -> tuple[str, str, str] | None:
 
 
 def _two_works(a_text: str, b_text: str) -> bool:
-    """Do two entries sharing a DOI describe two works? Only when BOTH the
-    title (title_key, a subtitle variant counting as one title) and the
-    first-author surname (`same_surname`) are present on both and disagree.
-    A database record can carry another work's DOI (measured, PL-43: S2's
-    Chen 2026 with CrossRef's DOI of Jiang 2025); a merge would make every
-    citation of one cite the other."""
+    """Do two raw entries sharing a DOI describe two works
+    (`bib_build.doi_names_two_works`)?"""
     a, b = _title_year_surname(a_text), _title_year_surname(b_text)
     if a is None or b is None:
         return False
-    (ta, _ya, sa), (tb, _yb, sb) = a, b
-    if not (title_key(ta) and title_key(tb) and title_key(sa) and title_key(sb)):
-        return False
-    titles_agree = title_key(ta) == title_key(tb) or titles_differ_by_subtitle(ta, tb)
-    return not titles_agree and not same_surname(sa, sb)
+    return doi_names_two_works(a[0], a[2], b[0], b[2])
 
 
 def _insert_field_text(entry_text: str, field: str, value: str) -> str:

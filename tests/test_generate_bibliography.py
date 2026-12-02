@@ -3536,3 +3536,38 @@ def test_status_notice_is_never_rendered():
         status_notice="correction 10.3390/soc15090252")
     result = format_entry(entry, "gerlich2025ai")
     assert "soc15090252" not in result and "correction" not in result.lower()
+
+
+# --- PL-43: a shared DOI on two works whose title and first author differ ---
+
+def test_cited_works_sharing_a_doi_but_not_title_or_author_both_stay():
+    """Measured shape: Chen 2026 (an S2 record carrying CrossRef's DOI of
+    Jiang 2025) and Jiang 2025, both cited."""
+    bib = _make_bib(
+        ("chen2026supporting", _make_entry(
+            authors=["Chen, Wei"], year="2026", doi="10.1/jiang",
+            title="Supporting or Replacing Students'Reasoning? Cognitive Offloading")),
+        ("jiang2025aibased", _make_entry(
+            authors=["Jiang, Li"], year="2025", doi="10.1/jiang",
+            title="AI-based cognitive offloading by students in higher education")))
+    cited = find_cited_entries("Chen (2026) argues X. Jiang (2025) finds Y.", bib)
+    assert sorted(k for k, _ in cited) == ["chen2026supporting", "jiang2025aibased"]
+
+
+def test_cited_copies_sharing_a_doi_and_title_still_merge():
+    bib = _make_bib(
+        ("kassar2020powers", _make_entry(
+            authors=["Kassar, Nadja El"], year="2020", doi="10.1/k",
+            title="The Powers of Individual and Collective Intellectual Self-Trust")),
+        ("elkassar2020powers", _make_entry(
+            authors=["El Kassar, Nadja"], year="2020", doi="10.1/k",
+            title="The Powers of Individual and Collective Intellectual Self-Trust")))
+    cited = find_cited_entries("Kassar (2020) and El Kassar (2020) argue X.", bib)
+    assert len(cited) == 1
+
+
+def test_the_two_works_rule_is_bib_build_s():
+    import bib_build
+    import dedupe_bib
+    assert generate_bibliography.doi_names_two_works is bib_build.doi_names_two_works
+    assert dedupe_bib.doi_names_two_works is bib_build.doi_names_two_works
