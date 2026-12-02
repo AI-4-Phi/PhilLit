@@ -553,6 +553,8 @@ _INTERNAL = "Internal to the PhilLit review workflow. Not for direct use."
 _FRONTMATTER = {
     "literature-review-planner": ("sonnet", "high"),
     "domain-literature-researcher": ("sonnet", "high"),
+    "literature-finder": ("sonnet", "high"),
+    "literature-annotator": ("sonnet", "medium"),
     "synthesis-planner": ("opus", "high"),
     "synthesis-writer": ("sonnet", "high"),
     "step-runner": ("sonnet", "low"),
@@ -582,7 +584,8 @@ def test_every_agent_sets_model_and_effort_and_says_it_is_internal():
         assert "permissionMode" not in fields, name
 
 
-def test_the_agent_directory_holds_exactly_the_six_agents():
+def test_the_agent_directory_holds_exactly_the_eight_agents():
+    # Eight until Task 7 of PL-43 removes the domain researcher.
     names = {p.stem for p in (REPO_ROOT / "agents").glob("*.md")}
     assert names == set(_FRONTMATTER)
 
