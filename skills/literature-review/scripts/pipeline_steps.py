@@ -452,6 +452,20 @@ def _entry_error_keys(errs: list[str], finals) -> set[str] | None:
     return keys
 
 
+def _finder_search_outputs(ctx: Ctx, n: int) -> set[str]:
+    """Domain n's search outputs: every file a candidate of any round points
+    at, and every file a find report of any round lists."""
+    rb = _research_bib(ctx)
+    rv = _research_verify(ctx)
+    w = ctx.workdir
+    out = {rel for rel in rv.domain_inputs(w, n) if rel.startswith(rb.JSON_DIR + "/")}
+    for rel in rb.report_round_rels(w, n):
+        listed = (_read_json_dict(w / rel) or {}).get("listed_per_search")
+        if isinstance(listed, dict):
+            out.update(r for r in map(rv._json_rel, listed) if r)
+    return out
+
+
 def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str]) -> tuple:
     """One write-enrich-clean pass over ``built``. Returns (enrich, clean,
     post-clean errors). Raises on everything but entry errors after the
@@ -469,6 +483,15 @@ def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str]) -> tup
     for rel in previous:
         if isinstance(rel, str) and rel not in made and rel not in pointed:
             _unlink(w / rel)
+    # A run killed after materialising left raw files no record lists: any
+    # file of the cleaner's raw names for this domain that this run did not
+    # make goes, unless it is one of the finder's search outputs (pointed at
+    # by a candidate of any round, or listed in a find report).
+    keep = set(made) | set(pointed) | _finder_search_outputs(ctx, n)
+    for prefix in sorted(set(rb.RAW_PREFIX.values())):
+        for path in sorted((w / rb.JSON_DIR).glob(f"{prefix}_{n}_*.json")):
+            if path.is_file() and f"{rb.JSON_DIR}/{path.name}" not in keep:
+                _unlink(path)
     # The bib is rebuilt from scratch: no ledger of an earlier run may survive
     # into this one (enrichment merges a prior ledger's records).
     _unlink(w / rb.enrichment_ledger_rel(n))
@@ -551,7 +574,41 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
     ctx.store.write_record(f"bib-{n}", inputs=before, outputs=manifest(w, outputs),
                            result=result)
     ctx.store.journal("end", unit=f"bib-{n}", status="ok")
+    retire_pre_split_units(ctx)
     return result
+
+
+def retire_pre_split_units(ctx: Ctx) -> list[str]:
+    """A review started before Research was split into find, verify,
+    annotate and bib keeps its ``research-<n>`` records. Its outline and
+    sections cite the old bibs' keys, and their records bind only their
+    briefs, so they would stay current on the new bibs: once a new
+    ``bib-<n>`` is recorded, the outline, every ``write-<n>`` and the
+    ``research-<n>`` records are dropped in one journalled act (so it
+    happens once), their attempt counts are cleared, and Outline and Write
+    run again (the worker also clears ``build_done`` after new bibs).
+    Returns the dropped units."""
+    records = ctx.store.root / "records"
+    if not records.is_dir():
+        return []
+    names = sorted(p.stem for p in records.glob("*.json") if p.is_file())
+    legacy = [u for u in names if re.fullmatch(r"research-[0-9]+", u)]
+    if not legacy:
+        return []
+    dropped = [u for u in names if u == "outline" or re.fullmatch(r"write-[0-9]+", u)]
+    for unit in [*dropped, *legacy]:
+        ctx.store.drop_record(unit)
+    with ctx.store.state_lock():
+        # The redone units start their attempt limit again.
+        state = ctx.store.load_state()
+        attempts = state.get("attempts")
+        if isinstance(attempts, dict):
+            for unit in dropped:
+                attempts.pop(unit, None)
+            ctx.store.save_state(state)
+    ctx.store.journal("pre_split_units_retired", dropped=dropped, legacy=legacy,
+                      reason="new domain bibs: the outline and sections cite the old keys")
+    return [*dropped, *legacy]
 
 
 # The bib step starts no domain after the first past ``until`` minus this:

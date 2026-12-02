@@ -384,3 +384,69 @@ def test_a_domain_whose_every_work_is_dropped_gets_an_empty_bib(tmp_path, monkey
     result = ctx.store.read_record("bib-1")["result"]
     assert result["entries"] == 0
     assert [d["stage"] for d in result["drops"]] == ["annotate"]
+
+
+# ------------------------------------------------- final review of PL-43 part 1
+
+
+def _one_domain(tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / "topic"
+    wj(w, f"{P}/plan.json", {"domains": [{"n": 1, "name": "A", "focus": "f",
+                                          "key_questions": []}]})
+    _find(w, 1, [{"file": f"{J}/s2_1_main.json", "record": "P1", "stage": "s2", "why": "x"}],
+          ["Semantic Scholar"])
+    assert rv.verify_domain(w, 1, until=None, lookups=lookups())["status"] == "ok"
+    ctx = st.Ctx(workdir=w, workspace=ws, name="topic", store=ps.Store(w), scripts=SCRIPTS,
+                 run=Runner(ws, monkeypatch))
+    _annotate(ctx, 1)
+    return w, ctx
+
+
+def test_a_killed_bib_run_s_orphan_raw_files_go_and_search_outputs_stay(tmp_path, monkeypatch):
+    w, ctx = _one_domain(tmp_path, monkeypatch)
+    report = json.loads((w / P / "reports" / "find-1.json").read_text(encoding="utf-8"))
+    report["listed_per_search"][f"{J}/s2_1_somelabel.json"] = 0
+    wj(w, f"{P}/reports/find-1.json", report)
+    keep = [f"{J}/s2_1_somelabel.json", f"{J}/s2_2_orphan.json", f"{J}/philpapers_1_x.json"]
+    gone = [f"{J}/s2_1_smith2001gone.json", f"{J}/verify_1_smith2001gone.json",
+            f"{J}/openalex_1_x.json", f"{J}/core_1_y.json"]
+    for rel in keep + gone:
+        wj(w, rel, {"status": "success", "results": []})
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    made = ctx.store.read_record("bib-1")["result"]["materialised"]
+    assert made and all((w / rel).is_file() for rel in made)
+    assert all((w / rel).is_file() for rel in keep + [f"{J}/s2_1_main.json"])
+    assert not any((w / rel).exists() for rel in gone)
+
+
+def test_a_review_started_before_the_split_redoes_outline_and_write(tmp_path, monkeypatch):
+    w, ctx = _one_domain(tmp_path, monkeypatch)
+    store = ctx.store
+    for unit in ("research-1", "outline", "write-1", "write-2", "plan"):
+        store.write_record(unit, inputs={}, outputs={}, result={"step_status": "ok"})
+    with store.state_lock():
+        store.save_state({"attempts": {"outline": 2, "write-1": 1, "plan": 1}})
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    for unit in ("research-1", "outline", "write-1", "write-2"):
+        assert store.read_record(unit) is None, unit
+    assert store.read_record("plan") is not None and store.read_record("bib-1") is not None
+    assert store.load_state()["attempts"] == {"plan": 1}
+    journal = [json.loads(line) for line in
+               (w / P / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
+    retired = [e for e in journal if e["event"] == "pre_split_units_retired"]
+    assert len(retired) == 1
+    assert retired[0]["dropped"] == ["outline", "write-1", "write-2"]
+    assert retired[0]["legacy"] == ["research-1"]
+    # Once: a later bib run with a fresh outline leaves it alone.
+    store.write_record("outline", inputs={}, outputs={}, result={"step_status": "ok"})
+    store.drop_record("bib-1")
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    assert store.read_record("outline") is not None
+
+
+def test_a_review_without_legacy_records_keeps_its_outline(tmp_path, monkeypatch):
+    w, ctx = _one_domain(tmp_path, monkeypatch)
+    ctx.store.write_record("outline", inputs={}, outputs={}, result={"step_status": "ok"})
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    assert ctx.store.read_record("outline") is not None
