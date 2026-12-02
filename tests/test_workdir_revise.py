@@ -135,7 +135,6 @@ def test_revise_local_seeds_a_new_active_review(home, ws):
     assert wd.cmd_status(ws) == {"active": True, "mode": "local", "name": "topic-r2",
                                  "workdir": new.as_posix(),
                                  "destination": (ws / "reviews" / "topic-r2").as_posix()}
-    assert wd.cmd_resolve(ws) == {"workdir": new.as_posix()}
     assert _snapshot(src) == before
 
 

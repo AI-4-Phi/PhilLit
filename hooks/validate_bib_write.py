@@ -19,7 +19,6 @@ Only fires for .bib files — zero overhead for other writes/edits.
 """
 
 import json
-import re
 import sys
 import tempfile
 from pathlib import Path
@@ -36,63 +35,6 @@ from bib_validator import (
     check_latex_escapes,
     check_required_fields,
 )
-
-# The slug-file shape rule lives with the bib step (research_bib.check_slugs).
-sys.path.insert(0, str(HOOKS_DIR.parent / "skills" / "literature-review" / "scripts"))
-from research_bib import check_slugs  # noqa: E402
-
-# Pairing rule for the Stage 1 encyclopedia slug file. Prose alone measured
-# 2-of-8 researchers non-compliant (service run d474e00d140a4b10), so the
-# requirement is enforced here: the Write that CREATES a domain bib is the
-# one moment the writer is unambiguously the domain owner. Case-insensitive
-# like the .bib suffix check below.
-_DOMAIN_BIB_RE = re.compile(r"^literature-domain-(.+)\.bib$", re.IGNORECASE)
-
-
-def check_slug_file(file_path: str) -> list[str]:
-    """Deny-reason list for a domain-bib Write whose paired
-    encyclopedia_entries-domain-<stem>.json is missing or malformed. Empty
-    when the gate does not apply (not a domain bib, not under reviews/) or
-    the slug file exists with the required shape.
-
-    Shape is validated, not just existence: a deny at bib-write time lands
-    AFTER discovery is done, which is when dashing off garbage bytes is most
-    tempting - requiring parseable JSON with both list keys closes that.
-    Empty lists still pass (the sanctioned "looked, found nothing").
-    ACCEPTED RESIDUALS: an agent can still fabricate empty lists (the deny
-    text forbids it; not mechanically checkable), and the gate covers the
-    Write tool only - a bib created via Bash bypasses it (same stance as
-    block_ledger_write: a compliance gate, not a security boundary). The
-    gate keys on the NAME PATTERN literature-domain-*.bib, so a lookalike
-    scratch file (literature-domain-notes.bib) under reviews/ is gated too -
-    deliberate (multi-form stems are real), and the deny message makes
-    recovery obvious."""
-    p = Path(file_path)
-    m = _DOMAIN_BIB_RE.match(p.name)
-    # "reviews" check is case-sensitive and positional-agnostic by intent:
-    # the workflow always creates a lowercase reviews/ directory.
-    if not m or "reviews" not in p.parts:
-        return []
-    try:
-        existing_size = p.stat().st_size
-    except OSError:
-        existing_size = 0
-    if existing_size > 0:
-        # A NON-EMPTY bib already exists: this is a rewrite, not the
-        # creation the gate scopes to (the enforcement moment is the
-        # researcher's FIRST real Write, when discovery context is live).
-        # Without this, every fix-up Write on a legacy review that
-        # predates the slug-file convention is denied for a research
-        # phase long finished. An EMPTY file does not count as existing -
-        # a zero-byte placeholder (touch, a crashed earlier run) must not
-        # become a permanent bypass of the gate.
-        return []
-    slug = (p.parent / "intermediate_files" / "json"
-            / ("encyclopedia_entries-domain-" + m.group(1) + ".json"))
-    # The shape rule itself is research_bib.check_slugs (shared with the
-    # pipeline's own checks of the finder's slug file).
-    return [e + "; then retry this Write." for e in check_slugs(slug)]
-
 
 def allow() -> None:
     print(json.dumps({}))
@@ -129,14 +71,11 @@ def validate_content(content: str, file_path: str) -> list[str]:
 def handle_write(tool_input: dict) -> None:
     """PreToolUse(Write): validate content before it reaches disk."""
     file_path = tool_input.get("file_path", "")
-    errors = check_slug_file(file_path)
+    errors: list[str] = []
     content = tool_input.get("content", "")
     if isinstance(content, str) and content:
         errors.extend(validate_content(content, file_path))
     if errors:
-        # "Bib write denied" (not "BibTeX validation failed"): errors here can
-        # come from check_slug_file, a Stage 1 compliance gate, not a BibTeX
-        # defect - the old header was false for that class of deny.
         reason = "Bib write denied:\n" + "\n".join(f"  - {e}" for e in errors)
         print(
             json.dumps(

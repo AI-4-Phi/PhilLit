@@ -36,11 +36,10 @@ The accuracy rules it keeps:
   `search_sources` are written one line each and neutralised
   (`comment_safe`): Find's report check owns them, this is the backstop.
 
-`check_slugs` is the slug-file shape rule (moved here from
-`validate_bib_write.py`, which imports it).
+`check_slugs` is the slug-file shape rule (the finder's report check and
+the bib step use it).
 
-Imports are light (no network module): `validate_bib_write` imports this
-module on every bib Write.
+Imports are light (no network module).
 """
 
 from __future__ import annotations

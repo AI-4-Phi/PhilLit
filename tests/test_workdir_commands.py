@@ -1,4 +1,4 @@
-"""workdir.py subcommands: init, status, activate, demote, resolve, the
+"""workdir.py subcommands: init, status, activate, demote, the
 garbage collector and the CLI. HOME / CLAUDE_CONFIG_DIR point into tmp_path."""
 import json
 import os
@@ -643,15 +643,6 @@ def test_demote_refuses_once_work_exists(home, ruled):
         wd.cmd_demote(ruled)
 
 
-# --- resolve -----------------------------------------------------------------
-def test_resolve_local_inplace_and_errors(home, ruled, ws):
-    assert "error" in wd.cmd_resolve(ruled)
-    wd.cmd_init(ruled, "topic")
-    assert wd.cmd_resolve(ruled) == {"workdir": wd.local_workdir(ruled, "topic").as_posix()}
-    wd.delete_workdir(wd.local_workdir(ruled, "topic"))
-    assert "not on this machine" in wd.cmd_resolve(ruled)["error"]
-
-
 # --- CLI ---------------------------------------------------------------------
 def _cli(ws, *args, env_extra=None):
     env = {**os.environ, **(env_extra or {})}
@@ -675,15 +666,6 @@ def test_cli_refusal_exits_2_with_error(home, ruled):
 def test_cli_invalid_mode_exits_2(home, ruled):
     r = _cli(ruled, "status", env_extra={"PHILLIT_WORKDIR": "tmp"})
     assert r.returncode == 2 and "'tmp'" in json.loads(r.stdout)["error"]
-
-
-def test_cli_resolve_exit_codes(home, ruled, tmp_path):
-    # A review state (no pointer) is an {error} at exit 0: the hook warns and
-    # allows. A configuration error exits 1: the hook fails closed.
-    r = _cli(tmp_path, "--workspace", str(ruled), "resolve")
-    assert r.returncode == 0 and "no active review" in json.loads(r.stdout)["error"]
-    r = _cli(tmp_path, "--workspace", str(ruled), "resolve", env_extra={"PHILLIT_WORKDIR": "tmp"})
-    assert r.returncode == 1 and "'tmp'" in json.loads(r.stdout)["error"]
 
 
 def test_cli_reads_workdir_mode_from_dotenv(home, ruled):
@@ -719,8 +701,6 @@ def test_explicit_inplace_meets_local_pointer_in_every_command(home, ruled, monk
                  lambda: wd.cmd_demote(ruled)):
         with pytest.raises(wd.Refusal, match="unset PHILLIT_WORKDIR"):
             call()
-    with pytest.raises(wd.ConfigError, match="unset PHILLIT_WORKDIR"):
-        wd.cmd_resolve(ruled)
 
 
 def test_status_missing_inplace_folder_is_not_a_fresh_review(home, ws):
