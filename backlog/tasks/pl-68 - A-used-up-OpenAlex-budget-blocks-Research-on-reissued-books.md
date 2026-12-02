@@ -1,9 +1,10 @@
 ---
 id: PL-68
 title: A used-up OpenAlex budget blocks Research on reissued books
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02T02:32:03Z'
+updated_date: '2026-12-02T11:59:38Z'
 labels:
   - accuracy
 dependencies: []
