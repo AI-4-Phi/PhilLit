@@ -52,13 +52,18 @@ def _frontmatter(name):
 # --- frontmatter ------------------------------------------------------------
 
 
-def test_finder_frontmatter_inherits_the_session_tools():
+def test_finder_frontmatter_lists_its_tools_with_the_verbatim_fetchers():
+    import web_evidence
     fields = _frontmatter("literature-finder")
-    # No tools line: the finder inherits the session's tools, so a user's
-    # verbatim fetch MCP server is available to it.
-    assert "tools" not in fields
+    tools = {t.strip() for t in fields["tools"].split(",")}
+    # The verbatim fetchers by name: a user without those MCP servers simply
+    # lacks them (an absent MCP tool in a tools line is skipped, measured).
+    assert web_evidence.VERBATIM_FETCHERS <= tools
+    assert {"Bash", "Read", "Write", "WebSearch", "ToolSearch"} <= tools
+    # No background or orchestration tools: the finder runs in the foreground.
+    assert not tools & {"Monitor", "TaskStop", "Agent", "Workflow"}
     assert fields["model"] == "sonnet"
-    assert fields["effort"] == "high"
+    assert fields["effort"] == "medium"
 
 
 def test_annotator_frontmatter_has_no_bash():

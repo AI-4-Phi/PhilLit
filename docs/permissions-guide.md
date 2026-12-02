@@ -127,12 +127,12 @@ Agents specify `model`, `effort` and `tools` in their frontmatter (see `agents/`
 | Agent | Model, effort | Tools |
 |-------|-------|-------|
 | `literature-review-planner` | `opus`, medium | Read, Write |
-| `literature-finder` | `sonnet`, medium | all (no `tools` line) |
+| `literature-finder` | `sonnet`, medium | Bash, Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, ToolSearch and the two verbatim fetch tools (`web_evidence.VERBATIM_FETCHERS`; skipped when a user lacks them) |
 | `literature-annotator` | `sonnet`, medium | Read, Write, Glob, Grep |
 | `synthesis-planner` | `opus`, medium | Glob, Grep, Read, Write |
 | `synthesis-writer` | `sonnet`, high | Glob, Grep, Read, Write |
-| `review-assembler` | `sonnet`, medium | Read, Edit, Write, Grep, Glob |
-| `step-runner` | `haiku`, low | Bash |
+| `review-assembler` | `sonnet`, medium | Read, Edit, Write, Grep |
+| `step-runner` | `haiku`, medium | Bash |
 
 The assembler has no shell, so a bib edit it makes goes through the `.bib` Write/Edit gates. The step-runner runs one `pipeline.py next` per turn; the broad `Bash` allow rule covers it, and its command may never be moved to the background.
 

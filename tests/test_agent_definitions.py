@@ -266,7 +266,7 @@ _FRONTMATTER = {
     "literature-annotator": ("sonnet", "medium"),
     "synthesis-planner": ("opus", "medium"),
     "synthesis-writer": ("sonnet", "high"),
-    "step-runner": ("haiku", "low"),
+    "step-runner": ("haiku", "medium"),
     "review-assembler": ("sonnet", "medium"),
 }
 
@@ -302,7 +302,7 @@ def test_step_runner_and_assembler_tools():
     assert _frontmatter("step-runner")["tools"] == "Bash"
     assert _frontmatter("step-runner")["maxTurns"] == "6"
     tools = {t.strip() for t in _frontmatter("review-assembler")["tools"].split(",")}
-    assert tools == {"Read", "Edit", "Write", "Grep", "Glob"}  # no Bash; Write for the report
+    assert tools == {"Read", "Edit", "Write", "Grep"}  # no Bash; Write for the report
 
 
 def test_workflow_agents_read_a_brief_and_write_a_report():
