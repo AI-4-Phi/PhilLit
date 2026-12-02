@@ -721,3 +721,23 @@ def test_escaped_entry_round_trips(tmp_path):
     p = tmp_path / "x.bib"
     p.write_text(text, encoding="utf-8")
     assert bib_validator.validate_bib(p) == {"valid": True, "errors": []}
+
+
+def test_web_fields_split_one_comma_joined_author_string():
+    # Measured: deepmind.google puts nine authors in one author meta, comma-joined.
+    f = bb.web_fields({"title": "T", "authors": [
+        "Victoria Krakovna, Jonathan Uesato, Vladimir Mikulik"]}, {},
+        url="https://x.org/a")
+    assert f["author"] == "Victoria Krakovna and Jonathan Uesato and Vladimir Mikulik"
+
+
+def test_web_fields_split_two_full_names_and_semicolons():
+    f = bb.web_fields({"title": "T", "authors": ["Jane Doe, John Roe"]}, {})
+    assert f["author"] == "Jane Doe and John Roe"
+    f = bb.web_fields({"title": "T", "authors": ["Doe, Jane; Roe, John"]}, {})
+    assert f["author"] == "Doe, Jane and Roe, John"
+
+
+def test_web_fields_keep_one_inverted_name():
+    f = bb.web_fields({"title": "T", "authors": ["Doe, Jane"]}, {})
+    assert f["author"] == "Doe, Jane"

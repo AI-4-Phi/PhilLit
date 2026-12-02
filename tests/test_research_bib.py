@@ -719,3 +719,17 @@ def test_near_until_the_step_starts_no_further_domain(workdir, monkeypatch):
     result = ctx.store.read_record("bib")["result"]
     assert res["status"] == "ok" and result["recorded"] == [2] and result["pending"] == []
     assert ctx.store.read_record("bib-2") is not None
+
+
+def test_an_entry_whose_names_do_not_parse_is_a_drop_not_a_crash(workdir, monkeypatch):
+    a = api_record(workdir, 1, "krakovna2020x", fields={
+        "author": "A B, C D, E F, G H", "title": "Things", "journal": "Mind", "year": "2020"})
+    b = api_record(workdir, 1, "smith2001other", fields={
+        "author": "Smith, Jane", "title": "Other Things", "journal": "Mind", "year": "2001"})
+    domain(workdir, 1, [a, b], [keep(a), keep(b)])
+    ctx = ctx_for(workdir, Runner(monkeypatch))
+    annotated(ctx, 1)
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    result = ctx.store.read_record("bib-1")["result"]
+    assert [d["reason"].split(":")[0] for d in result["drops"]] == ["entry fails validation"]
+    assert result["entries"] == 1

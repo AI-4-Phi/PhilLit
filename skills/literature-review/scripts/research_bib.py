@@ -20,8 +20,9 @@ The accuracy rules it keeps:
   drop**, never a crash (and so is one the cleaner leaves invalid: the step
   passes it back in `exclude`): a field `bib_validator.REQUIRED_FIELDS` requires
   that the entry lacks (`missing required field: <name>`; @book takes author
-  OR editor, as `check_required_fields` does), or a LaTeX diacritic escape in
-  a fetched value (`entry fails validation: ...`). So a whole-file validation
+  OR editor, as `check_required_fields` does), a LaTeX diacritic escape in
+  a fetched value, or entry text pybtex cannot parse, such as a name with too
+  many commas (`entry fails validation: ...`). So a whole-file validation
   failure after these drops is a code bug.
 * **Final keys are derived here**, over the kept works in verified order:
   `bib_build.derive_key` within the domain; a web work's is
@@ -58,6 +59,7 @@ for _p in (str(_HERE), str(_HOOKS)):
         sys.path.insert(0, _p)
 
 import bib_build  # noqa: E402
+from pybtex.database import parse_string  # noqa: E402
 import research_notes  # noqa: E402
 from bib_comments import comment_defects  # noqa: E402
 from bib_validator import REQUIRED_FIELDS, check_latex_escapes  # noqa: E402
@@ -473,6 +475,17 @@ def _find_reports(workdir: Path, n: int) -> tuple[str, list[str], list[str], lis
     return date, sources, gaps, rels
 
 
+def _parse_error(text: str) -> str | None:
+    """The pybtex error one entry's text raises, else None: the validator's
+    syntax check parses the whole file, so an entry it cannot parse (a name
+    with too many commas) would block the domain instead of being a drop."""
+    try:
+        parse_string(text, "bibtex")
+    except Exception as exc:  # pybtex raises several unrelated types
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
 def _missing_required(entry_type: str, fields: dict) -> list[str]:
     """The fields `bib_validator.check_required_fields` would report missing
     (its table; @book's author-or-editor rule is that function's own)."""
@@ -631,6 +644,11 @@ def build_domain_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
         if escapes:
             drops.append({**base_drop, "stage": "bib",
                           "reason": f"entry fails validation: {escapes[0]}"})
+            continue
+        parse_error = _parse_error(text)
+        if parse_error:
+            drops.append({**base_drop, "stage": "bib",
+                          "reason": f"entry fails validation: {parse_error}"})
             continue
         taken.add(key)
         final_keys[prov] = key

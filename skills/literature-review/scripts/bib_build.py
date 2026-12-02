@@ -609,6 +609,26 @@ def suffixed_key(key: str, salt: str) -> str:
 
 # --- web --------------------------------------------------------------------------------
 
+def _split_author_string(raw) -> list:
+    """One page author value that holds several names. Some pages put every
+    author in one tag, comma-joined (measured: deepmind.google, nine names),
+    which BibTeX reads as one name with too many commas. Split on `;`; on
+    `,` when there are two or more commas, or one comma between two
+    multi-word names (`Jane Doe, John Roe`). One inverted name
+    (`Doe, Jane`) stays whole. A non-string passes through for `_names`."""
+    if not isinstance(raw, str):
+        return [raw]
+    if ";" in raw:
+        parts = raw.split(";")
+    elif raw.count(",") >= 2:
+        parts = raw.split(",")
+    elif raw.count(",") == 1 and all(" " in p.strip() for p in raw.split(",")):
+        parts = raw.split(",")
+    else:
+        return [raw]
+    return [p.strip() for p in parts if p.strip()]
+
+
 def web_fields(meta: dict, fills: dict, *, url: str | None = None) -> dict:
     """Fields of a web work: `title`, `author` (names joined with ` and `),
     `year` (the first four-digit year of the date) and `url`. A fill supplies
@@ -628,6 +648,7 @@ def web_fields(meta: dict, fills: dict, *, url: str | None = None) -> dict:
     authors = meta.get("authors") or fills.get("authors") or []
     if isinstance(authors, str):
         authors = [authors]
+    authors = [part for a in authors for part in _split_author_string(a)]
     put("author", " and ".join(_names(authors)))
     put("year", _first_year(meta.get("date")) or _first_year(fills.get("date")))
     put("url", url)
