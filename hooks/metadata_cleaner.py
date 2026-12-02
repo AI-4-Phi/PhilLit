@@ -938,7 +938,9 @@ def _doi_names_another_title(entry, api_entry: dict) -> bool:
 class CleaningAbstention:
     """Third outcome of find_api_entry_for_bib_entry: this entry's DOI matched
     indexed records - its existence is confirmed - but the year evidence is
-    contradictory, so the cleaner declines to clean. Falsy on purpose: for
+    contradictory, so the cleaner declines to clean. (Reason
+    `doi_names_another_title`: the DOI's record is another work, so the
+    ledger attests nothing for the entry.) Falsy on purpose: for
     every cleaning decision an abstention behaves exactly like no-match; only
     the cleaning ledger records the difference (api_matched: True +
     cleaning_abstained), so a year-scoped refusal is never converted into an
@@ -975,7 +977,10 @@ def find_api_entry_for_bib_entry(entry, index: MetadataIndex):
     Note the conflict test is EXISTENCE-based, not plurality-based: two
     records saying 2007 and one saying 2019 still abstain. That is
     intentional for a destructive fixer - do not "optimize" it into majority
-    rule without evidence that the majority is right."""
+    rule without evidence that the majority is right.
+
+    Residual: the title+year fallback checks no author, so a DOI-less entry
+    can match another same-title, same-year work's record."""
     doi_value = entry.fields.get('doi')
     if doi_value:
         api = find_api_entry_by_doi(doi_value, index)
@@ -1903,6 +1908,15 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
             # re-checks the DOI, so no extra trust is granted downstream.
             result["unmatched_entries"] += 1
             result["abstained_entries"] += 1
+            if api_entry.reason == "doi_names_another_title":
+                # The DOI's record is ANOTHER work: the match proves only
+                # that the DOI exists, never this entry. Nothing is attested,
+                # so no tier and no DOI-bound evidence path comes from it.
+                ledger_entries[entry_key] = {
+                    **_ledger_entry_for_unmatched(entry),
+                    "cleaning_abstained": api_entry.reason,
+                }
+                continue
             ledger_entries[entry_key] = {
                 "api_matched": True,
                 "verified_identifier": "doi",

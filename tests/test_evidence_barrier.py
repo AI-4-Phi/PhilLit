@@ -5541,20 +5541,37 @@ def test_the_article_fetch_gets_only_its_share_of_the_window(tmp_path, monkeypat
     assert 0 < seen["d"] <= eb_mod.UNTIL_FETCH_SHARE * window + 1
 
 
-@pytest.mark.parametrize("cleaning", ["matched", "abstained"])
-def test_a_kept_conflict_with_its_own_doi_reaches_the_abstract_tier(tmp_path, monkeypatch,
-                                                                    cleaning):
-    """PL-43: Verify keeps a work CrossRef does not confirm on its own
-    record, with its source record's own DOI. Its abstract is corroborated
-    by that DOI like any other entry's, whether the cleaner matched the
-    entry's own source record or abstained because the DOI's CrossRef record
-    is another work's (`doi_names_another_title`)."""
+def test_a_kept_conflict_with_its_own_doi_reaches_the_abstract_tier(tmp_path, monkeypatch):
+    """PL-43: Verify keeps a same-title work CrossRef does not confirm on
+    its own record, with its source record's own DOI. The cleaner matched
+    the entry's own source record by it, and its abstract is corroborated by
+    that DOI like any other entry's."""
     eb_mod = _barrier(monkeypatch)
-    doi = "10.1/jiang"
+    doi = "10.1/deng"
     record = {"api_matched": True, "verified_identifier": "doi",
               "verified_identifier_value": doi, "entry_type": "article"}
-    if cleaning == "abstained":
-        record["cleaning_abstained"] = "doi_names_another_title"
+    key = _corroboration_domain(tmp_path, source="s2", doi=doi, author="Deng, Yu",
+                                year="2023", key="deng2023epistemic",
+                                title="Epistemic Self-Trust and Its Limits",
+                                cleaning_entries={"deng2023epistemic": record})
+    calls = []
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    report = _report(tmp_path)
+    assert report["stamps"]["literature-domain-1.bib"][key] == "EVIDENCE-ABSTRACT"
+    assert calls and calls[0]["fields"]["doi"] == doi
+
+
+def test_a_doi_naming_another_work_opens_no_tier_by_that_doi(tmp_path, monkeypatch):
+    """PL-43: the cleaner abstained because the record at the entry's DOI is
+    another work (Chen's title, Jiang's DOI). Its ledger attests nothing,
+    and corroboration may not use that DOI: an s2 claim is unprobeable, so
+    no abstract is attested by it and no existence is granted."""
+    eb_mod = _barrier(monkeypatch)
+    doi = "10.1/jiang"
+    record = {"api_matched": False, "verified_identifier": None,
+              "verified_identifier_value": None, "entry_type": "article",
+              "cleaning_abstained": "doi_names_another_title"}
     key = _corroboration_domain(tmp_path, source="s2", doi=doi, author="Chen, Wei",
                                 year="2026", key="chen2026supporting",
                                 title="Supporting or Replacing Students'Reasoning?",
@@ -5563,5 +5580,15 @@ def test_a_kept_conflict_with_its_own_doi_reaches_the_abstract_tier(tmp_path, mo
     _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
     assert eb_mod.execute(tmp_path, 1) == 0
     report = _report(tmp_path)
-    assert report["stamps"]["literature-domain-1.bib"][key] == "EVIDENCE-ABSTRACT"
-    assert calls and calls[0]["fields"]["doi"] == doi
+    bib = "literature-domain-1.bib"
+    assert report["abstract_corroboration"][bib][key]["outcome"] == "probe_unavailable"
+    assert report["stamps"][bib][key] == "EVIDENCE-NONE"
+    assert calls == []
+    # A CORE claim goes by title, never by that DOI.
+    monkeypatch.setenv("CORE_API_KEY", "sk-core")
+    key = _corroboration_domain(tmp_path, source="core", doi=doi, author="Chen, Wei",
+                                year="2026", key="chen2026supporting",
+                                title="Supporting or Replacing Students'Reasoning?",
+                                cleaning_entries={"chen2026supporting": record})
+    assert eb_mod.execute(tmp_path, 1) == 0
+    assert calls and "doi" not in calls[0]["fields"]

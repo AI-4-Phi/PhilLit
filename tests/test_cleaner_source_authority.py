@@ -1997,8 +1997,11 @@ def test_a_doi_record_of_another_work_does_not_clean_the_entry(tmp_path):
     ledger = json.loads((tmp_path / "intermediate_files" / "json"
                          / "cleaning_ledger-literature-domain-3.json")
                         .read_text(encoding="utf-8"))
-    assert ledger["entries"]["chen2026supporting"]["cleaning_abstained"] == \
-        "doi_names_another_title"
+    rec = ledger["entries"]["chen2026supporting"]
+    assert rec["cleaning_abstained"] == "doi_names_another_title"
+    # The DOI names another work: nothing about this entry is attested.
+    assert rec["api_matched"] is False
+    assert rec["verified_identifier"] is None and rec["verified_identifier_value"] is None
 
 
 @pytest.mark.parametrize("api_title", [
