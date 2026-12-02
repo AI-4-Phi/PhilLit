@@ -921,7 +921,10 @@ def _doi_names_another_title(entry, api_entry: dict) -> bool:
     book's DOI). Measured (PL-43): a work Verify kept on its own record because
     CrossRef's record for its DOI is another work's; that work's entry-scoped
     CrossRef record, kept by another entry, would otherwise rewrite this
-    entry's year and strip its details."""
+    entry's year and strip its details. Asked of an ENTRY-SCOPED record
+    only (the one class that may rewrite a year): on the pl43-t1 bibs a broad
+    dump's longer title for the same work (an OpenAlex survey title with its
+    full subtitle) was the only other hit, 1 of 1141 entries."""
     bib_title = entry.fields.get('title') or ''
     api_title = _plain_title(api_entry.get('title'))
     if not title_key(bib_title) or not title_key(api_title):
@@ -976,7 +979,8 @@ def find_api_entry_for_bib_entry(entry, index: MetadataIndex):
     doi_value = entry.fields.get('doi')
     if doi_value:
         api = find_api_entry_by_doi(doi_value, index)
-        if api is not None and _doi_names_another_title(entry, api):
+        if (api is not None and api.get("entry_scoped")
+                and _doi_names_another_title(entry, api)):
             # The DOI found a record of another work: it cannot correct
             # this one. Abstain, without the title+year fallback (the DOI
             # did match; see the pooled-conflict comment below).

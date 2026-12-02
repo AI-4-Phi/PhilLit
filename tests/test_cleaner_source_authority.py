@@ -2012,3 +2012,20 @@ def test_a_doi_record_of_the_same_work_still_cleans(tmp_path, api_title):
     bib, json_dir = _kept_conflict_case(tmp_path, api_title=api_title)
     result = clean_bibtex(bib, json_dir)
     assert result["abstained_entries"] == 0 and result["years_corrected"] == 1
+
+
+def test_only_an_entry_scoped_record_of_another_title_abstains(tmp_path):
+    """A broad dump's record of the DOI with another title is matched as
+    before (measured on pl43-t1: an OpenAlex survey title with its full
+    subtitle was the only such hit, 1 of 1141 entries)."""
+    bib, json_dir = _kept_conflict_case(tmp_path)
+    verify = json_dir / "verify_1_jiang2025aibased.json"
+    data = json.loads(verify.read_text(encoding="utf-8"))
+    data["results"].append(dict(data["results"][0], doi="10.1/other", title="Another"))
+    verify.write_text(json.dumps(data), encoding="utf-8")     # now a broad dump
+    clean_bibtex(bib, json_dir)
+    ledger = json.loads((tmp_path / "intermediate_files" / "json"
+                         / "cleaning_ledger-literature-domain-3.json").read_text(encoding="utf-8"))
+    # (The pooled 2025/2026 year conflict still abstains, as before.)
+    assert ledger["entries"]["chen2026supporting"].get("cleaning_abstained") != \
+        "doi_names_another_title"

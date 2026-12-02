@@ -1178,7 +1178,7 @@ class TestHelperFunctions:
         matched.fields['doi'] = '10.1177/1470594X14542566'  # matches by DOI
         api = find_api_entry_for_bib_entry(matched, index)
         assert api is not None and api["year"] == 2014
-        # A DOI whose record carries another work's title abstains (PL-43).
+        # An entry-scoped record of the DOI with another title abstains (PL-43).
         other = Entry('article')
         other.fields['title'] = 'Something Else Entirely'
         other.fields['doi'] = '10.1177/1470594X14542566'
