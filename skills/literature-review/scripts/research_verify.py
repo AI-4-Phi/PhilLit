@@ -30,10 +30,10 @@ Per API candidate (the lookup policy):
   source; nothing found is `no_match` (detail "rejected request (400)" when
   a source rejected it), but only when no source of the chain was
   unavailable: then the candidate stays pending.
-* A PhilPapers search title of the form "Name, Title" (`_name_title`: 2-4
-  capitalized words, no digit, before the first comma) that ends in
-  `no_match` is searched again as the Title alone by Name's surname; a hit
-  of that search counts only when its first author is that surname.
+* A PhilPapers search title that starts with its authors ("Name, Title" or
+  "Name, Name & Name, Title"; `_name_title`) that ends in `no_match` is
+  searched again as the Title alone by the first author's surname; a hit of
+  that search counts only when its first author is that surname.
 * Title-search hits: only hits whose title equals the hint's under
   `title_key` (or differs by a subtitle) count; they rank by title, then year,
   then first-author surname. The top hits must describe ONE work (same title
@@ -122,7 +122,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 8
+VERIFY_VERSION = 9
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -442,17 +442,45 @@ _same_surname = bib_build._same_surname
 _DIGIT = re.compile(r"[0-9]")
 
 
+_PARTICLES = frozenset({"de", "van", "von", "der", "den", "di", "da", "du", "del",
+                        "della", "le", "la"})
+_EDS = re.compile(r"\s*\((?:eds?\.?)\)\s*$")
+
+
+def _is_name(text: str) -> bool:
+    """2-4 words, no digit, the first and last capitalized, any between
+    capitalized or a surname particle ("Claes H. de Vreese")."""
+    words = text.split()
+    if not 2 <= len(words) <= 4 or _DIGIT.search(text):
+        return False
+    return (words[0][0].isupper() and words[-1][0].isupper()
+            and all(w[0].isupper() or w in _PARTICLES for w in words))
+
+
 def _name_title(title: str) -> tuple[str, str] | None:
-    """A PhilPapers search title of the form `<Name>, <Title>` (measured:
-    "Alessandra Tanesini, Intellectual Autonomy and Its Vices"): (Title,
-    Name's surname) when the part before the first comma is 2-4 words, each
-    capitalized, with no digit; else None."""
-    name, sep, rest = (title or "").partition(",")
-    rest = rest.strip()
-    words = name.split()
-    if not sep or not rest or not 2 <= len(words) <= 4 or _DIGIT.search(name):
+    """A PhilPapers search title that starts with its authors (measured:
+    "Alessandra Tanesini, Intellectual Autonomy and Its Vices"; "Pii Telakivi,
+    Tomi Kokkonen, Raul Hakli & Pekka Mäkelä, AI-Extended Moral Agency?"):
+    (Title, the first author's surname), else None. The authors are names
+    (`_is_name`) joined by ", ", the last two by " & " (an "(eds.)" after the
+    last allowed); without an " & ", one name before the first comma."""
+    segs = (title or "").split(", ")
+    if len(segs) < 2:
         return None
-    if not all(w[0].isupper() for w in words):
+    for i, seg in enumerate(segs[:-1]):
+        if " & " in seg:
+            a, _, b = seg.partition(" & ")
+            if all(map(_is_name, segs[:i])) and _is_name(a) and _is_name(_EDS.sub("", b)):
+                first = segs[0] if i else a
+                rest = ", ".join(segs[i + 1:]).strip()
+                surname = first_author_surname(first.strip(), "")
+                return (rest, surname) if rest and surname else None
+            break
+        if not _is_name(seg):
+            break
+    name = _EDS.sub("", segs[0])
+    rest = ", ".join(segs[1:]).strip()
+    if not rest or not _is_name(name):
         return None
     surname = first_author_surname(name.strip(), "")
     return (rest, surname) if surname else None

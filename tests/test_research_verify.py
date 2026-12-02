@@ -1191,6 +1191,25 @@ def test_philpapers_name_title_outage_is_pending(workdir):
     ("Kant 1785, Groundwork", None),                         # a digit
     ("the Moral Law, Again", None),                          # not capitalized
     ("Ann Bea Cee Dee Eff, Title", None),                    # five words
+    # several authors, the last two joined by " & " (measured, run 3)
+    ("Russell McPhee & Damian Cox, Intellectual autonomy as the aim of critical thinking",
+     ("Intellectual autonomy as the aim of critical thinking", "McPhee")),
+    ("Pii Telakivi, Tomi Kokkonen, Raul Hakli & Pekka Mäkelä, AI-Extended Moral Agency?",
+     ("AI-Extended Moral Agency?", "Telakivi")),
+    ("E. F. Risko, M. O. Kelly, P. Patel & C. Gaspar, Offloading memory leaves us "
+     "vulnerable to memory manipulation",
+     ("Offloading memory leaves us vulnerable to memory manipulation", "Risko")),
+    ("Theo Araujo, Natali Helberger, Sanne Kruikemeier & Claes H. de Vreese, In AI we "
+     "trust? Perceptions about automated decision-making by artificial intelligence",
+     ("In AI we trust? Perceptions about automated decision-making by artificial "
+      "intelligence", "Araujo")),
+    ("Jonathan Matheson & Kirk Lougheed (eds.), Epistemic Autonomy",
+     ("Epistemic Autonomy", "Matheson")),
+    ("Paul Smart, Robert Clowes & Andy Clark, ChatGPT, extended: large language models "
+     "and the extended mind",
+     ("ChatGPT, extended: large language models and the extended mind", "Smart")),
+    ("Uwe Peters, Science & Society", ("Science & Society", "Peters")),  # "&" in the title
+    ("Fate & Luck, Again", None),                            # one-word names
 ])
 def test_name_title_split(title, want):
     assert rv._name_title(title) == want
@@ -1211,4 +1230,4 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_8():
-    assert rv.VERIFY_VERSION == 8
+    assert rv.VERIFY_VERSION == 9
