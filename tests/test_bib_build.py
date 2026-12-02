@@ -182,7 +182,8 @@ def test_title_with_year_only_is_enough():
 
 
 def test_conflict_names_both_values():
-    out, detail = bb.identity_outcome(n("s2", s2(year=2017)), n("crossref", crossref()))
+    # No shared DOI: on the source's own DOI any year gap is online-first.
+    out, detail = bb.identity_outcome(n("s2", s2(year=2017, doi=None)), n("crossref", crossref()))
     assert out == "conflict"
     assert "2017" in detail and "2019" in detail
 
@@ -221,7 +222,7 @@ def test_subtitle_only_difference_with_another_surname_is_conflict():
 def test_subtitle_only_difference_needs_both_year_and_surname():
     src = n("s2", s2(title="On the Nature of Trust: A Study", authors=()))
     assert bb.identity_outcome(src, n("crossref", crossref()))[0] == "conflict"
-    src = n("s2", s2(title="On the Nature of Trust: A Study", year=2017))
+    src = n("s2", s2(title="On the Nature of Trust: A Study", year=2017, doi=None))
     assert bb.identity_outcome(src, n("crossref", crossref()))[0] == "conflict"
 
 
@@ -741,3 +742,74 @@ def test_web_fields_split_two_full_names_and_semicolons():
 def test_web_fields_keep_one_inverted_name():
     f = bb.web_fields({"title": "T", "authors": ["Doe, Jane"]}, {})
     assert f["author"] == "Doe, Jane"
+
+
+# --- PL-43 part 1: measured false conflicts (run pl43-t1) ---------------------
+
+@pytest.mark.parametrize("a,b", [
+    ("Kassar", "El Kassar"),      # S2 "Nadja El Kassar" vs CrossRef family "El Kassar"
+    ("Alanezi", "Al-Anezi"),      # OpenAlex vs CrossRef
+    ("Mızrak", "Mizrak"),         # dotless i (S2) vs CrossRef
+    ("O'Neill", "ONeill"),
+])
+def test_one_surname_written_two_ways_agrees(a, b):
+    assert bb._same_surname(a, b) and bb._same_surname(b, a)
+
+
+@pytest.mark.parametrize("a,b", [("Chen", "Jiang"), ("Deng", "邓"), ("Kassar", "Kass"),
+                                 ("Smith", "")])
+def test_other_surnames_still_disagree(a, b):
+    assert not bb._same_surname(a, b) and not bb._same_surname(b, a)
+
+
+def test_el_kassar_pair_matches_as_online_first():
+    # s2_1_q3.json record 2 against CrossRef 10.1080/02691728.2020.1839592.
+    t = "The Powers of Individual and Collective Intellectual Self-Trust in Dealing with Epistemic Injustice"
+    src = n("s2", s2(title=t, authors=("Nadja El Kassar",), year=2020,
+                     doi="10.1080/02691728.2020.1839592"))
+    cr = n("crossref", crossref(title=t, authors=(("El Kassar", "Nadja"),), year="2021",
+                                doi="10.1080/02691728.2020.1839592"))
+    out, detail = bb.identity_outcome(src, cr)
+    assert out == "matched", detail
+
+
+def test_a_double_escaped_no_break_space_is_no_title_disagreement():
+    # CrossRef 10.2139/ssrn.4898213 as served (cached lookup, run pl43-t1).
+    t = "Critique of Generative AI Can Harm Learning Study Design"
+    src = n("s2", s2(title=t, authors=("Steffi Tan",), year=2024, doi="10.2139/ssrn.4898213"))
+    raw = crossref(title=t + "&amp;nbsp;", authors=(("Tan", "Steffi"),), year=2024,
+                   doi="10.2139/ssrn.4898213", typ="misc", container="")
+    cr = n("crossref", raw)
+    assert cr["title"] == t
+    assert bb.identity_outcome(src, cr)[0] == "matched"
+    assert n("crossref", crossref(title="A&nbsp;B"))["title"] == "A B"
+    assert n("crossref", crossref(title="A &amp;amp; B"))["title"] == "A &amp; B"
+
+
+def _carter(doi_s, doi_c):
+    t = "Intellectual autonomy, epistemic dependence and cognitive enhancement"
+    src = n("s2", s2(title=t, authors=("J. Carter",), year=2017, doi=doi_s,
+                     venue="Synthese"))
+    cr = n("crossref", crossref(title=t, authors=(("Carter", "J. Adam"),), year="2020",
+                                doi=doi_c, container="Synthese"))
+    return src, cr
+
+
+def test_same_doi_any_year_gap_is_online_first():
+    # s2_1_q2.json record 0: S2 2017 (online), CrossRef 2020 (published-print).
+    src, cr = _carter("10.1007/s11229-017-1549-y", "10.1007/s11229-017-1549-y")
+    out, detail = bb.identity_outcome(src, cr)
+    assert out == "matched" and "online-first: s2 2017, crossref 2020" in detail
+    _, fields, origin = bb.build_fields(src, cr, [])
+    assert fields["year"] == "2020" and origin["year"] == "crossref"
+
+
+def test_a_year_gap_without_a_shared_doi_stays_a_conflict():
+    src, cr = _carter(None, "10.1007/s11229-017-1549-y")
+    assert bb.identity_outcome(src, cr)[0] == "conflict"
+    src, cr = _carter("10.1007/other", "10.1007/s11229-017-1549-y")
+    assert bb.identity_outcome(src, cr)[0] == "conflict"
+    # the same DOI does not excuse another first author
+    src, cr = _carter("10.1007/s11229-017-1549-y", "10.1007/s11229-017-1549-y")
+    cr["authors"] = ["Jones, Ann"]
+    assert bb.identity_outcome(src, cr)[0] == "conflict"

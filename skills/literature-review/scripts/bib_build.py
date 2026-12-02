@@ -50,13 +50,17 @@ the earlier year (a paperback reissue). A chapter (@incollection,
 @inproceedings) keeps its book's year: back-dating it to the original
 article would contradict the `booktitle` beside it (a REPRINTED chapter,
 whose source year is earlier than its book's, therefore matches and keeps
-the book's year). Years ONE apart, with title and surname agreeing, are an
-online-first pair: the later year is the citation year, because CrossRef's
-earliest date is the online one -- unless CrossRef's `year_basis` is in
-`metadata_cleaner`'s version-of-record set (bound here as
-`VERSION_OF_RECORD_BASES`): then CrossRef's year is the citation year. CrossRef titles and containers are read
-with HTML tags stripped and entities decoded. Every written value, from any
-source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
+the book's year). Years ONE apart, or any gap when CrossRef's DOI is the
+source record's own, with title and surname agreeing, are an online-first
+pair. For years one apart the later year is the citation year, because
+CrossRef's earliest date is the online one -- unless CrossRef's `year_basis`
+is in `metadata_cleaner`'s version-of-record set (bound here as
+`VERSION_OF_RECORD_BASES`): then CrossRef's year is the citation year. A wider
+gap takes CrossRef's year. CrossRef titles and containers are read with HTML
+tags stripped and entities decoded (a double-escaped no-break space too).
+Surnames agree under `_same_surname`, which also folds one name written two
+ways (`El Kassar` / `Kassar`, `Al-Anezi` / `Alanezi`, `Mızrak` / `Mizrak`).
+Every written value, from any source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
 except in `doi` and `url`.
 """
 from __future__ import annotations
@@ -193,14 +197,21 @@ _HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>")
 _LATEX_SPECIAL_RE = re.compile(r"(?<!\\)([&%#])")
 
 
+# A no-break space entity left after one decoding: CrossRef serves some
+# titles double-escaped (measured: `...Study Design&amp;nbsp;`, 10.2139/ssrn.4898213).
+_NBSP_ENTITY_RE = re.compile(r"&(?:nbsp|#160|#x0*a0);", re.IGNORECASE)
+
+
 def _from_html(value) -> str | None:
     """CrossRef's title markup as plain text: tags stripped, entities
-    decoded (`<i>Foo</i> &amp; Bar` -> `Foo & Bar`). Escaping happens once,
-    for every source, when a field is written (`_written`)."""
+    decoded (`<i>Foo</i> &amp; Bar` -> `Foo & Bar`), and a no-break space
+    entity still left after that (a double-escaped `&amp;nbsp;`) read as a
+    space. Escaping happens once, for every source, when a field is written
+    (`_written`)."""
     s = _text(value)
     if not s:
         return None
-    return _text(html.unescape(_HTML_TAG_RE.sub("", s)))
+    return _text(_NBSP_ENTITY_RE.sub(" ", html.unescape(_HTML_TAG_RE.sub("", s))))
 
 
 # Identifiers are written verbatim: a `%` or `#` in a DOI or URL is part of it.
@@ -318,11 +329,34 @@ def _surname(rec: dict) -> str:
                                 " and ".join(rec.get("editors") or []))
 
 
+def _surname_words(name: str) -> list[str]:
+    """A surname's words for `_same_surname`: dotless `ı` read as `i`,
+    accents dropped, then `title_key`'s fold."""
+    s = unicodedata.normalize("NFKD", (name or "").replace("ı", "i"))
+    return title_key("".join(c for c in s if not unicodedata.combining(c))).split()
+
+
 def _same_surname(a: str, b: str) -> bool:
+    """Do two first-author surnames name one person? Equal under `title_key`
+    or `ascii_variants`, or one name written two ways: equal once spaces,
+    hyphens and apostrophes are dropped (`Alanezi` / `Al-Anezi`), one's
+    words a trailing run of the other's (`Kassar` / `El Kassar`: a particle
+    one record keeps in the surname), or equal with dotless `ı` read as `i`
+    (`Mızrak` / `Mizrak`). Local to this module: `bib_identity`'s folds are
+    unchanged. A name that folds to no words (a CJK name) agrees only by
+    the first two tests, so `Deng` / `邓` disagree."""
     ka, kb = title_key(a), title_key(b)
     if ka and ka == kb:
         return True
-    return bool(ascii_variants(a) & ascii_variants(b))
+    if ascii_variants(a) & ascii_variants(b):
+        return True
+    wa, wb = _surname_words(a), _surname_words(b)
+    if not wa or not wb:
+        return False
+    if "".join(wa) == "".join(wb):
+        return True
+    short, long_ = sorted((wa, wb), key=len)
+    return long_[len(long_) - len(short):] == short
 
 
 def _same_publisher(a: dict, b: dict) -> bool:
@@ -364,8 +398,8 @@ def _year_relation(source: dict, crossref: dict, others, title_ok: bool,
     year the source, or a record in `others` carrying the source's year,
     attests with the same publisher and title. `reprint`: a chapter
     (CrossRef's book is later than the source's year) whose title and
-    surname agree. `online-first`: years one apart, title and surname
-    agreeing."""
+    surname agree. `online-first`: years one apart, or any gap when the
+    source record's own DOI is CrossRef's, title and surname agreeing."""
     y_s, y_c = source["year"], crossref["year"]
     if _reissue(source, crossref) or any(
             o.get("year") == y_s and _reissue(o, crossref) for o in others or ()):
@@ -375,6 +409,10 @@ def _year_relation(source: dict, crossref: dict, others, title_ok: bool,
     if crossref.get("bibtex_type") in _CHAPTER_TYPES + ("inbook",) and int(y_s) < int(y_c):
         return "reprint"
     if abs(int(y_s) - int(y_c)) == 1:
+        return "online-first"
+    if source.get("doi") and source["doi"].lower() == (crossref.get("doi") or "").lower():
+        # CrossRef reached by the source record's own DOI: one work, whatever
+        # the gap between its online and its print year.
         return "online-first"
     return None
 
