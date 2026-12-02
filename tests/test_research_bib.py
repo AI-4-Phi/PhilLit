@@ -672,3 +672,28 @@ def test_an_entry_the_cleaner_leaves_invalid_is_dropped_and_the_bib_rebuilt(work
     assert not (workdir / J / "verify_1_doe2002edited.json").exists()
     assert rec["result"]["materialised"] == [f"{J}/verify_1_frankfurt1971freedom.json"]
     assert ctx.store.is_current("bib-1")
+
+
+def test_a_domain_whose_every_kept_work_the_cleaner_invalidates(workdir, monkeypatch):
+    # Every kept work is dropped by the clean stage: the second pass writes a
+    # bib with only the notes block, which validates, so the domain is
+    # recorded with zero entries (the thin-domain rule then applies), not a
+    # crash on every rerun.
+    book = api_record(workdir, 1, "doe2002edited", entry_type="book", fields={
+        "editor": "Doe, Jane", "title": "The Edited Volume", "year": "2002",
+        "publisher": "Oxford University Press", "doi": "10.1000/vol"},
+        raw_results=[{"verified": True, "doi": "10.1000/vol", "title": "The Edited Volume",
+                      "authors": [], "editors": [{"family": "Doe", "given": "Jane"}],
+                      "year": 2002, "year_basis": "published-print", "container_title": "",
+                      "publisher": "Hutchinson", "type": "edited-book",
+                      "suggested_bibtex_type": "book"}])
+    domain(workdir, 1, [book], [keep(book)])
+    ctx = ctx_for(workdir, Runner(monkeypatch, real_clean=True))
+    annotated(ctx, 1)
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    rec = ctx.store.read_record("bib-1")
+    assert rec["result"]["entries"] == 0
+    assert [d["stage"] for d in rec["result"]["drops"]] == ["clean"]
+    assert bib_entries(workdir) == [] and "PAPERS_FOUND: 0 total" in block(workdir)
+    assert rec["result"]["materialised"] == []
+    assert ctx.store.is_current("bib-1")

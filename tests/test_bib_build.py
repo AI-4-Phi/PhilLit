@@ -335,7 +335,7 @@ def test_crossref_html_title_is_cleaned_and_matches():
 
 def test_online_first_years_one_apart_match_and_take_the_later():
     src = n("s2", s2(year=2020))
-    for basis in ("published", "published-online", None):
+    for basis in ("created", None):
         raw = crossref(year="2019")
         raw["year_basis"] = basis
         cr = n("crossref", raw)
@@ -345,11 +345,17 @@ def test_online_first_years_one_apart_match_and_take_the_later():
         assert fields["year"] == "2020" and srcs["year"] == "s2"
 
 
-def test_a_print_basis_crossref_year_is_the_citation_year():
+def test_the_version_of_record_set_is_the_cleaner_s_own():
+    sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
+    import metadata_cleaner
+    assert bb.VERSION_OF_RECORD_BASES is metadata_cleaner._VERSION_OF_RECORD_BASES
+
+
+def test_a_version_of_record_crossref_year_is_the_citation_year():
     # Measured with the real cleaner (PL-43 Task 5): S2 2020, CrossRef 2019 from
-    # published-print. The later year would be rewritten back to 2019.
+    # any version-of-record date. The later year would be rewritten back to 2019.
     src = n("s2", s2(year=2020))
-    for basis in ("published-print", "issued"):
+    for basis in ("published-print", "published", "published-online"):
         raw = crossref(year="2019")
         raw["year_basis"] = basis
         cr = n("crossref", raw)

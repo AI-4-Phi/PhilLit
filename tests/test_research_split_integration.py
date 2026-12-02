@@ -234,9 +234,13 @@ def test_build_s_merged_bib_keeps_every_kept_work(review, monkeypatch):
     assert report["status"] == "complete"
 
 
-def test_a_print_basis_year_survives_the_real_cleaner(tmp_path, monkeypatch):
-    # S2 2020, CrossRef 2019 from published-print: the citation year is 2019,
-    # and the real cleaner leaves it alone.
+@pytest.mark.parametrize("basis, year", [
+    ("published-print", "2019"), ("published", "2019"), ("published-online", "2019"),
+    ("created", "2020")])
+def test_the_year_agrees_with_the_real_cleaner(tmp_path, monkeypatch, basis, year):
+    # S2 2020, CrossRef 2019: a version-of-record CrossRef year is the citation
+    # year (the cleaner's own rule), so the real cleaner corrects nothing and
+    # the key carries it; a `created` year is no evidence, the later year stays.
     ws = tmp_path / "ws"
     w = ws / "reviews" / "topic"
     wj(w, f"{P}/plan.json", {"domains": [{"n": 1, "name": "A", "focus": "f",
@@ -247,7 +251,7 @@ def test_a_print_basis_year_survives_the_real_cleaner(tmp_path, monkeypatch):
     src = s2("P1", title, 2020, authors=("Harry G. Frankfurt",), doi="10.1/of",
              abstract=ABSTRACT)
     record = cr(title, 2019, family="Frankfurt", given="Harry G.", doi="10.1/of")
-    record["year_basis"] = "published-print"
+    record["year_basis"] = basis
     fake = Fake(s2={"P1": src}, cr_doi={"10.1/of": record})
     assert rv.verify_domain(w, 1, until=None, lookups=fake)["status"] == "ok"
     ctx = st.Ctx(workdir=w, workspace=ws, name="topic", store=ps.Store(w), scripts=SCRIPTS,
@@ -255,6 +259,7 @@ def test_a_print_basis_year_survives_the_real_cleaner(tmp_path, monkeypatch):
     _annotate(ctx, 1)
     assert st.step_bib(ctx, 1)["status"] == "ok"
     [entry] = st.read_bib_entries(w / "literature-domain-1.bib")
-    assert entry["fields"]["year"] == "2019"
+    assert entry["fields"]["year"] == year
+    assert entry["key"] == f"frankfurt{year}freedom"
     cleaner = ctx.store.read_record("bib-1")["result"]["cleaner"]
     assert cleaner["applied_year_corrections"] == [] and cleaner["years_corrected"] == 0

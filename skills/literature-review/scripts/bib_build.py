@@ -52,8 +52,9 @@ article would contradict the `booktitle` beside it (a REPRINTED chapter,
 whose source year is earlier than its book's, therefore matches and keeps
 the book's year). Years ONE apart, with title and surname agreeing, are an
 online-first pair: the later year is the citation year, because CrossRef's
-earliest date is the online one -- unless CrossRef's `year_basis` names the
-print/issued date, which is then the citation year. CrossRef titles and containers are read
+earliest date is the online one -- unless CrossRef's `year_basis` is in
+`metadata_cleaner`'s version-of-record set (bound here as
+`VERSION_OF_RECORD_BASES`): then CrossRef's year is the citation year. CrossRef titles and containers are read
 with HTML tags stripped and entities decoded. Every written value, from any
 source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
 except in `doi` and `url`.
@@ -75,6 +76,10 @@ from bib_identity import (DOI_SHAPE, ascii_variants,  # noqa: E402
                           first_author_surname, normalize_doi,
                           normalize_journal, split_author_list, title_key,
                           titles_differ_by_subtitle, year_key)
+# The CrossRef date fields whose year IS the citation year: the cleaner's own
+# set (an alias, not a copy), so the two can never disagree on a year.
+from metadata_cleaner import \
+    _VERSION_OF_RECORD_BASES as VERSION_OF_RECORD_BASES  # noqa: E402
 
 sys.path.pop(0)
 
@@ -93,8 +98,6 @@ _S2_JOURNAL_TYPES = {"JournalArticle", "Review"}
 # Repositories, never a journal (compared under title_key).
 _REPOSITORY_VENUES = {"arxiv", "arxiv org"}
 
-# CrossRef date fields that ARE the citation year (verify_paper's `year_basis`).
-_PRINT_BASES = ("published-print", "issued")
 _YEAR_RE = re.compile(r"[0-9]{4}")
 _FIRST_YEAR_RE = re.compile(r"(?<![0-9])[0-9]{4}(?![0-9])")
 _AND_WORD_RE = re.compile(r"\band\b", re.IGNORECASE)
@@ -531,12 +534,12 @@ def build_fields(source: dict, crossref: dict | None,
                 year, y_src, reissued = rec["year"], rec["source"], True
     if (crossref is not None and not reissued and year and source.get("year")
             and int(source["year"]) == int(year) + 1
-            and crossref.get("year_basis") not in _PRINT_BASES):
-        # Online-first: CrossRef's `published` date is the earliest one, not
-        # the citation year; the later of two years one apart is the print
-        # year. Unless CrossRef says its year IS the print/issued date
-        # (`year_basis`, verify_paper.extract_year): then it is the citation
-        # year, and metadata_cleaner would restore it anyway.
+            and crossref.get("year_basis") not in VERSION_OF_RECORD_BASES):
+        # Online-first: years one apart, and CrossRef's year comes from no
+        # version-of-record date (`created`, or no `year_basis`): the later
+        # year is the print year. A version-of-record year is the citation
+        # year by the cleaner's rule (metadata_cleaner._year_is_overwritable),
+        # which would otherwise rewrite the later year back.
         # A chapter's book year is already the later one (reprint rule).
         year, y_src = source["year"], source["source"]
     put("year", year, y_src)
