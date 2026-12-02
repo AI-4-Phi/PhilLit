@@ -5,7 +5,7 @@ Removes BibTeX bibliographic metadata that cannot be verified against API output
 preventing hallucinated data from persisting in the bibliography.
 
 This is a fix, not a block: it automatically removes unverifiable fields while
-preserving verified data, and lets the subagent finish.
+preserving verified data, and lets the bib step go on.
 
 Features:
 1. Removes unverifiable fields (journal, booktitle, volume, number, pages, publisher, doi)

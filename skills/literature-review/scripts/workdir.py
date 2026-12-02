@@ -15,11 +15,11 @@ needs the directory calls `resolve` instead of parsing the pointer. Every subcom
 one JSON object on stdout: exit 2 on a refusal, exit 1 on a crash (still one
 JSON object, `{"error": "workdir.py crashed: ..."}`); a `resolve` refusal
 about the review exits 0, while a configuration error (ConfigError) exits 1,
-so the hook fails closed on it as on a crash.
+so a caller fails closed on it as on a crash.
 The one exception is an argparse usage error (an unknown subcommand or a
 missing argument): argparse prints its own message to stderr and exits 2
 with no JSON. Every caller treats output that is not one JSON object as a
-crash (the hook fails closed; the front-door skill reports and stops).
+crash (a caller fails closed; the front-door skill reports and stops).
 
 The location is fixed (`XDG_STATE_HOME` is ignored), so one permission-rule
 string works on every machine. `ws-key` only NAMES a folder: ownership is
@@ -1465,7 +1465,7 @@ def cmd_revise(workspace: Path, name: str, new_name: str | None = None) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     """--workspace does not move .env discovery; a caller passing it runs
-    from the workspace (the hook cd's there)."""
+    from the workspace."""
     load_dotenv(find_dotenv(usecwd=True), override=True)
     parser = argparse.ArgumentParser(
         description="Owner of the review working directory (see the module docstring).")
