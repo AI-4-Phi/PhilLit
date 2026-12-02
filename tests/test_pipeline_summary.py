@@ -768,3 +768,48 @@ def test_a_probe_error_stop_is_not_called_a_time_bound():
     so instead of blaming the time bound."""
     s = sm._abstract_cut_sentence({"corroboration_deadline": 5, "probe_error": 3})
     assert "plumbing failed 3 times" in s and "time bound" not in s
+
+
+def _kept_conflicts(ctx):
+    """Domain 1's Verify kept two works CrossRef does not confirm; the
+    annotator dropped one, so only the other is in the bib."""
+    write_json(ctx, f"{RES}/verified-1.json", {"version": 1, "domain": 1, "drops": [], "records": [
+        {"key": "chen2026supporting", "outcome": "conflict", "raw": {"s2": "x"},
+         "detail": "title: s2 'Supporting or Replacing' vs crossref 'AI-based cognitive "
+                   "offloading'; first author: s2 Chen vs crossref Jiang"},
+        {"key": "deng2024trust", "outcome": "conflict", "raw": {"s2": "y"},
+         "detail": "first author: s2 Deng vs crossref 邓"},
+        {"key": "smith2019deep", "outcome": "matched", "raw": {"s2": "z", "crossref": "w"},
+         "detail": "identity agrees"}]})
+    ctx.store.write_record("bib-1", inputs={}, outputs={}, result={
+        "step_status": "ok", "entries": 2, "drops": [], "basis_changed": [],
+        "final_keys": {"chen2026supporting": "chen2026supportinga",
+                       "smith2019deep": "smith2019deep"}})
+
+
+def test_works_not_confirmed_by_crossref_are_listed_and_counted(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    _kept_conflicts(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["domains"][0]["not_confirmed"] == [
+        {"key": "chen2026supportinga", "source": "s2",
+         "detail": "title: s2 'Supporting or Replacing' vs crossref 'AI-based cognitive "
+                   "offloading'; first author: s2 Chen vs crossref Jiang"}]
+    assert data["domains"][1]["not_confirmed"] == []
+    assert data["counts"]["not_confirmed"] == 1
+    assert "## Not confirmed by CrossRef" in md
+    section = md.split("## Not confirmed by CrossRef", 1)[1].split("\n## ", 1)[0]
+    assert "chen2026supportinga (s2): title: s2 'Supporting or Replacing'" in section
+    assert "deng2024trust" not in section and "smith2019deep" not in section
+    digest = sm.render_digest(data, "run-summary.md")
+    assert "1 kept work not confirmed by CrossRef (see Not confirmed by CrossRef)." in digest
+
+
+def test_no_kept_conflict_no_section(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["counts"]["not_confirmed"] == 0
+    assert "Not confirmed by CrossRef" not in md
+    assert "not confirmed by CrossRef" not in sm.render_digest(data, "run-summary.md")

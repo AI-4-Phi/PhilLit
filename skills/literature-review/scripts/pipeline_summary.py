@@ -34,7 +34,8 @@ state machine and the CLI): ``state["attempts"]`` ``{unit: int}``,
 ``step_overrides`` reads them) and ``anchors``: a list of ``{"title",
 "author", "year", "doi", "result"}``, where ``result`` is
 ``pipeline_parse.parse_acquire_one``'s dict for that anchor;
-``research/verified-<n>.json`` ``drops`` (``{pointers, outcome, detail}``),
+``research/verified-<n>.json`` ``drops`` (``{pointers, outcome, detail}``)
+and its ``records`` with outcome ``conflict`` (``key``, ``raw``, ``detail``),
 ``research/annotations-<n>.json`` ``works`` (``decision``, ``reason``) and
 the find rounds' ``research/find-<n>.r<k>.report.json`` copies.
 
@@ -499,6 +500,29 @@ def _not_kept(ctx, n: int, bib: dict | None) -> dict:
     return {"verify": verify, "annotate": annotate, "bib": bib_drops, "basis_changed": basis}
 
 
+def _not_confirmed(ctx, n: int, bib: dict | None) -> list[dict]:
+    """Domain n's works Verify kept although CrossRef did not confirm them
+    (records with outcome ``conflict`` in ``verified-<n>.json``): {key,
+    source, detail}. With a bib record, only the works in the bib, by their
+    final key (``final_keys``); without one, every such work by Verify's
+    key."""
+    verified = _read_json(locate(ctx, f"{RESEARCH_DIR}/verified-{n}.json"))
+    finals = (bib or {}).get("final_keys")
+    out = []
+    for r in (verified.get("records") if isinstance(verified, dict) else None) or []:
+        if not isinstance(r, dict) or r.get("outcome") != "conflict":
+            continue
+        key = r.get("key")
+        if isinstance(finals, dict):
+            if key not in finals:
+                continue
+            key = finals[key]
+        raw = r.get("raw") if isinstance(r.get("raw"), dict) else {}
+        out.append({"key": key, "source": ", ".join(sorted(raw)) or None,
+                    "detail": r.get("detail")})
+    return out
+
+
 def _domain(ctx, d: dict) -> dict:
     """One domain's research: the finder's report (sources and issues of
     every round), the bib step's entry count, the candidates not kept."""
@@ -515,7 +539,8 @@ def _domain(ctx, d: dict) -> dict:
              "candidates": rep.get("sources") if rep else None,
              "sources": bib.get("entries") if accepted else None,
              "source_issues": issues if rep else [], "notable_gaps": None,
-             "not_kept": _not_kept(ctx, n, bib)}
+             "not_kept": _not_kept(ctx, n, bib),
+             "not_confirmed": _not_confirmed(ctx, n, bib)}
     if accepted and not entry["source_issues"]:
         entry["notable_gaps"] = _notable_gaps(ctx, n)
     return entry
@@ -625,6 +650,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "not_kept": {k: sum(len(d["not_kept"][k]) for d in domains)
                      for k in ("verify", "annotate", "bib")},
         "basis_changed": sum(len(d["not_kept"]["basis_changed"]) for d in domains),
+        "not_confirmed": sum(len(d["not_confirmed"]) for d in domains),
         "sections": len(sections),
         "sections_source_checked": sum(1 for s in sections if s["source_checked"]),
         "fix_rounds": len(rounds),
@@ -837,6 +863,17 @@ def _md_not_kept(data: dict) -> list[str]:
     return parts
 
 
+def _md_not_confirmed(data: dict) -> list[str]:
+    parts = []
+    for d in data["domains"]:
+        if d["not_confirmed"]:
+            parts.append(f"Domain {d['name']}, kept on the work's own database record, without "
+                         "CrossRef's fields (key, source: how CrossRef's record disagreed):")
+            parts.extend(_fence(f"{w['key']} ({w['source']}): {w['detail']}")
+                         for w in d["not_confirmed"])
+    return parts
+
+
 def _md_sections(data: dict) -> list[str]:
     parts = []
     for s in data["sections"]:
@@ -1005,6 +1042,7 @@ def render_markdown(data: dict) -> str:
                       ("Gap texts", _md_gaps), ("Evidence barrier", _md_barrier),
                       ("Source issues during literature search", _md_sources),
                       ("Candidates not kept", _md_not_kept),
+                      ("Not confirmed by CrossRef", _md_not_confirmed),
                       ("Sections", _md_sections), ("Build", _md_build),
                       ("Year conflicts", _md_years), ("Checks", _md_checks),
                       ("Fix rounds", _md_rounds), ("Delivery", _md_delivery),
@@ -1122,6 +1160,9 @@ def render_digest(data: dict, summary_rel: str) -> str:
         bits = [f"{nk[k]} {w}" for k, w in _NOT_KEPT if nk[k]]
         lines.append(f"{_n(sum(nk.values()), 'candidate')} not kept: " + ", ".join(bits)
                      + " (see Candidates not kept).")
+    if c["not_confirmed"]:
+        lines.append(f"{_n(c['not_confirmed'], 'kept work')} not confirmed by CrossRef "
+                     "(see Not confirmed by CrossRef).")
     if c["basis_changed"]:
         lines.append(f"{_n(c['basis_changed'], 'kept work')} with a note not written from the "
                      "attested abstract (see Candidates not kept).")

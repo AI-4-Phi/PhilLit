@@ -24,7 +24,7 @@ The verified file (`intermediate_files/research/verified-N.json`) holds `records
 
 - `key`: the work's key. Your annotation names it exactly.
 - `entry_type` and `fields`: the verified metadata (author, title, year, journal or book, ...). Read it to judge the work; never correct it.
-- `outcome`: `matched` (CrossRef agrees with the source record) or `source_only` (no CrossRef record; a web work is always `source_only`).
+- `outcome`: `matched` (CrossRef agrees with the source record), `source_only` (no CrossRef record; a web work is always `source_only`) or `conflict` (CrossRef's record disagrees, `detail` says how; the work is kept on its own database record, without CrossRef's fields). Judge all three the same way.
 - `abstract` and `abstract_sha256`: the abstract text the pipeline found, and its hash. Either can be `null`.
 - `capture_sha256` and `web`: set only for a web work. `web.capture` is the name of its capture file in `intermediate_files/research/captures-N/`, `web.url` its address, `web.meta` the title, authors and date read from the page.
 - `missing`: a top-level field of web records only. It lists which of `title`, `authors` and `date` the page's metadata lacks; these are the only fields you may fill.

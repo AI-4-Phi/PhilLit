@@ -5539,3 +5539,29 @@ def test_the_article_fetch_gets_only_its_share_of_the_window(tmp_path, monkeypat
     assert eb_mod.execute(tmp_path, 1, until=_t.time() + 1000) == 0
     window = 1000 - eb_mod.UNTIL_TAIL_SECONDS
     assert 0 < seen["d"] <= eb_mod.UNTIL_FETCH_SHARE * window + 1
+
+
+@pytest.mark.parametrize("cleaning", ["matched", "abstained"])
+def test_a_kept_conflict_with_its_own_doi_reaches_the_abstract_tier(tmp_path, monkeypatch,
+                                                                    cleaning):
+    """PL-43: Verify keeps a work CrossRef does not confirm on its own
+    record, with its source record's own DOI. Its abstract is corroborated
+    by that DOI like any other entry's, whether the cleaner matched the
+    entry's own source record or abstained because the DOI's CrossRef record
+    is another work's (`doi_names_another_title`)."""
+    eb_mod = _barrier(monkeypatch)
+    doi = "10.1/jiang"
+    record = {"api_matched": True, "verified_identifier": "doi",
+              "verified_identifier_value": doi, "entry_type": "article"}
+    if cleaning == "abstained":
+        record["cleaning_abstained"] = "doi_names_another_title"
+    key = _corroboration_domain(tmp_path, source="s2", doi=doi, author="Chen, Wei",
+                                year="2026", key="chen2026supporting",
+                                title="Supporting or Replacing Students'Reasoning?",
+                                cleaning_entries={"chen2026supporting": record})
+    calls = []
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    report = _report(tmp_path)
+    assert report["stamps"]["literature-domain-1.bib"][key] == "EVIDENCE-ABSTRACT"
+    assert calls and calls[0]["fields"]["doi"] == doi

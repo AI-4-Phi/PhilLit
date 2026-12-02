@@ -30,6 +30,10 @@ Per API candidate (the lookup policy):
   source; nothing found is `no_match` (detail "rejected request (400)" when
   a source rejected it), but only when no source of the chain was
   unavailable: then the candidate stays pending.
+* A PhilPapers search title of the form "Name, Title" (`_name_title`: 2-4
+  capitalized words, no digit, before the first comma) that ends in
+  `no_match` is searched again as the Title alone by Name's surname; a hit
+  of that search counts only when its first author is that surname.
 * Title-search hits: only hits whose title equals the hint's under
   `title_key` (or differs by a subtitle) count; they rank by title, then year,
   then first-author surname. The top hits must describe ONE work (same title
@@ -43,10 +47,16 @@ Per API candidate (the lookup policy):
 * Others: `openalex_record(doi)` when the source is not OpenAlex, a DOI is
   known and CrossRef calls the work a @book; it feeds only the reissue rule.
   Best-effort: unavailable, the outcome is decided without it (noted in the
-  detail), unless that outcome would be a drop, which then waits for it.
-* `bib_build.identity_outcome` decides; `matched` and `source_only` are
-  records, the rest drops. The insufficiency test runs BEFORE CrossRef, so an
-  outage never delays a certain drop.
+  detail; a `conflict` is then kept with that note), unless that outcome
+  would be a drop, which then waits for it.
+* `bib_build.identity_outcome` decides; `matched`, `source_only` and
+  `conflict` are records (`KEPT_OUTCOMES`), the rest drops. A `conflict` is
+  kept on its own record, without CrossRef's fields: built from the source
+  record alone, with that record's own DOI and no DOI only the hint or
+  CrossRef named, no CrossRef or OpenAlex raw, and grouped by
+  title/year/surname (its DOI may be another work's). The run summary lists
+  it under "Not confirmed by CrossRef". The insufficiency test runs BEFORE
+  CrossRef, so an outage never delays a certain drop.
 
 **An outage never drops a work.** `LookupUnavailable` anywhere in a
 candidate's chain, when no source had the work, leaves it unresolved
@@ -105,20 +115,21 @@ import bib_build  # noqa: E402
 import requests  # noqa: E402
 import record_lookup  # noqa: E402
 from abstract_usability import unusable_reason  # noqa: E402
-from bib_identity import (DOI_SHAPE, ascii_variants,  # noqa: E402
-                          first_author_surname, normalize_doi, title_key,
-                          titles_differ_by_subtitle)
+from bib_identity import (DOI_SHAPE, first_author_surname,  # noqa: E402
+                          normalize_doi, title_key, titles_differ_by_subtitle)
 from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 6
+VERIFY_VERSION = 7
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
 VERIFY_UNTIL_MARGIN = 20.0
 
 RESEARCH_DIR = "intermediate_files/research"
+# The identity outcomes Verify keeps as records; the rest are drops.
+KEPT_OUTCOMES = ("matched", "source_only", "conflict")
 JSON_DIR = "intermediate_files/json"
 
 _ROUND_RE = re.compile(r"^candidates-(\d+)\.r(\d+)\.json$")
@@ -424,11 +435,26 @@ def _surname_of(norm: dict) -> str:
                                 " and ".join(norm.get("editors") or []))
 
 
-def _same_surname(a: str, b: str) -> bool:
-    ka, kb = title_key(a), title_key(b)
-    if ka and ka == kb:
-        return True
-    return bool(ascii_variants(a) & ascii_variants(b))
+# One surname rule for identity and for title-search hits (an alias).
+_same_surname = bib_build._same_surname
+
+_DIGIT = re.compile(r"[0-9]")
+
+
+def _name_title(title: str) -> tuple[str, str] | None:
+    """A PhilPapers search title of the form `<Name>, <Title>` (measured:
+    "Alessandra Tanesini, Intellectual Autonomy and Its Vices"): (Title,
+    Name's surname) when the part before the first comma is 2-4 words, each
+    capitalized, with no digit; else None."""
+    name, sep, rest = (title or "").partition(",")
+    rest = rest.strip()
+    words = name.split()
+    if not sep or not rest or not 2 <= len(words) <= 4 or _DIGIT.search(name):
+        return None
+    if not all(w[0].isupper() for w in words):
+        return None
+    surname = first_author_surname(name.strip(), "")
+    return (rest, surname) if surname else None
 
 
 def _source_id(source: str, raw: dict) -> str | None:
@@ -535,6 +561,22 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
         chosen, why = choose_hit(hits or [], hint)
         if chosen is not None:
             return chosen[0], chosen[1], None
+        split = _name_title(hint["title"]) if why[0] == "no_match" else None
+        if split is not None and not (down or skipped):
+            # "Name, Title": the title alone, by Name's surname. A hit counts
+            # only when its first author is that surname.
+            alt = {**hint, "title": split[0], "author": split[1]}
+            hits = L.title_search(alt["title"], alt.get("year"), alt["author"],
+                                  skipped=skipped, rejected=rejected)
+            hits = [(src, rec) for src, rec in hits or [] if isinstance(rec, dict)
+                    and src in _SOURCE_PREF
+                    and _same_surname(_surname_of(bib_build.normalize(src, rec)) or "",
+                                      split[1])]
+            chosen, alt_why = choose_hit(hits, alt)
+            if chosen is not None:
+                return chosen[0], chosen[1], None
+            if alt_why[0] != "no_match":
+                why = alt_why
         if down or skipped:
             # "No such work" or "ambiguous" from the sources that answered
             # proves nothing while one source was down: an unreachable API is
@@ -552,7 +594,14 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
     return None, None, ("no_match", f"no source has the work ({ids})")
 
 
-def _identity(source: str, raw: dict, norm: dict, doi: str | None) -> str:
+def _identity(source: str, raw: dict, norm: dict, doi: str | None,
+              outcome: str | None = None) -> str:
+    """A fetched work's grouping key: its DOI, else the source's id, else
+    title/year/surname. A kept `conflict` takes the last always: its DOI
+    may be another work's, and two sources' records of it share no id."""
+    if outcome == "conflict":
+        return "work:" + "|".join([title_key(norm.get("title") or ""), norm.get("year") or "",
+                                   title_key(_surname_of(norm))])
     if doi:
         return "doi:" + doi.lower()
     sid = _source_id(source, raw)
@@ -639,7 +688,7 @@ def resolve_candidate(hint: dict, L) -> dict:
             oa_raw = None
     others = [bib_build.normalize("openalex", oa_raw)] if isinstance(oa_raw, dict) and oa_raw else []
     outcome, detail = bib_build.identity_outcome(src, cr, others)
-    if outcome not in ("matched", "source_only"):
+    if outcome not in KEPT_OUTCOMES:
         if others_down is not None:
             # Without OpenAlex the reissue rule could not be attested: the
             # drop might be the outage's, and an outage is never a drop.
@@ -650,29 +699,36 @@ def resolve_candidate(hint: dict, L) -> dict:
         detail = (f"{detail}; OpenAlex unavailable ({others_down.detail}): "
                   "the reissue year was not checked against it")
     matched = outcome == "matched"
-    if not (matched or doi):
-        others = []
-    _type, fields, _origin = bib_build.build_fields(src, cr if matched else None, others)
-    id_doi = (cr.get("doi") if matched else None) or doi
+    conflict = outcome == "conflict"
     raws = {source: raw}
     if matched:
         raws["crossref"] = cr_raw
-    if others:
+    if oa_raw is not None and others and not conflict and (matched or doi):
+        # A conflict takes nothing fetched by a DOI it does not own.
         raws["openalex"] = oa_raw
+    res = {"kind": "record", "outcome": outcome, "detail": detail, "source": source,
+           "raws": raws}
+    _type, fields, _origin = _built(res)
+    # A conflict's DOI is only its source record's own (`_built`).
+    id_doi = (cr.get("doi") if matched else None) or (fields.get("doi") if conflict else doi)
     text, where, outage = _abstract(source, raw, fields, id_doi, L)
-    return {"kind": "record", "outcome": outcome, "detail": detail, "source": source,
-            "raws": raws, "abstract": text, "abstract_source": where,
-            "abstract_outage": outage, "identity": _identity(source, raw, src, id_doi)}
+    return {**res, "abstract": text, "abstract_source": where,
+            "abstract_outage": outage,
+            "identity": _identity(source, raw, src, id_doi, outcome)}
 
 
 def _built(res: dict) -> tuple[str, dict, dict]:
-    """build_fields of a checkpointed record result."""
+    """build_fields of a record result. A `conflict` is built from its
+    source record alone: its own DOI, if it has one, and none of CrossRef's
+    fields (nor a DOI only the hint or CrossRef named)."""
     source = res["source"]
     src = bib_build.normalize(source, res["raws"][source])
     cr_raw = res["raws"].get("crossref")
     cr = bib_build.normalize("crossref", cr_raw) if cr_raw else None
     oa_raw = res["raws"].get("openalex") if source != "openalex" else None
     others = [bib_build.normalize("openalex", oa_raw)] if oa_raw else []
+    if res.get("outcome") == "conflict":
+        return bib_build.build_fields(src, None, [])
     return bib_build.build_fields(src, cr, others)
 
 

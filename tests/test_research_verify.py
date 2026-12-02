@@ -115,6 +115,7 @@ class Fake:
 
     def resolve_abstract(self, **kw):
         self.calls.append(("resolve_abstract", kw.get("title")))
+        self.abstract_kw = getattr(self, "abstract_kw", []) + [kw]
         if isinstance(self.abstract, BaseException):
             raise self.abstract
         return self.abstract
@@ -216,15 +217,17 @@ def test_a_fetched_title_only_record_is_insufficient(workdir):
     assert not any(c[0].startswith("crossref") for c in fake.calls)
 
 
-def test_conflict_is_a_drop_with_both_values(workdir):
+def test_conflict_is_kept_on_its_own_record_with_both_values(workdir):
     f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
     candidates(workdir, [ptr(f, "P1")])
     fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
                 cr_doi={"10.1/x": cr("Free Will", 2001, family="Jones")})
     run(workdir, fake)
-    drop = one_drop(workdir)
-    assert drop["outcome"] == "conflict"
-    assert "Smith" in drop["detail"] and "Jones" in drop["detail"]
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict"
+    assert "Smith" in rec["detail"] and "Jones" in rec["detail"]
+    assert set(rec["raw"]) == {"s2"}
+    assert set(rec["field_sources"].values()) == {"s2"}
 
 
 def test_outage_is_unavailable_not_a_drop(workdir):
@@ -240,11 +243,6 @@ def test_outage_is_unavailable_not_a_drop(workdir):
     out = run(workdir, fake)
     assert out["status"] == "partial" and out["unavailable"] == ["crossref"]
     assert not (workdir / R / "verified-1.json").exists()
-    # Nor is an outage of the OpenAlex record the reissue rule reads, when
-    # the outcome without it would be a drop (a @book a year apart).
-    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
-                cr_doi={"10.1/x": cr("Free Will", 2005, kind="book")}, down={"openalex_record"})
-    assert run(workdir, fake)["unavailable"] == ["openalex"]
     # Unavailable candidates are not checkpointed.
     ck = json.loads((workdir / R / "verify-1.checkpoint.json").read_text(encoding="utf-8")) \
         if (workdir / R / "verify-1.checkpoint.json").exists() else {"results": {}}
@@ -297,8 +295,9 @@ def test_every_pointer_has_one_disposition(workdir):
                         "10.1/y": cr("Fate", 2003, family="Jones", doi="10.1/y")})
     run(workdir, fake)
     v = verified(workdir)
-    assert len(v["records"]) == 1 and len(v["records"][0]["pointers"]) == 2
-    conflicts = [d for d in v["drops"] if d["outcome"] == "conflict"]
+    assert len(v["records"]) == 2 and [len(r["pointers"]) for r in v["records"]] == [2, 2]
+    # Two pointers to one work CrossRef does not confirm share one kept record.
+    conflicts = [r for r in v["records"] if r["outcome"] == "conflict"]
     assert len(conflicts) == 1 and len(conflicts[0]["pointers"]) == 2
     seen = [json.dumps(p, sort_keys=True) for r in v["records"] for p in r["pointers"]]
     seen += [json.dumps(p, sort_keys=True) for d in v["drops"] for p in d["pointers"]]
@@ -380,8 +379,9 @@ def test_matrix_a_no_doi_source_in_conflict_with_crossref(workdir):
     fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)},
                 cr_search={"Free Will": cr("Free Will", 2010)})
     run(workdir, fake)
-    drop = one_drop(workdir)
-    assert drop["outcome"] == "conflict" and "2001" in drop["detail"] and "2010" in drop["detail"]
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict" and "2001" in rec["detail"] and "2010" in rec["detail"]
+    assert set(rec["raw"]) == {"s2"}
 
 
 def test_matrix_a_no_doi_source_without_crossref_is_source_only(workdir):
@@ -938,3 +938,240 @@ def test_a_verbatim_or_200_capture_is_a_web_record(workdir, make):
     candidates(workdir, [{"stage": "web", "url": url, "capture": "web1.json", "why": "w"}])
     run(workdir, Fake())
     assert one_record(workdir)["web"]["capture"] == "web1.json"
+
+
+# ------------------------------------------- PL-43 part 1: kept conflicts
+
+
+def _chen(workdir):
+    """Measured (cites_3_seed3.json): S2's record, CrossRef by its DOI
+    another work (Jiang, 'AI-based cognitive offloading ...')."""
+    t = ("Supporting or Replacing Students'Reasoning? Cognitive Offloading in "
+         "AI-Assisted Proof Learning")
+    rec = s2("211a", t, 2026, authors=("Wei Chen",), doi="10.1/jiang",
+             abstract=None)
+    f = search_file(workdir, "cites_1_seed3.json", [rec])
+    candidates(workdir, [ptr(f, "211a", "chaining")])
+    other = cr("AI-based cognitive offloading by students in higher education: "
+               "Factors influencing cognitive delegation to AI", 2025, family="Jiang",
+               given="Li", doi="10.1/jiang")
+    return Fake(s2={"211a": rec}, cr_doi={"10.1/jiang": other},
+                abstract=("Jiang's abstract, fetched by the DOI.", "openalex"))
+
+
+def test_a_kept_conflict_has_no_crossref_field_and_no_crossref_raw(workdir):
+    fake = _chen(workdir)
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict" and "Jiang" in rec["detail"]
+    assert rec["raw"].keys() == {"s2"}
+    assert "AI-based" not in json.dumps(rec["fields"])
+    assert rec["fields"]["author"] == "Wei Chen" and rec["fields"]["year"] == "2026"
+    assert not any("crossref" in p for p in rec["raw"].values())
+
+
+def test_a_kept_conflict_keeps_its_source_record_s_own_doi(workdir):
+    fake = _chen(workdir)
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["fields"]["doi"] == "10.1/jiang" and rec["field_sources"]["doi"] == "s2"
+    # The abstract follows the normal path, by that own DOI.
+    assert fake.abstract_kw[0]["doi"] == "10.1/jiang"
+    assert fake.abstract_kw[0]["s2_id"] == "211a"
+
+
+def test_a_kept_conflict_drops_a_doi_only_crossref_named(workdir):
+    # No DOI on the source record: CrossRef's title search names one.
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)},
+                cr_search={"Free Will": cr("Free Will", 2001, family="Jones", doi="10.1/cr")},
+                abstract=(None, None))
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict" and "doi" not in rec["fields"]
+    assert fake.abstract_kw[0]["doi"] is None
+
+
+def test_a_kept_conflict_drops_a_doi_only_the_hint_named(workdir):
+    # Fetched by the hint's DOI; the fetched record carries none itself.
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "10.1/hint"}])
+    candidates(workdir, [ptr(f, 0, "crossref")])
+    fake = Fake(openalex={"10.1/hint": oa("W1", "Free Will", 2001)},
+                cr_doi={"10.1/hint": cr("Free Will", 2001, family="Jones", doi="10.1/hint")},
+                abstract=(None, None))
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict" and "doi" not in rec["fields"]
+    assert fake.abstract_kw[0]["doi"] is None
+
+
+def test_a_kept_conflict_keeps_its_source_abstract(workdir):
+    good = "A real abstract of the work, long enough to pass the usability screen. " * 3
+    t = "Free Will"
+    fake = Fake(s2={"P1": s2("P1", t, 2001, doi="10.1/x", abstract=good)},
+                cr_doi={"10.1/x": cr(t, 2001, family="Jones")})
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", t, 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["abstract"] == good.strip() and rec["abstract_source"] == "s2"
+    assert not any(c[0] == "resolve_abstract" for c in fake.calls)
+
+
+def test_a_conflict_and_the_work_crossref_confirms_stay_two_records(workdir):
+    # A merged record's DOI belongs to the other work: grouping by it would
+    # let one swallow the other.
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001),
+                                             s2("P2", "Fate", 2003)])
+    candidates(workdir, [ptr(f, "P1"), ptr(f, "P2")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/y"),
+                    "P2": s2("P2", "Fate", 2003, doi="10.1/y")},
+                cr_doi={"10.1/y": cr("Fate", 2003, doi="10.1/y")})
+    run(workdir, fake)
+    recs = verified(workdir)["records"]
+    assert [r["outcome"] for r in recs] == ["conflict", "matched"]
+    assert [r["fields"]["title"] for r in recs] == ["Free Will", "Fate"]
+
+
+def test_pl68_a_reissued_book_with_openalex_down_is_kept_without_a_stall(workdir):
+    # S2 book, no DOI; CrossRef's title search names a later reissue year;
+    # OpenAlex (the reissue rule's witness) is out of budget.
+    rec = s2("P1", "Sources of Normativity", 1996, authors=("Christine Korsgaard",),
+             venue=None)
+    f = search_file(workdir, "s2_1_a.json", [rec])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": rec},
+                cr_search={"Sources of Normativity": cr(
+                    "Sources of Normativity", 2012, family="Korsgaard", given="Christine M.",
+                    doi="10.1017/cbo9780511554476", kind="book", container="")},
+                down={"openalex_record"})
+    out = run(workdir, fake)
+    assert out["status"] == "ok" and out["unavailable"] == [] and out["pending"] == 0
+    kept = one_record(workdir)
+    assert kept["outcome"] == "conflict" and "1996" in kept["detail"] and "2012" in kept["detail"]
+    assert "OpenAlex unavailable" in kept["detail"]
+    assert "the reissue year was not checked against it" in kept["detail"]
+    assert kept["raw"].keys() == {"s2"} and kept["fields"]["year"] == "1996"
+    assert ("openalex_record", "10.1017/cbo9780511554476") in fake.calls
+
+
+def test_a_same_doi_book_with_openalex_down_takes_crossref_year(workdir):
+    # The shared-DOI case of the same outage: CrossRef reached by the
+    # source's own DOI matches on identity (any year gap), and without
+    # OpenAlex the reissue rule cannot move the year back.
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2005, kind="book")}, down={"openalex_record"})
+    out = run(workdir, fake)
+    assert out["status"] == "ok"
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and "OpenAlex unavailable" in rec["detail"]
+    assert rec["fields"]["year"] == "2005"
+
+
+def _carter_case(workdir, src_doi):
+    t = "Intellectual autonomy, epistemic dependence and cognitive enhancement"
+    rec = s2("685e", t, 2017, authors=("J. Carter",), doi=src_doi, venue="Synthese")
+    f = search_file(workdir, "s2_1_q2.json", [rec])
+    candidates(workdir, [ptr(f, "685e")])
+    c = cr(t, 2020, family="Carter", given="J. Adam", doi="10.1007/s11229-017-1549-y",
+           container="Synthese")
+    c["year_basis"] = "published-print"
+    return Fake(s2={"685e": rec}, cr_doi={"10.1007/s11229-017-1549-y": c},
+                cr_search={t: c})
+
+
+def test_carter_same_doi_year_gap_is_matched(workdir):
+    run(workdir, _carter_case(workdir, "10.1007/s11229-017-1549-y"))
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and "online-first: s2 2017, crossref 2020" in rec["detail"]
+    assert rec["fields"]["year"] == "2020"
+
+
+def test_carter_year_gap_without_the_doi_is_a_kept_conflict(workdir):
+    run(workdir, _carter_case(workdir, None))
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict" and rec["fields"]["year"] == "2017"
+
+
+def test_el_kassar_title_hit_ranks_by_the_folded_surname():
+    t = "The Place of Intellectual Self-Trust in Theories of Epistemic Advantages"
+    hits = [("crossref", cr(t, 2020, family="El Kassar", given="Nadja", doi="10.1111/josp.12300"))]
+    chosen, why = rv.choose_hit(hits, {"title": t, "author": "Kassar", "year": "2020"})
+    assert why is None and chosen[0] == "crossref"
+    assert rv._same_surname is rv.bib_build._same_surname
+
+
+def _philpapers(workdir, title):
+    f = search_file(workdir, "philpapers_1_q1.json", [
+        {"title": title, "url": "https://philpapers.org/rec/TANEAA-3",
+         "philpapers_id": "TANEAA", "snippet": "This chapter argues ...", "page_age": None}])
+    candidates(workdir, [ptr(f, 0, "philpapers")])
+
+
+TANESINI = "Alessandra Tanesini, Intellectual Autonomy and Its Vices"
+
+
+def test_philpapers_name_title_resolves_by_the_name(workdir):
+    _philpapers(workdir, TANESINI)
+    hit = s2("T1", "Intellectual Autonomy and Its Vices", 2021,
+             authors=("Alessandra Tanesini",), venue=None)
+    fake = Fake(hits={"Intellectual Autonomy and Its Vices": [("s2", hit)]})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["fields"]["title"] == "Intellectual Autonomy and Its Vices"
+    assert rec["fields"]["author"] == "Alessandra Tanesini"
+    assert [c for c in fake.calls if c[0] == "title_search"] == [
+        ("title_search", TANESINI), ("title_search", "Intellectual Autonomy and Its Vices")]
+
+
+def test_philpapers_name_title_needs_the_name_s_surname(workdir):
+    _philpapers(workdir, TANESINI)
+    hit = s2("T1", "Intellectual Autonomy and Its Vices", 2021, authors=("Jane Smith",))
+    run(workdir, Fake(hits={"Intellectual Autonomy and Its Vices": [("s2", hit)]}))
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "no_match" and TANESINI in drop["detail"]
+
+
+def test_philpapers_name_title_keeps_the_one_work_rule(workdir):
+    _philpapers(workdir, TANESINI)
+    hits = [("s2", s2("T1", "Intellectual Autonomy and Its Vices", 2021,
+                      authors=("Alessandra Tanesini",))),
+            ("s2", s2("T2", "Intellectual Autonomy and Its Vices", 2019,
+                      authors=("Alessandra Tanesini",)))]
+    run(workdir, Fake(hits={"Intellectual Autonomy and Its Vices": hits}))
+    assert one_drop(workdir)["outcome"] == "insufficient_identity"
+
+
+def test_philpapers_name_title_outage_is_pending(workdir):
+    _philpapers(workdir, TANESINI)
+    fake = Fake(skip=())
+    calls = {"n": 0}
+    orig = fake.title_search
+
+    def search(title, year=None, author=None, *, skipped=None, rejected=None):
+        calls["n"] += 1
+        if calls["n"] == 2 and skipped is not None:
+            skipped.append(LookupUnavailable("s2", "down"))
+        return orig(title, year, author, skipped=None, rejected=rejected)
+    fake.title_search = search
+    out = run(workdir, fake)
+    assert out["status"] == "partial" and out["unavailable"] == ["s2"]
+
+
+@pytest.mark.parametrize("title,want", [
+    (TANESINI, ("Intellectual Autonomy and Its Vices", "Tanesini")),
+    ("J. Carter, Intellectual autonomy, epistemic dependence and cognitive enhancement",
+     ("Intellectual autonomy, epistemic dependence and cognitive enhancement", "Carter")),
+    ("Nadja El Kassar, Epistemische Ungerechtigkeiten in und durch Algorithmen",
+     ("Epistemische Ungerechtigkeiten in und durch Algorithmen", "Kassar")),
+    ("Freedom, Responsibility and Agency", None),           # one word before the comma
+    ("Free Will, Fate and Luck", ("Fate and Luck", "Will")),  # residual: two capitalized words
+    ("Kant 1785, Groundwork", None),                         # a digit
+    ("the Moral Law, Again", None),                          # not capitalized
+    ("Ann Bea Cee Dee Eff, Title", None),                    # five words
+])
+def test_name_title_split(title, want):
+    assert rv._name_title(title) == want
