@@ -970,14 +970,33 @@ def test_a_kept_conflict_has_no_crossref_field_and_no_crossref_raw(workdir):
     assert not any("crossref" in p for p in rec["raw"].values())
 
 
-def test_a_kept_conflict_keeps_its_source_record_s_own_doi(workdir):
+def test_a_kept_conflict_loses_a_doi_whose_crossref_record_is_another_title(workdir):
+    # Chen/Jiang: CrossRef's record at S2's own DOI is another work, so no
+    # DOI-based full-text or abstract path exists for the kept work.
     fake = _chen(workdir)
     run(workdir, fake)
     rec = one_record(workdir)
-    assert rec["fields"]["doi"] == "10.1/jiang" and rec["field_sources"]["doi"] == "s2"
+    assert "doi" not in rec["fields"] and "doi" not in rec["field_sources"]
+    assert "the source's DOI 10.1/jiang is not kept" in rec["detail"]
+    assert fake.abstract_kw[0]["doi"] is None
+    assert fake.abstract_kw[0]["s2_id"] == "211a"      # its own S2 record's id
+
+
+def test_a_same_title_conflict_keeps_its_own_doi(workdir):
+    # Measured: S2 "Deng" vs CrossRef "邓" on one title, which no fold joins.
+    t = "Epistemic Self-Trust and Its Limits"
+    f = search_file(workdir, "s2_1_q3.json", [s2("D1", t, 2023)])
+    candidates(workdir, [ptr(f, "D1")])
+    fake = Fake(s2={"D1": s2("D1", t, 2023, authors=("Yu Deng",), doi="10.1/deng")},
+                cr_doi={"10.1/deng": cr(t, 2023, family="邓", given="宇", doi="10.1/deng")},
+                abstract=(None, None))
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict" and "邓" in rec["detail"]
+    assert rec["fields"]["doi"] == "10.1/deng" and rec["field_sources"]["doi"] == "s2"
+    assert "not kept" not in rec["detail"]
     # The abstract follows the normal path, by that own DOI.
-    assert fake.abstract_kw[0]["doi"] == "10.1/jiang"
-    assert fake.abstract_kw[0]["s2_id"] == "211a"
+    assert fake.abstract_kw[0]["doi"] == "10.1/deng"
 
 
 def test_a_kept_conflict_drops_a_doi_only_crossref_named(workdir):

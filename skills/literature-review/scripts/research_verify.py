@@ -52,7 +52,8 @@ Per API candidate (the lookup policy):
 * `bib_build.identity_outcome` decides; `matched`, `source_only` and
   `conflict` are records (`KEPT_OUTCOMES`), the rest drops. A `conflict` is
   kept on its own record, without CrossRef's fields: built from the source
-  record alone, with that record's own DOI and no DOI only the hint or
+  record alone, with that record's own DOI unless CrossRef's record at it
+  has another title (`resolve_candidate`), never a DOI only the hint or
   CrossRef named, no CrossRef or OpenAlex raw, and grouped by
   title/year/surname (its DOI may be another work's). The run summary lists
   it under "Not confirmed by CrossRef". The insufficiency test runs BEFORE
@@ -652,7 +653,15 @@ def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None,
 
 
 def resolve_candidate(hint: dict, L) -> dict:
-    """The checkpointable result of one hint. Raises LookupUnavailable."""
+    """The checkpointable result of one hint. Raises LookupUnavailable.
+
+    A kept `conflict` keeps its source record's own DOI only when CrossRef's
+    record at that DOI has the same title (`_same_title`): a same-title
+    conflict (an author spelling, a year) names the same paper, so a PDF or
+    an abstract found by that DOI is its own. Another title there means the
+    DOI names another work, and it is removed. Residual: a source record
+    whose title is garbled loses its DOI, and with it the DOI-corroborated
+    abstract tier."""
     source, raw, why = _fetch_source(hint, L)
     if source is None:
         return {"kind": "drop", "outcome": why[0], "detail": why[1],
@@ -708,6 +717,13 @@ def resolve_candidate(hint: dict, L) -> dict:
         raws["openalex"] = oa_raw
     res = {"kind": "record", "outcome": outcome, "detail": detail, "source": source,
            "raws": raws}
+    if conflict and src.get("doi") and cr is not None \
+            and (cr.get("doi") or "").lower() == src["doi"].lower() \
+            and not _same_title(src.get("title") or "", cr.get("title") or ""):
+        # CrossRef's record AT the source's own DOI is another title: that
+        # DOI names another work, so it is not this work's (`_built`).
+        res["doi_names_another_work"] = True
+        res["detail"] = f"{detail}; the source's DOI {src['doi']} is not kept"
     _type, fields, _origin = _built(res)
     # A conflict's DOI is only its source record's own (`_built`).
     id_doi = (cr.get("doi") if matched else None) or (fields.get("doi") if conflict else doi)
@@ -717,10 +733,16 @@ def resolve_candidate(hint: dict, L) -> dict:
             "identity": _identity(source, raw, src, id_doi, outcome)}
 
 
+def _same_title(a: str, b: str) -> bool:
+    return bool(title_key(a)) and (title_key(a) == title_key(b)
+                                   or titles_differ_by_subtitle(a, b))
+
+
 def _built(res: dict) -> tuple[str, dict, dict]:
     """build_fields of a record result. A `conflict` is built from its
-    source record alone: its own DOI, if it has one, and none of CrossRef's
-    fields (nor a DOI only the hint or CrossRef named)."""
+    source record alone, with none of CrossRef's fields: its own DOI, if it
+    has one, unless CrossRef's record at that DOI has another title
+    (`doi_names_another_work`); never a DOI only the hint or CrossRef named."""
     source = res["source"]
     src = bib_build.normalize(source, res["raws"][source])
     cr_raw = res["raws"].get("crossref")
@@ -728,7 +750,11 @@ def _built(res: dict) -> tuple[str, dict, dict]:
     oa_raw = res["raws"].get("openalex") if source != "openalex" else None
     others = [bib_build.normalize("openalex", oa_raw)] if oa_raw else []
     if res.get("outcome") == "conflict":
-        return bib_build.build_fields(src, None, [])
+        entry_type, fields, origin = bib_build.build_fields(src, None, [])
+        if res.get("doi_names_another_work"):
+            fields = {k: v for k, v in fields.items() if k != "doi"}
+            origin = {k: v for k, v in origin.items() if k != "doi"}
+        return entry_type, fields, origin
     return bib_build.build_fields(src, cr, others)
 
 
