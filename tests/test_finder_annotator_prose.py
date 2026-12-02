@@ -245,3 +245,76 @@ def test_search_script_accepts_output(module_name, monkeypatch):
     with pytest.raises(_Parsed):
         module.main()
     assert seen["output"] == "x.json"
+
+
+# --- search discipline carried over from the domain researcher ----------------
+# These rules were pinned on the researcher's prose; the finder carries them
+# in its own words. Whitespace is flattened, so a re-wrap cannot fail them.
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def _between(text, start, end):
+    tail = text[text.index(start):]
+    return tail[:tail.index(end)]
+
+
+FINDER = _agent("literature-finder")
+FLAT = _flat(FINDER)
+
+
+def test_finder_captures_output_with_the_flag_never_a_redirect():
+    assert "Capture results with `--output`**, never with `>` and never with `2>&1`" in FLAT
+
+
+def test_finder_forbids_probing_and_no_script_bash_calls():
+    assert "Do not probe it: no `echo`, no `ls`." in FLAT
+    assert "make no Bash call that runs no script" in FLAT
+    assert "Never set `run_in_background`" in FLAT
+
+
+def test_finder_stage4_has_an_evidenced_line_for_every_case():
+    stage4 = _flat(_between(FINDER, "### Stage 4: Citation chaining (REQUIRED)",
+                            "### Stage 5:"))
+    for line in ("Stage 4: <N> candidates inspected, <K> seeds chained",
+                 "Stage 4: one seed available (candidates inspected: <N>)",
+                 "Stage 4 skipped: no resolvable seeds (S2 status:",
+                 "Stage 4 attempted: chaining incomplete"):
+        assert line in stage4, line
+
+
+def test_finder_stage4_inventories_its_holdings_before_any_case():
+    stage4 = _flat(_between(FINDER, "### Stage 4: Citation chaining (REQUIRED)",
+                            "### Stage 5:"))
+    assert "First inventory your holdings" in stage4
+    assert "Count distinct works" in stage4
+    assert "do not discard one as tangential" in stage4
+    assert "a hit whose `paperId` is `null` is not a seed" in stage4
+    assert stage4.index("First inventory your holdings") < stage4.index("two or more usable seeds")
+
+
+def test_finder_stage1_double_fetch_failure_has_an_evidenced_line():
+    stage1 = _flat(_between(FINDER, "### Stage 1", "### Stage 2"))
+    assert "Stage 1 fetch failed: <slug> (status:" in stage1
+    assert "keep the slug listed" in stage1
+    assert "never another slug's status" in stage1
+    checklist = _flat(FINDER[FINDER.index("## Before you write the report"):])
+    assert "Stage 1 fetch failed" in checklist
+
+
+def test_every_finder_output_path_goes_through_its_dir_variable():
+    """Every `--output` writes under "$JSON_DIR/" and every capture under
+    "$RESEARCH_DIR/": one form only, so no example teaches a second one."""
+    outputs = re.findall(r'--output\s+(\S+)', FINDER)
+    assert outputs
+    for value in outputs:
+        assert value.startswith('"$JSON_DIR/'), value
+    captures = re.findall(r'--capture-dir\s+(\S+)', FINDER)
+    assert captures and all(c.startswith('"$RESEARCH_DIR/captures-N"') for c in captures)
+    # No bash block spells the long json path instead of the variable.
+    for block in re.findall(r"```bash\n(.*?)```", FINDER, re.S):
+        for line in block.splitlines():
+            if "intermediate_files/json/" in line:
+                assert line.startswith("JSON_DIR="), line

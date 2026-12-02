@@ -591,11 +591,12 @@ def test_stall_limit_blocks(workdir):
     ctx = _ctx(workdir)
     _find_record(ctx)
     fake = Fake(down={"s2_record"})
+    clock = iter(range(0, 10_000, 200)).__next__        # far enough apart to count
     for _ in range(st.VERIFY_STALL_LIMIT - 1):
-        res = st.step_verify(ctx, 1, until=None, lookups=fake)
+        res = st.step_verify(ctx, 1, until=None, lookups=fake, clock=clock)
         assert res["status"] == "ok"
         assert ctx.store.read_record("verify")["result"]["step_status"] == "ok"
-    res = st.step_verify(ctx, 1, until=None, lookups=fake)
+    res = st.step_verify(ctx, 1, until=None, lookups=fake, clock=clock)
     assert res["status"] == "blocked"
     assert res["blocking"] == ["Verify made no progress in 3 calls; unavailable: s2"]
     assert ctx.store.read_record("verify-1") is None
@@ -633,14 +634,33 @@ def test_stalls_count_once_per_pipeline_call(workdir):
     _find_record(ctx)
     ctx.store.save_state({"call_ends_at": 1000.0})
     fake = Fake(down={"s2_record"})
+    clock = iter(range(0, 10_000, 200)).__next__
     for _ in range(5):
-        assert st.step_verify(ctx, 1, until=None, lookups=fake)["status"] == "ok"
+        assert st.step_verify(ctx, 1, until=None, lookups=fake, clock=clock)["status"] == "ok"
     assert ctx.store.load_state()["verify_stalls"] == 1
     state = ctx.store.load_state()
     state["call_ends_at"] = 2000.0
     ctx.store.save_state(state)
-    st.step_verify(ctx, 1, until=None, lookups=fake)
+    st.step_verify(ctx, 1, until=None, lookups=fake, clock=clock)
     assert ctx.store.load_state()["verify_stalls"] == 2
+
+
+def test_a_stall_counts_only_after_the_interval_since_the_last(workdir):
+    """Calls that fail fast (a new call every few seconds) leave an outage
+    VERIFY_STALL_MIN_INTERVAL to clear between counted stalls."""
+    _simple(workdir)
+    ctx = _ctx(workdir)
+    _find_record(ctx)
+    fake = Fake(down={"s2_record"})
+    gap = st.VERIFY_STALL_MIN_INTERVAL
+    for call, now, want in ((1, 0.0, 1), (2, 10.0, 1), (3, gap - 1, 1), (4, gap + 1, 2),
+                            (5, gap + 5, 2), (6, 2 * gap + 2, 3)):
+        state = ctx.store.load_state()
+        state["call_ends_at"] = float(call)           # every call is a new pipeline call
+        ctx.store.save_state(state)
+        res = st.step_verify(ctx, 1, until=None, lookups=fake, clock=lambda: now)
+        assert ctx.store.load_state()["verify_stalls"] == want, (call, now)
+    assert res["status"] == "blocked"
 
 
 def test_past_until_only_the_first_domain_starts_a_lookup(workdir):

@@ -1174,3 +1174,70 @@ def test_a_bib_step_that_leaves_a_domain_stale_is_not_run_twice(review):
     replies = drive(w, run, inline_ensure(w, ws, steps), default_agents())
     assert replies[-1]["reason"] == "The bib step did not complete and was not run a second time."
     assert steps.calls == ["verify", "bib"]
+
+
+def test_a_bib_step_stopped_near_the_calls_end_yields_and_continues(review):
+    """The bib step left a domain pending (it reached ``until``): the
+    worker ends the call without a block or a stall, and the next call
+    builds the rest."""
+    w, ws, run = review
+
+    class Steps(FakeSteps):
+        first = True
+
+        def _bib(self, ctx, a):
+            if self.first:
+                self.first = False
+                ctx.store.write_record("bib", inputs={}, outputs={}, result={
+                    "step_status": "ok", "blocking": [], "recorded": [], "pending": [1, 2]})
+                return {"status": "ok", "blocking": [], "lines": {}}
+            return super()._bib(ctx, a)
+
+    steps = Steps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    settled = 0
+    for _ in range(3):                                # plan, find, annotate
+        nxt(w, run, settled, ensure)
+        settled = play(w, agents)
+    r = nxt(w, run, settled, ensure, timeout=5.0)
+    assert r["action"] == "wait" and r["phase"] == "Research"
+    assert [e["why"] for e in journal(w) if e["event"] == "yield"] == ["until"]
+    assert "done" not in state(w) and not state(w).get("verify_stalls")
+    r = nxt(w, run, settled, ensure, timeout=5.0)
+    assert r["action"] == "agents" and r["phase"] == "Outline"
+    assert steps.calls[:5] == ["verify", "bib", "bib", "gaps", "barrier"]
+
+
+def test_new_domain_bibs_reset_the_build_flag(review):
+    """A review started before the switch and continued after Build: its
+    build flag is set, Research runs again, and the new bibs are built."""
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    settled = 0
+    for _ in range(3):                                # plan, find, annotate
+        nxt(w, run, settled, ensure)
+        settled = play(w, agents)
+    with ps.Store(w).state_lock():
+        s = state(w)
+        s.setdefault("flags", {})["build_done"] = True
+        ps.Store(w).save_state(s)
+    replies = drive(w, run, ensure, agents, FakePublish())
+    assert replies[-1]["status"] == "published"
+    assert "build" in steps.calls
+
+
+def test_the_bib_step_gets_the_calls_until(review, monkeypatch):
+    w, ws, run = review
+    seen = {}
+
+    def fake_bib(ctx, n, **kw):
+        seen.update(kw, n=n)
+        return {"status": "ok", "blocking": [], "lines": {}}
+
+    monkeypatch.setattr(pl.pipeline_steps, "step_bib", fake_bib)
+    pl.default_steps()["bib"](fake_ctx(w, ws), {"n_domains": 2, "until": 123.0})
+    assert seen["n"] == 2 and seen["until"] == 123.0 and callable(seen["current"])
+    assert pl.STEP_FLOOR["bib"] == 120.0 and pl.step_floor("bib", 480.0) == 120.0

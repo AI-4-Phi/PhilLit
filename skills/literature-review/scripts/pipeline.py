@@ -119,6 +119,11 @@ Residuals, accepted:
   ``workdir.py publish`` refuses when a file changes during its copy; but
   in in-place mode a write by such an agent AFTER publish is possible and
   is not prevented.
+- A broaden can be lost: ``issue_units`` saves ``broadened`` (and the
+  reset annotate count) before ``_keep_round`` copies the round and the
+  record is dropped, so a crash between the two leaves the domain marked
+  broadened with its first round uncopied. The window is the one every
+  issue already has between saving its counters and moving files aside.
 - A superseded worker finishes the step it is in before it notices; a new
   worker cannot start until the old one releases the worker lock.
 - The workflow script accepts a ``done`` it did not get from Python (a
@@ -471,7 +476,9 @@ CALL_BOUND_ENV = "PHILLIT_CALL_BOUND"
 # 6 s or less. Verify's floor is set like the gap pass's, not yet measured;
 # Verify stops near ``until`` (one lookup may still start) and resumes from
 # its checkpoint.
-STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0, "verify": 180.0}
+# The bib step's 120 s is provisional and unmeasured (Task 9's box run sets
+# it); it starts no further domain near ``until`` (BIB_UNTIL_MARGIN).
+STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0, "verify": 180.0, "bib": 120.0}
 STEP_FLOOR_DEFAULT = 30.0
 # With a longer wait the barrier asks for more: its tail
 # (evidence_barrier.UNTIL_TAIL_SECONDS, 270 s) plus UNTIL_MARGIN plus 300 s
@@ -1361,7 +1368,7 @@ def default_steps() -> dict[str, Callable]:
     st, fin = pipeline_steps, pipeline_finish
     return {
         "verify": lambda ctx, a: st.step_verify(ctx, a["n_domains"], until=a.get("until")),
-        "bib": lambda ctx, a: st.step_bib(ctx, a["n_domains"],
+        "bib": lambda ctx, a: st.step_bib(ctx, a["n_domains"], until=a.get("until"),
                                           current=lambda n: bib_current(ctx, n)),
         "gaps": lambda ctx, a: st.step_gaps(ctx, a["n_domains"], until=a.get("until")),
         "barrier": lambda ctx, a: st.step_barrier(ctx, a["n_domains"], until=a.get("until")),
@@ -1526,9 +1533,11 @@ def _same_step_again(ctx, d: Decision, last_run: str | None) -> str | None:
     worker ran last: None (run it), "yield" or "block". Verify and the bib
     step write an ok summary record also while work is left, so their
     records say more: a verify that resolved candidates (``progress`` > 0)
-    runs again, one that resolved none yields the call; a second bib step
-    in a row blocks (the first one finished every domain it could). Any
-    other step runs again only after an ok record."""
+    runs again, one that resolved none yields the call; a bib step that
+    left domains ``pending`` (it stopped near ``until``) yields the call,
+    and any other second bib step in a row blocks (the first one finished
+    every domain it could). Any other step runs again only after an ok
+    record."""
     if d.kind != "run" or d.step != last_run:
         return None
     if not _ok_record(ctx, d.step):
@@ -1536,7 +1545,7 @@ def _same_step_again(ctx, d: Decision, last_run: str | None) -> str | None:
     if d.step == "verify":
         return None if _int(_result(_record(ctx, "verify")).get("progress")) > 0 else "yield"
     if d.step == "bib":
-        return "block"
+        return "yield" if _result(_record(ctx, "bib")).get("pending") else "block"
     return None
 
 
@@ -1573,14 +1582,16 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
             d = _blocked("Deliver", stale) if stale else decide(state, facts)
             again = _same_step_again(ctx, d, last_run)
             if again == "yield":
-                # Verify ran in this worker and resolved nothing while a
-                # domain is pending (a source is down): end this call; the
-                # next one runs it again (step_verify counts the stalls).
+                # Verify resolved nothing while a domain is pending (a source
+                # is down), or the bib step stopped near the call's end: end
+                # this call; the next one runs it again (step_verify counts
+                # the stalls; the bib step counts none).
                 state["worker_active"] = False
                 ends = _call_ends_at(state)
                 if ends is not None:
                     state["yielded_at"] = ends
-                store.journal("yield", step=d.step, why="no progress")
+                store.journal("yield", step=d.step,
+                              why="no progress" if d.step == "verify" else "until")
                 store.save_state(state)
                 write_progress(ctx, state)
                 return
@@ -1659,6 +1670,11 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
             if state.get("owner") != run_id:
                 return
             _apply_step(state, step, res, args)
+            if step == "bib" and _result(_record(ctx, "bib")).get("recorded"):
+                # New domain bibs: a review continued after Build (one
+                # started before the switch to find and annotate) builds
+                # again from them.
+                state.setdefault("flags", {}).pop("build_done", None)
             store.journal("stage_end", step=step, status=(res or {}).get("status"))
             store.save_state(state)
             write_progress(ctx, state)

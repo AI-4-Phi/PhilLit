@@ -697,3 +697,25 @@ def test_a_domain_whose_every_kept_work_the_cleaner_invalidates(workdir, monkeyp
     assert bib_entries(workdir) == [] and "PAPERS_FOUND: 0 total" in block(workdir)
     assert rec["result"]["materialised"] == []
     assert ctx.store.is_current("bib-1")
+
+
+def test_near_until_the_step_starts_no_further_domain(workdir, monkeypatch):
+    """A call-bound worker: the first domain with work runs even past the
+    margin; the next one stays pending for the next call (no crash, no
+    record), and a call with time left builds it."""
+    for n in (1, 2):
+        a = api_record(workdir, n, "frankfurt1971freedom")
+        domain(workdir, n, [a], [keep(a)])
+    ctx = ctx_for(workdir, Runner(monkeypatch))
+    annotated(ctx, 1)
+    annotated(ctx, 2)
+    late = 1000.0
+    res = st.step_bib(ctx, 2, until=late, clock=lambda: late)
+    assert res["status"] == "ok"
+    result = ctx.store.read_record("bib")["result"]
+    assert result["recorded"] == [1] and result["pending"] == [2]
+    assert ctx.store.read_record("bib-2") is None
+    res = st.step_bib(ctx, 2, until=late, clock=lambda: late - st.BIB_UNTIL_MARGIN - 1)
+    result = ctx.store.read_record("bib")["result"]
+    assert res["status"] == "ok" and result["recorded"] == [2] and result["pending"] == []
+    assert ctx.store.read_record("bib-2") is not None

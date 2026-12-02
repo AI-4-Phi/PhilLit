@@ -50,6 +50,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, TypedDict
@@ -200,6 +201,9 @@ def _verbatim(rc: int, out: str, err: str) -> str:
 # --------------------------------------------------------------------- verify
 
 VERIFY_STALL_LIMIT = 3
+# A stall counts only this long after the previous counted one, so an outage
+# that fails fast still gets time to clear before the step blocks.
+VERIFY_STALL_MIN_INTERVAL = 120.0
 
 
 def _research_verify(ctx: Ctx):
@@ -226,7 +230,7 @@ def verify_current(ctx: Ctx, n: int) -> bool:
 
 
 def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
-                lookups=None) -> StepResult:
+                lookups=None, clock: Callable[[], float] = time.time) -> StepResult:
     """Verify every domain whose ``find-<n>`` is current and whose
     ``verify-<n>`` is not (``research_verify.verify_domain``, in process).
 
@@ -240,8 +244,9 @@ def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
     while domains are pending, so the worker can call the step again;
     ``result.progress`` counts the candidates resolved by a lookup.
     ``state["verify_stalls"]`` counts consecutive pipeline calls (at most one
-    per ``call_ends_at``) with a pending domain and no progress; at
-    ``VERIFY_STALL_LIMIT`` the step blocks. Past ``until`` only the first
+    per ``call_ends_at``, and at least ``VERIFY_STALL_MIN_INTERVAL`` seconds
+    after the previous counted one) with a pending domain and no progress;
+    at ``VERIFY_STALL_LIMIT`` the step blocks. Past ``until`` only the first
     domain with work starts a lookup. A domain
     whose verify raised is ``crashed`` and has no record."""
     unit = "verify"
@@ -282,14 +287,21 @@ def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
         state = ctx.store.load_state()
         stalls = int(state.get("verify_stalls") or 0)
         call = state.get("call_ends_at")
+        last_at = state.get("verify_stall_at")
+        now = clock()
         if not (pending and progress == 0 and not crashes):
             stalls = 0
-        elif call is None or call != state.get("verify_stall_call"):
+            state.pop("verify_stall_at", None)
+        elif (call is None or call != state.get("verify_stall_call")) and (
+                not isinstance(last_at, (int, float))
+                or now - last_at >= VERIFY_STALL_MIN_INTERVAL):
             # At most one stall per pipeline call (``call_ends_at`` is
-            # written once per ``next``): a worker that runs the step again
-            # within one call must not use up the limit in seconds.
+            # written once per ``next``), and none sooner than the interval
+            # after the last: a worker that runs the step again, or calls
+            # that fail fast, must not use up the limit in seconds.
             stalls += 1
             state["verify_stall_call"] = call
+            state["verify_stall_at"] = now
         state["verify_stalls"] = stalls
         ctx.store.save_state(state)
     lines: dict = {}
@@ -522,7 +534,14 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
     return result
 
 
-def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None = None
+# The bib step starts no domain after the first past ``until`` minus this:
+# one domain's enrichment and cleaning. Provisional, unmeasured (Task 9's
+# box run sets it).
+BIB_UNTIL_MARGIN = 60.0
+
+
+def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None = None,
+             until: float | None = None, clock: Callable[[], float] = time.time
              ) -> StepResult:
     """The bib step: per domain whose ``annotate-<n>`` is current and whose
     ``bib-<n>`` is not (``current``, default ``bib_current``), the ONE writer
@@ -541,16 +560,25 @@ def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None 
        read, hashed before the build; outputs: everything it wrote).
 
     Any failure is ``crashed`` for that domain and leaves no ``bib-<n>``: the
-    rerun starts again from the inputs. The summary record ``bib`` is
-    written on every call."""
+    rerun starts again from the inputs. With ``until`` (a call-bound
+    worker), the first domain with work always runs and no later one starts
+    past ``until - BIB_UNTIL_MARGIN``: those stay ``pending`` for the next
+    call (the step is still ok). The summary record ``bib`` is written on
+    every call."""
     unit = "bib"
     ctx.store.journal("begin", unit=unit)
     done = current or (lambda n: bib_current(ctx, n))
     recorded: list[int] = []
+    pending: list[int] = []
     crashes: list[str] = []
+    started = False
     for n in range(1, n_domains + 1):
         if not ctx.store.is_current(f"annotate-{n}") or done(n):
             continue
+        if started and until is not None and clock() > until - BIB_UNTIL_MARGIN:
+            pending.append(n)
+            continue
+        started = True
         ctx.store.journal("begin", unit=f"bib-{n}")
         try:
             _bib_domain(ctx, n)
@@ -565,8 +593,8 @@ def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None 
         step = StepResult(status="crashed", blocking=list(crashes), lines=lines)
     else:
         step = StepResult(status="ok", blocking=[], lines=lines)
-    return _finish(ctx, unit, inputs={}, outputs_rel=[], result={"recorded": recorded},
-                   step=step)
+    return _finish(ctx, unit, inputs={}, outputs_rel=[],
+                   result={"recorded": recorded, "pending": pending}, step=step)
 
 
 # ----------------------------------------------------------------------- gaps
