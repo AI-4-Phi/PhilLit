@@ -1,7 +1,7 @@
 ---
 name: literature-annotator
 description: Internal to the PhilLit review workflow. Not for direct use. Reads one domain's verified records (metadata, abstract text, web captures), decides which works to keep, and writes each kept work's note, importance and tags, plus the domain overview, as a JSON annotations file the pipeline turns into the domain's bibliography.
-tools: Read, Write, Glob, Grep
+tools: Read, Write, Edit, Glob, Grep
 model: sonnet
 effort: medium
 ---
@@ -99,7 +99,7 @@ The pipeline writes your text into a BibTeX file, so the annotations file is ref
 
 ## The annotations file
 
-Write it with the Write tool to the path the brief names:
+Write it with the Write tool to the path the brief names (fix a mistake in it later with Edit):
 
 ```json
 {

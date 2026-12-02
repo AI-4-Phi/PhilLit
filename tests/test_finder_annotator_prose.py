@@ -68,7 +68,7 @@ def test_finder_frontmatter_lists_its_tools_with_the_verbatim_fetchers():
 
 def test_annotator_frontmatter_has_no_bash():
     fields = _frontmatter("literature-annotator")
-    assert {t.strip() for t in fields["tools"].split(",")} == {"Read", "Write", "Glob", "Grep"}
+    assert {t.strip() for t in fields["tools"].split(",")} == {"Read", "Write", "Edit", "Glob", "Grep"}
     assert fields["model"] == "sonnet"
     assert fields["effort"] == "medium"
 
