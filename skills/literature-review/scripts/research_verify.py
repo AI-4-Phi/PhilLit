@@ -33,7 +33,8 @@ Per API candidate (the lookup policy):
 * A PhilPapers search title that starts with its authors ("Name, Title" or
   "Name, Name & Name, Title"; `_name_title`) that ends in `no_match` is
   searched again as the Title alone by the first author's surname; a hit of
-  that search counts only when its first author is that surname.
+  that search counts only when its first author is that surname, and its
+  title may differ from the Title by small words ("and", "in", "of", ...).
 * Title-search hits: only hits whose title equals the hint's under
   `title_key` (or differs by a subtitle) count; they rank by title, then year,
   then first-author surname. The top hits must describe ONE work (same title
@@ -122,7 +123,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 9
+VERIFY_VERSION = 10
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -513,9 +514,24 @@ def _one_work(a: tuple, b: tuple) -> bool:
     return True
 
 
-def choose_hit(hits: list, hint: dict):
+# Small words a PhilPapers search title adds, drops or swaps against the
+# record (measured, run 3: "Filter bubbles, Echo Chambers, and Online
+# Communities" for "Filter bubbles, echo chambers, online communities";
+# "Authenticity in" for "Authenticity and").
+_SMALL_WORDS = frozenset({"a", "an", "the", "and", "or", "in", "of", "on", "for",
+                          "to", "with", "by", "at", "from"})
+
+
+def _near_title_key(title: str) -> tuple:
+    return tuple(w for w in title_key(title).split() if w not in _SMALL_WORDS)
+
+
+def choose_hit(hits: list, hint: dict, near: bool = False):
     """(source, record) of the one work the hits name, or (None, (outcome,
-    detail))."""
+    detail)). With `near`, a title that equals the wanted one once small
+    words are dropped (`_near_title_key`) also counts, ranked below an exact
+    or subtitle match; only the "Name, Title" retry asks for it, whose hits
+    already share the first author's surname."""
     want = hint.get("title") or ""
     scored = []
     for source, rec in hits:
@@ -529,6 +545,8 @@ def choose_hit(hits: list, hint: dict):
             t_rank = 2
         elif titles_differ_by_subtitle(want, t):
             t_rank = 1
+        elif near and _near_title_key(t) and _near_title_key(t) == _near_title_key(want):
+            t_rank = 0
         else:
             continue
         y_rank = int(bool(hint.get("year")) and norm.get("year") == hint.get("year"))
@@ -601,7 +619,7 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
                     and src in _SOURCE_PREF
                     and _same_surname(_surname_of(bib_build.normalize(src, rec)) or "",
                                       split[1])]
-            chosen, alt_why = choose_hit(hits, alt)
+            chosen, alt_why = choose_hit(hits, alt, near=True)
             if chosen is not None:
                 return chosen[0], chosen[1], None
             if alt_why[0] != "no_match":

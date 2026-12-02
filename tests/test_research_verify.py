@@ -1154,6 +1154,38 @@ def test_philpapers_name_title_needs_the_name_s_surname(workdir):
     assert drop["outcome"] == "no_match" and TANESINI in drop["detail"]
 
 
+GUNN = "Hanna Gunn, Filter bubbles, Echo Chambers, and Online Communities"
+GUNN_REAL = "Filter bubbles, echo chambers, online communities"   # measured, run 3
+
+
+def test_philpapers_name_title_accepts_a_title_that_differs_by_small_words(workdir):
+    _philpapers(workdir, GUNN)
+    hit = s2("G1", GUNN_REAL, 2021, authors=("Hanna Gunn",), venue=None)
+    run(workdir, Fake(hits={"Filter bubbles, Echo Chambers, and Online Communities":
+                            [("s2", hit)]}))
+    assert one_record(workdir)["fields"]["title"] == GUNN_REAL
+
+
+def test_a_near_title_still_needs_the_name_s_surname(workdir):
+    _philpapers(workdir, GUNN)
+    hit = s2("G1", GUNN_REAL, 2021, authors=("Jane Smith",))
+    run(workdir, Fake(hits={"Filter bubbles, Echo Chambers, and Online Communities":
+                            [("s2", hit)]}))
+    assert one_drop(workdir)["outcome"] == "no_match"
+
+
+def test_near_titles_count_only_when_asked():
+    hit = ("s2", s2("B1", "Recommended Selves: Authenticity and Algorithmic Filtering",
+                    2025, authors=("Etienne Brown",)))
+    hint = {"title": "Recommended Selves: Authenticity in Algorithmic Filtering",
+            "author": "Brown"}
+    assert rv.choose_hit([hit], hint)[0] is None
+    assert rv.choose_hit([hit], hint, near=True)[0] == hit
+    # a different content word is not near
+    other = {"title": "Recommended Selves: Authenticity in Algorithmic Ranking", "author": "Brown"}
+    assert rv.choose_hit([hit], other, near=True)[0] is None
+
+
 def test_philpapers_name_title_keeps_the_one_work_rule(workdir):
     _philpapers(workdir, TANESINI)
     hits = [("s2", s2("T1", "Intellectual Autonomy and Its Vices", 2021,
@@ -1230,4 +1262,4 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_8():
-    assert rv.VERIFY_VERSION == 9
+    assert rv.VERIFY_VERSION == 10
