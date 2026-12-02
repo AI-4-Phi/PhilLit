@@ -335,11 +335,27 @@ def test_crossref_html_title_is_cleaned_and_matches():
 
 def test_online_first_years_one_apart_match_and_take_the_later():
     src = n("s2", s2(year=2020))
-    cr = n("crossref", crossref(year="2019"))
-    out, detail = bb.identity_outcome(src, cr)
-    assert out == "matched" and "online-first" in detail
-    _, fields, srcs = bb.build_fields(src, cr, [])
-    assert fields["year"] == "2020" and srcs["year"] == "s2"
+    for basis in ("published", "published-online", None):
+        raw = crossref(year="2019")
+        raw["year_basis"] = basis
+        cr = n("crossref", raw)
+        out, detail = bb.identity_outcome(src, cr)
+        assert out == "matched" and "online-first" in detail
+        _, fields, srcs = bb.build_fields(src, cr, [])
+        assert fields["year"] == "2020" and srcs["year"] == "s2"
+
+
+def test_a_print_basis_crossref_year_is_the_citation_year():
+    # Measured with the real cleaner (PL-43 Task 5): S2 2020, CrossRef 2019 from
+    # published-print. The later year would be rewritten back to 2019.
+    src = n("s2", s2(year=2020))
+    for basis in ("published-print", "issued"):
+        raw = crossref(year="2019")
+        raw["year_basis"] = basis
+        cr = n("crossref", raw)
+        assert bb.identity_outcome(src, cr)[0] == "matched"
+        _, fields, srcs = bb.build_fields(src, cr, [])
+        assert fields["year"] == "2019" and srcs["year"] == "crossref"
     _, fields, srcs = bb.build_fields(n("s2", s2(year=2018)), n("crossref", crossref(year="2019")), [])
     assert fields["year"] == "2019" and srcs["year"] == "crossref"
 

@@ -15,7 +15,7 @@ function takes normalized records. That shape has the eight keys
 always present (`None` or `[]` when the record lacks them), plus four more
 that `build_fields` and the reissue rule need: `volume, number, pages,
 bibtex_type` (`bibtex_type` is CrossRef's `suggested_bibtex_type`, `None` for
-every other source), and `series` (CrossRef) and `date` (web).
+every other source), and `series` and `year_basis` (CrossRef) and `date` (web).
 
 Identity comparison uses `bib_identity`'s keys only, bound here as aliases:
 `title_key`, `year_key`, `first_author_surname` (editor fallback included),
@@ -52,7 +52,8 @@ article would contradict the `booktitle` beside it (a REPRINTED chapter,
 whose source year is earlier than its book's, therefore matches and keeps
 the book's year). Years ONE apart, with title and surname agreeing, are an
 online-first pair: the later year is the citation year, because CrossRef's
-earliest date is the online one. CrossRef titles and containers are read
+earliest date is the online one -- unless CrossRef's `year_basis` names the
+print/issued date, which is then the citation year. CrossRef titles and containers are read
 with HTML tags stripped and entities decoded. Every written value, from any
 source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
 except in `doi` and `url`.
@@ -92,6 +93,8 @@ _S2_JOURNAL_TYPES = {"JournalArticle", "Review"}
 # Repositories, never a journal (compared under title_key).
 _REPOSITORY_VENUES = {"arxiv", "arxiv org"}
 
+# CrossRef date fields that ARE the citation year (verify_paper's `year_basis`).
+_PRINT_BASES = ("published-print", "issued")
 _YEAR_RE = re.compile(r"[0-9]{4}")
 _FIRST_YEAR_RE = re.compile(r"(?<![0-9])[0-9]{4}(?![0-9])")
 _AND_WORD_RE = re.compile(r"\band\b", re.IGNORECASE)
@@ -297,6 +300,7 @@ def normalize(source_name: str, record: dict) -> dict:
         out["pages"] = _text(rec.get("page"))
         out["bibtex_type"] = _text(rec.get("suggested_bibtex_type"))
         out["series"] = _text(rec.get("series"))
+        out["year_basis"] = _text(rec.get("year_basis"))
     else:  # web
         out["authors"] = _names(rec.get("authors"))
         out["date"] = _text(rec.get("date"))
@@ -526,9 +530,13 @@ def build_fields(source: dict, crossref: dict | None,
             if _reissue(rec, crossref) and (not year or int(rec["year"]) < int(year)):
                 year, y_src, reissued = rec["year"], rec["source"], True
     if (crossref is not None and not reissued and year and source.get("year")
-            and int(source["year"]) == int(year) + 1):
-        # Online-first: CrossRef's date is the earliest one, never the
-        # citation year; the later of two years one apart is the print year.
+            and int(source["year"]) == int(year) + 1
+            and crossref.get("year_basis") not in _PRINT_BASES):
+        # Online-first: CrossRef's `published` date is the earliest one, not
+        # the citation year; the later of two years one apart is the print
+        # year. Unless CrossRef says its year IS the print/issued date
+        # (`year_basis`, verify_paper.extract_year): then it is the citation
+        # year, and metadata_cleaner would restore it anyway.
         # A chapter's book year is already the later one (reprint rule).
         year, y_src = source["year"], source["source"]
     put("year", year, y_src)

@@ -78,7 +78,7 @@ def wj(w, rel, obj):
 
 
 def api_record(w, n, key, *, entry_type="article", fields=None, abstract=ABSTRACT,
-               raws=("crossref",)):
+               raws=("crossref",), raw_results=None):
     fields = fields or {"author": "Frankfurt, Harry G.",
                         "title": "Freedom of the Will and the Concept of a Person",
                         "journal": "The Journal of Philosophy", "year": "1971",
@@ -88,7 +88,8 @@ def api_record(w, n, key, *, entry_type="article", fields=None, abstract=ABSTRAC
     for src in raws:
         rel = f"{R}/raw-{n}/{key}-{src}.json"
         wj(w, rel, {"status": "success", "source": src, "query": key,
-                    "results": [{"doi": fields.get("doi"), "title": fields["title"]}],
+                    "results": raw_results or [{"doi": fields.get("doi"),
+                                                "title": fields["title"]}],
                     "count": 1, "errors": []})
         raw[src] = rel
     return {"key": key, "outcome": "matched", "detail": "", "entry_type": entry_type,
@@ -158,9 +159,10 @@ class Runner:
     """ctx.run: enrichment in process (lookups faked), a fake cleaner that
     writes a bound ledger. `fail` names a step prefix that raises."""
 
-    def __init__(self, monkeypatch, abstracts=None, fail=None):
+    def __init__(self, monkeypatch, abstracts=None, fail=None, real_clean=False):
         self.abstracts = abstracts or {}
         self.fail = fail
+        self.real_clean = real_clean
         self.calls = []
         monkeypatch.setattr(eb, "resolve_abstract_for_entry", self._resolve)
         monkeypatch.setattr(eb, "resolve_ndpr_abstract", lambda *a, **k: (None, None))
@@ -177,6 +179,11 @@ class Runner:
         if step.startswith("enrich-"):
             stats = eb.enrich_bibliography(bib, None, "", "", "")
             return 0, "\nEnrichment complete:\n" + "\n".join(eb.summary_lines(stats)) + "\n", ""
+        if step.startswith("clean-") and self.real_clean:
+            import subprocess
+            proc = subprocess.run([sys.executable, *[str(a) for a in argv]],
+                                  capture_output=True, text=True)
+            return proc.returncode, proc.stdout, proc.stderr
         if step.startswith("clean-"):
             ledger = {"schema_version": BINDING_SCHEMA_VERSION, "bib_file": bib.name,
                       "breaker_tripped": False, "entries": {},
@@ -241,6 +248,8 @@ def test_valid_annotations_have_no_errors(workdir):
     (lambda a: a["works"][0].update(basis_sha256="0" * 64), "basis_sha256"),
     (lambda a: a["works"][0].update(stance="x"), "unknown keys"),
     (lambda a: a.update(extra=1), "unknown top-level keys"),
+    (lambda a: a.update(version=2), "version is not 1"),
+    (lambda a: a.update(domain=2), "domain is not 1"),
     (lambda a: a["works"][0].update(key="nobody2000x"), "not a verified record"),
     (lambda a: a["works"][0].update(tags=["EVIDENCE-WEB"]), "pipeline marker"),
     (lambda a: a["works"][0].update(tags=["INCOMPLETE"]), "pipeline marker"),
@@ -632,3 +641,34 @@ def test_bad_annotations_crash_the_build(workdir, monkeypatch):
     res = st.step_bib(ctx, 1)
     assert res["status"] == "crashed" and "importance" in res["blocking"][0]
     assert not (workdir / "literature-domain-1.bib").exists()
+
+
+def test_an_entry_the_cleaner_leaves_invalid_is_dropped_and_the_bib_rebuilt(workdir,
+                                                                             monkeypatch):
+    # Measured with the real cleaner: an editor-only @book whose publisher a
+    # contradicting CrossRef record strips is demoted to a @misc with no
+    # author, which bib_validator rejects. It must be a recorded drop, not a
+    # crash on every rerun.
+    a = api_record(workdir, 1, "frankfurt1971freedom")
+    book = api_record(workdir, 1, "doe2002edited", entry_type="book", fields={
+        "editor": "Doe, Jane", "title": "The Edited Volume", "year": "2002",
+        "publisher": "Oxford University Press", "doi": "10.1000/vol"},
+        raw_results=[{"verified": True, "doi": "10.1000/vol", "title": "The Edited Volume",
+                      "authors": [], "editors": [{"family": "Doe", "given": "Jane"}],
+                      "year": 2002, "year_basis": "published-print", "container_title": "",
+                      "publisher": "Hutchinson", "type": "edited-book",
+                      "suggested_bibtex_type": "book"}])
+    domain(workdir, 1, [a, book], [keep(a), keep(book)])
+    ctx = ctx_for(workdir, Runner(monkeypatch, real_clean=True))
+    annotated(ctx, 1)
+    res = st.step_bib(ctx, 1)
+    assert res["status"] == "ok", res
+    rec = ctx.store.read_record("bib-1")
+    [d] = rec["result"]["drops"]
+    assert d["key"] == "doe2002edited" and d["stage"] == "clean"
+    assert d["reason"] == "cleaned entry fails validation"
+    assert "missing required field 'author' for @misc" in d["detail"]
+    assert [e["key"] for e in bib_entries(workdir)] == ["frankfurt1971freedom"]
+    assert not (workdir / J / "verify_1_doe2002edited.json").exists()
+    assert rec["result"]["materialised"] == [f"{J}/verify_1_frankfurt1971freedom.json"]
+    assert ctx.store.is_current("bib-1")

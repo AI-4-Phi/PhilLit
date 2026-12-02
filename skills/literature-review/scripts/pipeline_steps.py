@@ -400,23 +400,32 @@ def bib_current(ctx: Ctx, n: int) -> bool:
     return ctx.store.is_current(f"bib-{n}")
 
 
-def _bib_domain(ctx: Ctx, n: int) -> dict:
-    """Build, write, validate, enrich, clean and validate domain n's bib;
-    write ``bib-<n>``. Raises on any failure (no record then)."""
+# A cleaned entry can fail validation (an editor-only @book whose publisher a
+# contradicting record strips is demoted to a @misc without an author): such
+# an entry is dropped and the bib rebuilt, at most this many times.
+BIB_CLEAN_PASSES = 3
+
+
+def _entry_error_keys(errs: list[str], finals) -> set[str] | None:
+    """The final keys a post-clean ``bib_check`` names, or None when an error
+    is not one entry's ``bib_validator`` error (then it is a code bug)."""
+    keys: set[str] = set()
+    for e in errs:
+        if not e.startswith("bib_validator: "):
+            return None
+        key = e[len("bib_validator: "):].split(":", 1)[0].strip()
+        if key not in finals:
+            return None
+        keys.add(key)
+    return keys
+
+
+def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str]) -> tuple:
+    """One write-enrich-clean pass over ``built``. Returns (enrich, clean,
+    post-clean errors). Raises on everything but entry errors after the
+    cleaner."""
     rb = _research_bib(ctx)
     w = ctx.workdir
-    before = manifest(w, rb.bib_inputs(w, n))
-    built = rb.build_domain_bib(w, n)
-    if manifest(w, built.inputs) != before:
-        raise rb.BibStepError("an input changed while the bib was built")
-    verify_rec = ctx.store.read_record(f"verify-{n}") or {}
-    pointed = set((verify_rec.get("inputs") or {}))
-    for rel in [*built.raw, *built.captures, rb.slug_file_rel(n)]:
-        if rel in pointed or rel in before:
-            raise rb.BibStepError(f"{rel} is one of Verify's inputs; it cannot be written")
-    old = ctx.store.read_record(f"bib-{n}") or {}
-    old_made = (old.get("result") or {}).get("materialised") or []
-
     # Materialise: the slug file, the final captures, the cleaner's raw files.
     slug_text = json.dumps(rb.slug_union(w, n), ensure_ascii=False, indent=2) + "\n"
     _write_bytes_atomic(w / rb.slug_file_rel(n), slug_text.encode("utf-8"))
@@ -425,7 +434,7 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
         data = Path(src).read_bytes()
         if sha256_file(w / rel) != hashlib.sha256(data).hexdigest():
             _write_bytes_atomic(w / rel, data)
-    for rel in old_made:
+    for rel in previous:
         if isinstance(rel, str) and rel not in made and rel not in pointed:
             _unlink(w / rel)
     # The bib is rebuilt from scratch: no ledger of an earlier run may survive
@@ -451,17 +460,57 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
     clean = pipeline_parse.parse_clean(rc, out, err)
     if clean["status"] != "ok":
         raise rb.BibStepError(f"metadata_cleaner.py: {clean.get('reason')}")
-    errs = bib_check(ctx, n, finals) + _ledger_errors(ctx, n)
-    if errs:
-        raise rb.BibStepError("the cleaned bib fails validation: " + "; ".join(errs))
+    ledger_errs = _ledger_errors(ctx, n)
+    if ledger_errs:
+        raise rb.BibStepError("the cleaned bib's ledgers: " + "; ".join(ledger_errs))
+    return enrich, clean, bib_check(ctx, n, finals)
 
+
+def _bib_domain(ctx: Ctx, n: int) -> dict:
+    """Build, write, validate, enrich, clean and validate domain n's bib;
+    write ``bib-<n>``. An entry the cleaner leaves invalid is dropped and the
+    bib rebuilt without it (``BIB_CLEAN_PASSES``). Raises on any other
+    failure (no record then)."""
+    rb = _research_bib(ctx)
+    w = ctx.workdir
+    before = manifest(w, rb.bib_inputs(w, n))
+    verify_rec = ctx.store.read_record(f"verify-{n}") or {}
+    pointed = set((verify_rec.get("inputs") or {}))
+    old = ctx.store.read_record(f"bib-{n}") or {}
+    previous = list((old.get("result") or {}).get("materialised") or [])
+    excluded: dict[str, str] = {}
+    for _ in range(BIB_CLEAN_PASSES):
+        built = rb.build_domain_bib(w, n, exclude=excluded)
+        if manifest(w, built.inputs) != before:
+            raise rb.BibStepError("an input changed while the bib was built")
+        for rel in [*built.raw, *built.captures, rb.slug_file_rel(n)]:
+            if rel in pointed or rel in before:
+                raise rb.BibStepError(f"{rel} is one of Verify's inputs; it cannot be written")
+        enrich, clean, errs = _bib_pass(ctx, n, built, pointed, previous)
+        previous = sorted(set(previous) | set(built.captures) | set(built.raw))
+        if not errs:
+            break
+        finals = set(built.final_keys.values())
+        bad = _entry_error_keys(errs, finals)
+        if not bad:
+            raise rb.BibStepError("the cleaned bib fails validation: " + "; ".join(errs))
+        for prov, final in built.final_keys.items():
+            if final in bad:
+                excluded[prov] = "; ".join(e[len("bib_validator: "):] for e in errs
+                                           if e[len("bib_validator: "):].startswith(final + ":"))
+    else:
+        raise rb.BibStepError(f"the cleaned bib still fails validation after "
+                              f"{BIB_CLEAN_PASSES} passes: " + "; ".join(errs))
+
+    made = sorted([*built.captures, *built.raw])
+    bib = w / rb.bib_rel(n)
     ledger = _read_json_dict(w / rb.enrichment_ledger_rel(n)) or {}
     has_abstract = {e["key"]: bool((e["fields"].get("abstract") or "").strip())
                     for e in read_bib_entries(bib)}
     basis_changed = rb.basis_changes(built.kept, ledger.get("entries") or {}, has_abstract)
     outputs = [rb.bib_rel(n), rb.enrichment_ledger_rel(n), rb.cleaning_ledger_rel(n),
                rb.slug_file_rel(n), *made]
-    result = {"step_status": "ok", "blocking": [], "entries": len(finals),
+    result = {"step_status": "ok", "blocking": [], "entries": len(built.final_keys),
               "final_keys": built.final_keys, "drops": built.drops,
               "basis_changed": basis_changed, "materialised": made,
               "enrichment": {k: enrich[k] for k in ("total", "enriched", "incomplete",

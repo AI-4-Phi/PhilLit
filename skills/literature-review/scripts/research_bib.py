@@ -17,7 +17,8 @@ The accuracy rules it keeps:
   `web_evidence`'s span fold, else the drop `fill not in capture`. A web work
   still without a title is the drop `missing title`.
 * **An entry that would fail `bib_validator` for its data is a recorded
-  drop**, never a crash: a field `bib_validator.REQUIRED_FIELDS` requires
+  drop**, never a crash (and so is one the cleaner leaves invalid: the step
+  passes it back in `exclude`): a field `bib_validator.REQUIRED_FIELDS` requires
   that the entry lacks (`missing required field: <name>`; @book takes author
   OR editor, as `check_required_fields` does), or a LaTeX diacritic escape in
   a fetched value (`entry fails validation: ...`). So a whole-file validation
@@ -493,11 +494,10 @@ def _web_entry(rec: dict, work: dict, capture: dict) -> tuple[dict | None, dict 
     meta = rec["web"].get("meta") or {}
     fill = work.get("fill") or {}
     text = span_fold(capture.get("text") or "")
-    meta_name = {"title": "title", "authors": "authors", "date": "date"}
     for k in _FILL_KEYS:
         if k not in fill:
             continue
-        have = meta.get(meta_name[k])
+        have = meta.get(k)
         if have:
             return None, {"reason": "metadata conflict", "field": k, "metadata": have,
                           "fill": fill[k]}
@@ -547,10 +547,14 @@ def _raw_rel(rel, n: int) -> str:
     return p.as_posix()
 
 
-def build_domain_bib(workdir: Path, n: int) -> BuildResult:
+def build_domain_bib(workdir: Path, n: int, exclude: dict | None = None) -> BuildResult:
     """Domain n's bib text and the files to materialise; writes nothing.
-    Raises BibStepError on inputs it cannot build from (annotations that fail
-    `validate_annotations` included)."""
+    `exclude`: provisional key -> the validator's errors, for kept works whose
+    CLEANED entry failed validation in an earlier pass (the drop
+    `cleaned entry fails validation`). Raises BibStepError on inputs it
+    cannot build from (annotations that fail `validate_annotations`
+    included)."""
+    exclude = exclude or {}
     workdir = Path(workdir)
     verified = _read_json(workdir, verified_rel(n))
     ann = _read_json(workdir, annotations_rel(n))
@@ -589,6 +593,11 @@ def build_domain_bib(workdir: Path, n: int) -> BuildResult:
             inputs.append(_raw_rel(rel, n))
         if work["decision"] == "drop":
             drops.append({**base_drop, "stage": "annotate", "reason": work["reason"].strip()})
+            continue
+        if prov in exclude:
+            drops.append({**base_drop, "stage": "clean",
+                          "reason": "cleaned entry fails validation",
+                          "detail": exclude[prov]})
             continue
         entry_type = rec.get("entry_type") or "misc"
         if cap_path is not None:

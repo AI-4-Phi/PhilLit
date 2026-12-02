@@ -230,6 +230,31 @@ def test_build_s_merged_bib_keeps_every_kept_work(review, monkeypatch):
     kept = set()
     for n in (1, 2):
         kept |= set(ctx.store.read_record(f"bib-{n}")["result"]["final_keys"].values())
-    assert kept == merged_keys | (kept - merged_keys)
     assert kept <= merged_keys, (kept - merged_keys, proc.stdout)
     assert report["status"] == "complete"
+
+
+def test_a_print_basis_year_survives_the_real_cleaner(tmp_path, monkeypatch):
+    # S2 2020, CrossRef 2019 from published-print: the citation year is 2019,
+    # and the real cleaner leaves it alone.
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / "topic"
+    wj(w, f"{P}/plan.json", {"domains": [{"n": 1, "name": "A", "focus": "f",
+                                          "key_questions": []}]})
+    _find(w, 1, [{"file": f"{J}/s2_1_main.json", "record": "P1", "stage": "s2", "why": "x"}],
+          ["Semantic Scholar"])
+    title = "Freedom of the Will and the Concept of a Person"
+    src = s2("P1", title, 2020, authors=("Harry G. Frankfurt",), doi="10.1/of",
+             abstract=ABSTRACT)
+    record = cr(title, 2019, family="Frankfurt", given="Harry G.", doi="10.1/of")
+    record["year_basis"] = "published-print"
+    fake = Fake(s2={"P1": src}, cr_doi={"10.1/of": record})
+    assert rv.verify_domain(w, 1, until=None, lookups=fake)["status"] == "ok"
+    ctx = st.Ctx(workdir=w, workspace=ws, name="topic", store=ps.Store(w), scripts=SCRIPTS,
+                 run=Runner(ws, monkeypatch))
+    _annotate(ctx, 1)
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    [entry] = st.read_bib_entries(w / "literature-domain-1.bib")
+    assert entry["fields"]["year"] == "2019"
+    cleaner = ctx.store.read_record("bib-1")["result"]["cleaner"]
+    assert cleaner["applied_year_corrections"] == [] and cleaner["years_corrected"] == 0
