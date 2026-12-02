@@ -3,7 +3,7 @@
 
 Background Bash tasks outlive subagent sessions -- they keep running after
 the agent finishes but nobody reads their output.  This hook prevents
-domain researchers (and any other subagent) from accidentally spawning
+literature finders (and any other subagent) from accidentally spawning
 orphaned background processes.
 
 Only blocks in subagent contexts (agent_id present).  Main session Bash

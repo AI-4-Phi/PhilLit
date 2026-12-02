@@ -33,7 +33,7 @@ PhilLit is free and open-source. You only pay Anthropic for using Claude. This i
 
 ## What does it cost?
 
-PhilLit itself is free. Running it requires [Claude Code](https://docs.anthropic.com/en/docs/claude-code), which needs a subscription or API access. A literature review uses roughly **$20 to $35 in API credits** (measured: about $22 for a review run on Sonnet, with Opus for the outline and the final fixes). With a subscription, a review counts against your usage limits instead; a review cut short by a limit continues when you start it again.
+PhilLit itself is free. Running it requires [Claude Code](https://docs.anthropic.com/en/docs/claude-code), which needs a subscription or API access. A literature review uses roughly **$40 to $45 in API credits** (measured: about $44 for a review of eight domains, mostly on Sonnet, with Opus for the plan and the outline). With a subscription, a review counts against your usage limits instead; a review cut short by a limit continues when you start it again.
 
 ## Quick Start
 
