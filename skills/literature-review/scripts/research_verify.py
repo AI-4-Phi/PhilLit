@@ -97,9 +97,10 @@ from bib_identity import (DOI_SHAPE, ascii_variants,  # noqa: E402
                           first_author_surname, normalize_doi, title_key,
                           titles_differ_by_subtitle)
 from pipeline_store import sha256_file  # noqa: E402
-from record_lookup import LookupUnavailable  # noqa: E402
+from web_evidence import capture_provenance  # noqa: E402
+from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 4
+VERIFY_VERSION = 5
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -117,6 +118,11 @@ _CAPTURE_KEYS = {"url", "final_url", "retrieved_at", "http_status", "content_typ
                  "provenance", "title", "meta", "text", "fetched_with"}
 _META_KEYS = {"title", "authors", "date"}
 _SOURCE_PREF = {"s2": 0, "openalex": 1, "core": 2, "crossref": 3}
+
+
+# The drop of a web work whose capture is not the page's own text
+# (web_evidence.capture_provenance).
+UNVERIFIED_PAGE_TEXT = "unverified page text"
 
 
 class VerifyError(Exception):
@@ -477,8 +483,14 @@ def choose_hit(hits: list, hint: dict):
 
 
 def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]:
-    """(source, record, None) or (None, None, (outcome, detail))."""
-    tried = []
+    """(source, record, None) or (None, None, (outcome, detail)).
+
+    Each source of the chain is asked in turn; one that is unavailable is
+    passed over for the next, so one source's outage (an exhausted OpenAlex
+    budget) never holds back a work another source has. When no source has
+    the work and any was unavailable, the first outage is raised: "no such
+    work" from the sources that answered proves nothing while one was down.
+    A rejected request (HTTP 400) counts as that source's "not found"."""
     chain: list[tuple[str, Callable[[], dict | None]]] = []
     if hint.get("paperId"):
         chain.append(("s2", lambda: L.s2_record(hint["paperId"])))
@@ -491,24 +503,38 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
     if hint.get("doi"):
         chain.append(("openalex", lambda: L.openalex_record(hint["doi"])))
         chain.append(("s2", lambda: L.s2_record("DOI:" + hint["doi"])))
+    down: list[LookupUnavailable] = []
+    rejected: list[LookupRejected] = []
     for source, ask in chain:
-        rec = ask()
-        tried.append(source)
+        try:
+            rec = ask()
+        except LookupUnavailable as exc:
+            down.append(exc)
+            continue
+        except LookupRejected as exc:
+            rejected.append(exc)
+            continue
         if isinstance(rec, dict) and rec:
             return source, rec, None
     if hint.get("title"):
         skipped: list = []
         hits = L.title_search(hint["title"], hint.get("year"), hint.get("author"),
-                              skipped=skipped)
+                              skipped=skipped, rejected=rejected)
         chosen, why = choose_hit(hits or [], hint)
         if chosen is not None:
             return chosen[0], chosen[1], None
-        if skipped:
+        if down or skipped:
             # "No such work" or "ambiguous" from the sources that answered
             # proves nothing while one source was down: an unreachable API is
             # never an identity outcome.
-            raise skipped[0]
+            raise (down or skipped)[0]
+        if rejected and why[0] == "no_match":
+            return None, None, ("no_match", record_lookup.REJECTED_DETAIL)
         return None, None, why
+    if down:
+        raise down[0]
+    if rejected:
+        return None, None, ("no_match", record_lookup.REJECTED_DETAIL)
     ids = ", ".join(f"{k} {hint[k]}" for k in ("paperId", "arxiv", "openalex_id", "core_id", "doi")
                     if hint.get(k))
     return None, None, ("no_match", f"no source has the work ({ids})")
@@ -576,22 +602,41 @@ def resolve_candidate(hint: dict, L) -> dict:
     if outcome == "insufficient_identity":
         return {"kind": "drop", "outcome": outcome, "detail": detail,
                 "identity": _identity(source, raw, src, doi)}
-    if doi:
-        cr_raw = L.crossref_by_doi(doi)
-    else:
-        cr_raw = L.crossref_search(src["title"], _surname_of(src) or None, src.get("year"))
+    try:
+        if doi:
+            cr_raw = L.crossref_by_doi(doi)
+        else:
+            cr_raw = L.crossref_search(src["title"], _surname_of(src) or None, src.get("year"))
+    except LookupRejected:
+        cr_raw = None           # a rejected request is CrossRef's "not found"
     cr = bib_build.normalize("crossref", cr_raw) if isinstance(cr_raw, dict) and cr_raw else None
     # A DOI learned only from CrossRef's title search names the work only
     # if CrossRef matches: the OpenAlex record fetched by it is kept then only.
+    # The OpenAlex record feeds only the reissue rule, which reads it only
+    # when CrossRef calls the work a @book: it is asked for then only, and
+    # best-effort (an exhausted OpenAlex budget must not hold Research back).
     others_doi = doi or (cr or {}).get("doi")
     oa_raw = None
-    if source != "openalex" and others_doi:
-        oa_raw = L.openalex_record(others_doi)
+    others_down: LookupUnavailable | None = None
+    if source != "openalex" and others_doi and cr is not None and cr.get("bibtex_type") == "book":
+        try:
+            oa_raw = L.openalex_record(others_doi)
+        except LookupUnavailable as exc:
+            others_down = exc
+        except LookupRejected:
+            oa_raw = None
     others = [bib_build.normalize("openalex", oa_raw)] if isinstance(oa_raw, dict) and oa_raw else []
     outcome, detail = bib_build.identity_outcome(src, cr, others)
     if outcome not in ("matched", "source_only"):
+        if others_down is not None:
+            # Without OpenAlex the reissue rule could not be attested: the
+            # drop might be the outage's, and an outage is never a drop.
+            raise others_down
         return {"kind": "drop", "outcome": outcome, "detail": detail,
                 "identity": _identity(source, raw, src, doi)}
+    if others_down is not None:
+        detail = (f"{detail}; OpenAlex unavailable ({others_down.detail}): "
+                  "the reissue year was not checked against it")
     matched = outcome == "matched"
     if not (matched or doi):
         others = []
@@ -708,6 +753,12 @@ def _web_result(workdir: Path, n: int, pointer: dict) -> dict:
     if errs:
         return {"kind": "drop", "outcome": "insufficient_identity",
                 "detail": "not a fetch_web capture: " + "; ".join(errs), "identity": ident}
+    problem = capture_provenance(capture)
+    if problem is not None:
+        # Not the page's own words (a summarising fetcher, an error page):
+        # nothing of it, the meta or a later fill, may describe the work.
+        return {"kind": "drop", "outcome": UNVERIFIED_PAGE_TEXT, "detail": problem[1],
+                "identity": ident}
     meta = capture.get("meta") or {"title": None, "authors": [], "date": None}
     return {"kind": "web", "url": url, "capture": name, "meta": meta,
             "capture_sha256": sha256_file(path), "identity": ident}
@@ -831,16 +882,28 @@ def _write_verified(workdir: Path, n: int, verified: dict) -> None:
 
 def verify_domain(workdir: Path, n: int, *, until: float | None,
                   lookups=record_lookup, clock: Callable[[], float] = time.time,
-                  allow_first: bool = True) -> dict:
+                  allow_first: bool = True, call: dict | None = None) -> dict:
     """Verify domain n. Returns {"status": "ok" | "partial", "new",
-    "unavailable", "pending", "attempted", "outputs"}: `new` counts
-    candidates resolved by a lookup in this call (records and drops),
-    `attempted` whether any lookup was started, `outputs` the files a
-    complete run wrote (verified file and raw files; [] when partial).
+    "unavailable", "pending", "failed", "attempted", "outputs"}: `new`
+    counts candidates resolved by a lookup in this call (records and drops),
+    `failed` the candidates whose lookup met an outage in this call (a
+    candidate left pending only by `until` is not one), `attempted` whether
+    any lookup was started, `outputs` the files a complete run wrote
+    (verified file and raw files; [] when partial).
     `allow_first`: the first lookup runs even past `until` (the caller
     passes False once an earlier domain of the same call has run one).
+    `call`: state shared by the domains of one step call; once an abstract
+    retry meets an outage, no other abstract is retried in that call.
+    Lookups run inside `record_lookup.circuit_breaker()`: a source found
+    unavailable is not asked again in the same block.
     Raises VerifyError for an unreadable candidates file."""
-    workdir = Path(workdir)
+    with record_lookup.circuit_breaker():
+        return _verify_domain(Path(workdir), n, until=until, lookups=lookups, clock=clock,
+                              allow_first=allow_first, call={} if call is None else call)
+
+
+def _verify_domain(workdir: Path, n: int, *, until, lookups, clock, allow_first,
+                   call: dict) -> dict:
     pointers = load_candidates(workdir, n)
     ckpt = _load_checkpoint(workdir, n)
     results: dict[str, dict] = {}
@@ -849,6 +912,10 @@ def verify_domain(workdir: Path, n: int, *, until: float | None,
     new = pending = 0
     started = not allow_first
     attempted = False
+
+    def out_of_time() -> bool:
+        return started and until is not None and clock() > until - VERIFY_UNTIL_MARGIN
+
     for pkey, pointer in pointers:
         final, hint = _local_result(workdir, n, pointer)
         if final is not None:
@@ -857,10 +924,12 @@ def verify_domain(workdir: Path, n: int, *, until: float | None,
         hkey = _sha({"hint": hint, "verify_version": VERIFY_VERSION})
         if hkey in ckpt:
             res = ckpt[hkey]
-            if res.get("abstract_outage") and not (
-                    started and until is not None and clock() > until - VERIFY_UNTIL_MARGIN):
+            if res.get("abstract_outage") and not call.get("abstract_down") \
+                    and not out_of_time():
                 started = attempted = True
                 res = retry_abstract(res, lookups)
+                if res.get("abstract_outage"):
+                    call["abstract_down"] = True
                 ckpt[hkey] = res
                 _save_checkpoint(workdir, n, ckpt)
             results[pkey] = res
@@ -868,7 +937,7 @@ def verify_domain(workdir: Path, n: int, *, until: float | None,
         if hkey in failed:
             pending += 1
             continue
-        if started and until is not None and clock() > until - VERIFY_UNTIL_MARGIN:
+        if out_of_time():
             pending += 1
             continue
         started = attempted = True
@@ -885,10 +954,11 @@ def verify_domain(workdir: Path, n: int, *, until: float | None,
         results[pkey] = res
     if pending:
         return {"status": "partial", "new": new, "unavailable": sorted(unavailable),
-                "pending": pending, "attempted": attempted, "outputs": []}
+                "pending": pending, "failed": len(failed), "attempted": attempted,
+                "outputs": []}
     verified, raws = assemble(workdir, n, pointers, results)
     _write_raw_files(workdir, n, raws)
     _write_verified(workdir, n, verified)
-    return {"status": "ok", "new": new, "unavailable": [], "pending": 0,
+    return {"status": "ok", "new": new, "unavailable": [], "pending": 0, "failed": 0,
             "attempted": attempted, "outputs": [verified_rel(n), *sorted(raws)],
             "records": len(verified["records"]), "drops": len(verified["drops"])}

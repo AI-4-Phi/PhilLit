@@ -18,7 +18,8 @@ import fetch_web  # noqa: E402
 import pipeline_steps as st  # noqa: E402
 import pipeline_store as ps  # noqa: E402
 import research_verify as rv  # noqa: E402
-from record_lookup import LookupUnavailable  # noqa: E402
+import record_lookup  # noqa: E402
+from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
 R = "intermediate_files/research"
 J = "intermediate_files/json"
@@ -66,12 +67,14 @@ class Fake:
     raise LookupUnavailable."""
 
     def __init__(self, *, s2=None, openalex=None, core=None, cr_doi=None,
-                 cr_search=None, hits=None, down=(), abstract=(None, None), skip=()):
+                 cr_search=None, hits=None, down=(), abstract=(None, None), skip=(),
+                 reject=()):
         self.t = {"s2_record": s2 or {}, "openalex_record": openalex or {},
                   "core_record": core or {}, "crossref_by_doi": cr_doi or {}}
         self.cr_search = cr_search or {}
         self.hits = hits or {}
         self.down = set(down)
+        self.reject = set(reject)    # functions that answer HTTP 400
         self.calls = []
         self.abstract = abstract
         self.skip = list(skip)       # sources title_search skipped as down
@@ -80,6 +83,8 @@ class Fake:
         self.calls.append((name, key))
         if name in self.down:
             raise LookupUnavailable(name.split("_")[0], "down")
+        if name in self.reject:
+            raise LookupRejected(name.split("_")[0], "rejected request (400)")
         return self.t[name].get(key)
 
     def s2_record(self, pid):
@@ -100,7 +105,7 @@ class Fake:
             raise LookupUnavailable("crossref", "down")
         return self.cr_search.get(title)
 
-    def title_search(self, title, year=None, author=None, *, skipped=None):
+    def title_search(self, title, year=None, author=None, *, skipped=None, rejected=None):
         self.calls.append(("title_search", title))
         if "title_search" in self.down:
             raise LookupUnavailable("s2", "down")
@@ -227,7 +232,7 @@ def test_outage_is_unavailable_not_a_drop(workdir):
     candidates(workdir, [ptr(f, "P1")])
     out = run(workdir, Fake(down={"s2_record"}))
     assert out == {"status": "partial", "new": 0, "unavailable": ["s2"], "pending": 1,
-                   "attempted": True, "outputs": []}
+                   "failed": 1, "attempted": True, "outputs": []}
     assert not (workdir / R / "verified-1.json").exists()
     # A CrossRef outage on a fetched source record is not source_only.
     fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
@@ -235,9 +240,10 @@ def test_outage_is_unavailable_not_a_drop(workdir):
     out = run(workdir, fake)
     assert out["status"] == "partial" and out["unavailable"] == ["crossref"]
     assert not (workdir / R / "verified-1.json").exists()
-    # Nor is an outage of the OpenAlex record the reissue rule reads.
+    # Nor is an outage of the OpenAlex record the reissue rule reads, when
+    # the outcome without it would be a drop (a @book a year apart).
     fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
-                cr_doi={"10.1/x": cr("Free Will", 2001)}, down={"openalex_record"})
+                cr_doi={"10.1/x": cr("Free Will", 2005, kind="book")}, down={"openalex_record"})
     assert run(workdir, fake)["unavailable"] == ["openalex"]
     # Unavailable candidates are not checkpointed.
     ck = json.loads((workdir / R / "verify-1.checkpoint.json").read_text(encoding="utf-8")) \
@@ -362,7 +368,10 @@ def test_matrix_a_no_doi_s2_record_matched_by_crossref_title_search(workdir):
     rec = one_record(workdir)
     assert rec["outcome"] == "matched" and rec["fields"]["doi"] == "10.1/x"
     assert ("crossref_search", "Free Will") in fake.calls
-    assert set(rec["raw"]) == {"s2", "crossref", "openalex"}
+    # An article: the OpenAlex record (read only by the @book reissue rule)
+    # is not asked for.
+    assert set(rec["raw"]) == {"s2", "crossref"}
+    assert not any(c[0] == "openalex_record" for c in fake.calls)
 
 
 def test_matrix_a_no_doi_source_in_conflict_with_crossref(workdir):
@@ -751,3 +760,181 @@ def test_a_fetch_error_capture_is_not_a_fetch_web_capture(workdir):
     run(workdir, Fake())
     detail = one_drop(workdir)["detail"]
     assert detail.startswith("not a fetch_web capture:") and "http-403" in detail
+
+
+# ------------------------------------------------- final review of PL-43 part 1
+
+
+def test_an_exhausted_openalex_budget_resolves_a_doi_hint_through_s2(workdir, monkeypatch):
+    """The real record_lookup: OpenAlex's budget message is an outage of
+    OpenAlex only; the chain goes on to S2."""
+    import rate_limiter
+    import s2_citations
+    import search_openalex
+    import verify_paper
+
+    monkeypatch.setattr(rate_limiter.time, "sleep", lambda s: None)
+    monkeypatch.setattr(search_openalex, "get_work_by_id", lambda *a, **k: (_ for _ in ()).throw(
+        RuntimeError(search_openalex.OPENALEX_BUDGET_MESSAGE)))
+    monkeypatch.setattr(s2_citations, "get_paper_details",
+                        lambda pid, *a, **k: s2("P1", "Free Will", 2001, doi="10.1/x")
+                        if pid == "DOI:10.1/x" else None)
+    monkeypatch.setattr(verify_paper, "verify_by_doi", lambda *a, **k: cr("Free Will", 2001))
+    monkeypatch.setattr(rv, "_default_resolve_abstract", lambda **k: (None, None))
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "10.1/x"}])
+    candidates(workdir, [ptr(f, 0, "crossref")])
+    out = rv.verify_domain(workdir, 1, until=None)
+    assert out["status"] == "ok" and out["unavailable"] == []
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and set(rec["raw"]) == {"s2", "crossref"}
+
+
+def test_a_non_book_with_openalex_down_is_matched_without_a_stall(workdir):
+    _simple(workdir)
+    ctx = _ctx(workdir)
+    _find_record(ctx)
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)}, down={"openalex_record"})
+    res = st.step_verify(ctx, 1, until=None, lookups=fake)
+    assert res["status"] == "ok" and st.verify_current(ctx, 1)
+    assert one_record(workdir)["outcome"] == "matched"
+    assert not any(c[0] == "openalex_record" for c in fake.calls)
+    assert ctx.store.load_state()["verify_stalls"] == 0
+
+
+def test_a_book_with_openalex_down_is_matched_with_a_note(workdir):
+    _simple(workdir)
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001, kind="book")}, down={"openalex_record"})
+    out = run(workdir, fake)
+    assert out["status"] == "ok" and out["unavailable"] == []
+    rec = one_record(workdir)
+    assert rec["outcome"] == "matched" and "OpenAlex unavailable" in rec["detail"]
+    assert ("openalex_record", "10.1/x") in fake.calls
+
+
+def test_one_source_down_in_the_chain_tries_the_next(workdir):
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "10.1/x"}])
+    candidates(workdir, [ptr(f, 0, "crossref")])
+    fake = Fake(s2={"DOI:10.1/x": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)}, down={"openalex_record"})
+    assert run(workdir, fake)["status"] == "ok"
+    assert one_record(workdir)["outcome"] == "matched"
+
+
+def test_a_down_source_and_a_not_found_is_pending_not_a_drop(workdir):
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "10.1/x"}])
+    candidates(workdir, [ptr(f, 0, "crossref")])
+    out = run(workdir, Fake(down={"openalex_record"}))
+    assert out["status"] == "partial" and out["unavailable"] == ["openalex"]
+
+
+def test_a_rejected_request_is_no_match(workdir):
+    f = search_file(workdir, "s2_1_a.json", [{"paperId": "P1"}])
+    candidates(workdir, [ptr(f, "P1")])
+    out = run(workdir, Fake(reject={"s2_record"}))
+    assert out["status"] == "ok"
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "no_match" and drop["detail"] == "rejected request (400)"
+
+
+def test_a_rejected_crossref_lookup_is_source_only(workdir):
+    _simple(workdir)
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")}, reject={"crossref_by_doi"})
+    assert run(workdir, fake)["status"] == "ok"
+    assert one_record(workdir)["outcome"] == "source_only"
+
+
+def test_a_down_source_gets_one_real_call_per_step_call(workdir, monkeypatch):
+    """The circuit breaker: 20 pending candidates against a down S2 (and every
+    title-search source down) make exactly one real call to each per step
+    call, and the next step call asks again."""
+    import rate_limiter
+    import s2_citations
+    import s2_search
+    import search_openalex
+    import verify_paper
+
+    monkeypatch.setattr(rate_limiter.time, "sleep", lambda s: None)
+    calls = {"s2": 0, "s2_title": 0, "crossref": 0, "openalex": 0}
+
+    def down(name):
+        def f(*a, **k):
+            calls[name] += 1
+            raise RuntimeError("Network error: down")
+        return f
+
+    monkeypatch.setattr(s2_citations, "get_paper_details", down("s2"))
+    monkeypatch.setattr(s2_search, "relevance_search", down("s2_title"))
+    monkeypatch.setattr(verify_paper, "search_by_metadata", down("crossref"))
+    monkeypatch.setattr(search_openalex, "search_works", down("openalex"))
+    recs = [s2(f"P{i}", f"Free Will {i}", 2001) for i in range(20)]
+    f = search_file(workdir, "s2_1_a.json", recs)
+    candidates(workdir, [ptr(f, f"P{i}") for i in range(20)])
+    ctx = _ctx(workdir)
+    _find_record(ctx)
+    res = st.step_verify(ctx, 1, until=None)
+    assert res["status"] == "ok"
+    assert ctx.store.read_record("verify")["result"]["pending"] == [1]
+    # S2's title search is never sent: S2 was already down in this call.
+    assert calls == {"s2": 1, "s2_title": 0, "crossref": 1, "openalex": 1}
+    st.step_verify(ctx, 1, until=None)
+    assert calls == {"s2": 2, "s2_title": 0, "crossref": 2, "openalex": 2}
+
+
+def test_an_abstract_only_call_that_ran_out_of_time_is_not_a_stall(workdir):
+    import requests
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001),
+                                              s2("P3", "Fate", 2003),
+                                              s2("P2", "Freedom", 2002)])
+    outage = requests.exceptions.ConnectionError("down")
+    candidates(workdir, [ptr(f, "P1"), ptr(f, "P3")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001), "P3": s2("P3", "Fate", 2003),
+                    "P2": s2("P2", "Freedom", 2002)}, abstract=outage)
+    assert run(workdir, fake)["status"] == "ok"       # two results with abstract_outage
+    candidates(workdir, [ptr(f, "P1"), ptr(f, "P3"), ptr(f, "P2")])
+    ctx = _ctx(workdir)
+    _find_record(ctx)
+    clock = iter(range(0, 10_000, 200)).__next__
+    for _ in range(st.VERIFY_STALL_LIMIT + 1):
+        fake.calls.clear()
+        res = st.step_verify(ctx, 1, until=0.0, lookups=fake, clock=clock)
+        assert res["status"] == "ok"
+        # One abstract retry per call (it met the outage, so no second one),
+        # then out of time: P2 is never asked.
+        assert [c[0] for c in fake.calls] == ["resolve_abstract"]
+        assert ctx.store.load_state()["verify_stalls"] == 0
+    assert ctx.store.read_record("verify")["result"]["pending"] == [1]
+
+
+def _agent_capture(url, fetched_with):
+    rec = fetch_web.build_stdin_record(url, "Some page text " * 50, fetched_with=fetched_with)
+    rec["meta"] = {"title": "A Post", "authors": ["Ann Author"], "date": "2020"}
+    return rec
+
+
+@pytest.mark.parametrize("make,detail", [
+    (lambda url: _agent_capture(url, None), "unverified fetcher"),
+    (lambda url: _agent_capture(url, "WebFetch"), "unverified fetcher"),
+    (lambda url: {**_script_capture(url, {"title": "T", "authors": [], "date": None}),
+                  "http_status": 403}, "bad status 403"),
+])
+def test_a_capture_without_provenance_is_an_unverified_page_text_drop(workdir, make, detail):
+    url = "https://example.org/p"
+    _capture(workdir, "web1.json", make(url))
+    candidates(workdir, [{"stage": "web", "url": url, "capture": "web1.json", "why": "w"}])
+    run(workdir, Fake())
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "unverified page text" and drop["detail"] == detail
+
+
+@pytest.mark.parametrize("make", [
+    lambda url: _agent_capture(url, "mcp__fetch__fetch"),
+    lambda url: _script_capture(url, {"title": "A Post", "authors": [], "date": None}),
+])
+def test_a_verbatim_or_200_capture_is_a_web_record(workdir, make):
+    url = "https://example.org/p"
+    _capture(workdir, "web1.json", make(url))
+    candidates(workdir, [{"stage": "web", "url": url, "capture": "web1.json", "why": "w"}])
+    run(workdir, Fake())
+    assert one_record(workdir)["web"]["capture"] == "web1.json"

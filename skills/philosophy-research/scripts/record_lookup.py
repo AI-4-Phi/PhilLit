@@ -13,14 +13,24 @@ Contract, the same for every function:
     None                 a DEFINITIVE not-found: HTTP 404, a LookupError the
                          script raised, or an empty answer with no sign of
                          trouble on the way. Cached, so asking again is free.
+    raise LookupRejected(source, detail)
+                         the source rejected the request (HTTP 400, "Invalid
+                         query"): a not-found that keeps its reason. Cached
+                         like None.
     raise LookupUnavailable(source, detail)
                          anything else: a timeout, a dropped connection, a 5xx,
-                         a 429 that outlived the backoff, a missing key, an
-                         unexpected exception. NEVER cached: the next call
-                         asks the source again.
+                         a 429 that outlived the backoff, a missing or invalid
+                         key (401/403), an unexpected exception. NEVER cached:
+                         the next call asks the source again.
 
 "Not found" and "could not ask" must never be confused: Verify turns the first
 into a finding and the second into "unverified, try again".
+
+Circuit breaker: inside `circuit_breaker()` (Verify enters it once per step
+call), a source that raised LookupUnavailable is not asked again; a later
+cache MISS for it raises LookupUnavailable at once, without a request or a
+backoff. Cache hits keep serving. Outside the context nothing is remembered,
+so a long-lived worker never carries an outage into its next call.
 
 Two traps the classification handles:
 
@@ -37,6 +47,7 @@ at import: the CLI that imports this module loads the workspace .env in its
 own main(), after imports have run.
 """
 
+import contextlib
 import os
 import re
 import sys
@@ -66,6 +77,33 @@ class LookupUnavailable(Exception):
         self.detail = detail
 
 
+class LookupRejected(Exception):
+    """The source rejected the request (HTTP 400): not found, with a reason."""
+
+    def __init__(self, source: str, detail: str):
+        super().__init__(f"{source}: {detail}")
+        self.source = source
+        self.detail = detail
+
+
+# source -> detail of the outage, while a circuit_breaker() is open.
+_BREAKER: Optional[dict] = None
+
+
+@contextlib.contextmanager
+def circuit_breaker():
+    """Remember, for the length of the block, which sources were unavailable;
+    a nested block shares the outer one's memory."""
+    global _BREAKER
+    outer = _BREAKER
+    if outer is None:
+        _BREAKER = {}
+    try:
+        yield _BREAKER
+    finally:
+        _BREAKER = outer
+
+
 class _Backoff(ExponentialBackoff):
     """ExponentialBackoff that remembers it was used.
 
@@ -91,28 +129,65 @@ def _detail(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {str(exc)[:200]}"
 
 
+REJECTED_DETAIL = "rejected request (400)"
+# The scripts' shapes of an HTTP 400: "<Source> API error: 400" (RuntimeError)
+# and search_openalex / search_core's ValueError("Invalid query: ...").
+# Their ValueError("Invalid or missing ... API key") (401/403) stays
+# unavailable.
+_REJECTED_400 = re.compile(r"\bAPI error: 400\b")
+
+
+def _is_rejected(exc: BaseException) -> bool:
+    if isinstance(exc, requests.exceptions.HTTPError):
+        return getattr(exc.response, "status_code", None) == 400
+    if not isinstance(exc, (RuntimeError, ValueError)):
+        return False
+    msg = str(exc)
+    return bool(_REJECTED_400.search(msg)) or (
+        isinstance(exc, ValueError) and msg.startswith("Invalid query"))
+
+
 def _run(source: str, fetch: Callable[[], Any]) -> Any:
-    """Run fetch(); a plain LookupError is None, any other failure unavailable."""
+    """Run fetch(); a plain LookupError is None, an HTTP 400 LookupRejected,
+    any other failure unavailable."""
     try:
         return fetch()
-    except LookupUnavailable:
+    except (LookupUnavailable, LookupRejected):
         raise
     except LookupError as exc:
         if type(exc) is LookupError:
             return None
         raise LookupUnavailable(source, _detail(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - every other failure is "unavailable"
+        if _is_rejected(exc):
+            raise LookupRejected(source, REJECTED_DETAIL) from exc
         raise LookupUnavailable(source, _detail(exc)) from exc
 
 
 def _cached(name: str, source: str, args: dict, fetch: Callable[[], Any]) -> Any:
-    """Serve from the search cache, else fetch and cache. Failures raise."""
+    """Serve from the search cache, else fetch and cache. Failures raise.
+    An unreadable cache entry is a miss (get_cache removes it)."""
     key = cache_key(f"lookup_{name}", **args)
-    hit = get_cache(key)
+    try:
+        hit = get_cache(key)
+    except Exception:  # noqa: BLE001 - a broken cache must never block a lookup
+        hit = None
     # The envelope lets a cached None (not-found) differ from a cache miss.
     if isinstance(hit, dict) and "value" in hit:
         return hit["value"]
-    value = _run(source, fetch)
+    if isinstance(hit, dict) and isinstance(hit.get("rejected"), str):
+        raise LookupRejected(source, hit["rejected"])
+    if _BREAKER is not None and source in _BREAKER:
+        raise LookupUnavailable(source, f"{_BREAKER[source]} (unavailable earlier in this call)")
+    try:
+        value = _run(source, fetch)
+    except LookupRejected as exc:
+        put_cache(key, {"rejected": exc.detail})
+        raise
+    except LookupUnavailable as exc:
+        if _BREAKER is not None:
+            _BREAKER.setdefault(exc.source, exc.detail)
+        raise
     put_cache(key, {"value": value})
     return value
 
@@ -235,7 +310,9 @@ def crossref_by_doi(doi: str) -> Optional[dict]:
 def crossref_search(title: str, author: Optional[str] = None,
                     year: Optional[str] = None) -> Optional[dict]:
     """CrossRef's best bibliographic match (score, author and year checked by
-    verify_paper.search_by_metadata), or None when it accepts none."""
+    verify_paper.search_by_metadata), or None when it accepts none: None
+    means "no acceptable match", not "no such work" (CrossRef may hold the
+    work under a title, author or year the checks reject)."""
     def fetch():
         return verify_paper.search_by_metadata(
             title, author, _year_int(year), get_limiter("crossref"),
@@ -284,7 +361,8 @@ def openalex_title_search(title: str, year: Optional[str] = None) -> list[dict]:
 
 def title_search(title: str, year: Optional[str] = None,
                  author: Optional[str] = None, *,
-                 skipped: Optional[list] = None) -> list[tuple[str, dict]]:
+                 skipped: Optional[list] = None,
+                 rejected: Optional[list] = None) -> list[tuple[str, dict]]:
     """Candidate records for a title: [(source, record), ...].
 
     Order: CrossRef (its one accepted match), then up to five Semantic Scholar
@@ -300,6 +378,8 @@ def title_search(title: str, year: Optional[str] = None,
     skipped this way: hits from the sources that answered cannot tell "no
     such work" or "ambiguous" apart from "the source with the work was down",
     so Verify treats such a result as unavailable unless the hits settle it.
+    A source that rejected the request (LookupRejected) answered "none"; its
+    exception goes to `rejected`, when given.
     """
     def crossref():
         record = crossref_search(title, author, year)
@@ -317,6 +397,9 @@ def title_search(title: str, year: Optional[str] = None,
             found.extend((source, record) for record in ask())
         except LookupUnavailable as exc:
             unavailable.append(exc)
+        except LookupRejected as exc:
+            if rejected is not None:
+                rejected.append(exc)
     if not found and unavailable:
         raise unavailable[0]
     if skipped is not None:

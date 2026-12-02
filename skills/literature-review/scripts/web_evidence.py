@@ -230,6 +230,29 @@ def _title_tokens(text: str) -> set[str]:
     return {t for t in re.split(r"\W+", _fold(text)) if len(t) > 3}
 
 
+def capture_provenance(capture: dict) -> tuple[str, str] | None:
+    """Whether a capture's text is the page's own words: None, or
+    (reason, detail). Shared by `check_capture` (checks 1b and 2) and Verify,
+    which drops a web work whose capture fails it.
+
+    1b. Fetcher -- an agent capture must come from a verbatim fetcher
+        (`VERBATIM_FETCHERS`). Before the status branch (agent captures skip
+        it). Script captures never carry `fetched_with` and are unaffected.
+    2.  Status -- everything EXCEPT an explicit agent capture. A scripted
+        fetch of a WAF challenge page records its 403 and must not pass on
+        text length. Testing `!= "agent"` rather than `== "script"` so an
+        unrecognized provenance value fails STRICT."""
+    provenance = capture.get("provenance") or "script"
+    if provenance == "agent":
+        if capture.get("fetched_with") not in VERBATIM_FETCHERS:
+            return "unverified_fetcher", "unverified fetcher"
+        return None
+    status = capture.get("http_status")
+    if not (isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300):
+        return "bad_status", f"bad status {status}"
+    return None
+
+
 def check_capture(capture: dict | None, entry_url: str, title: str,
                   spans: str) -> tuple[bool, str]:
     """The five rule-(b) checks. Returns (passed, reason).
@@ -261,21 +284,10 @@ def check_capture(capture: dict | None, entry_url: str, title: str,
                     normalize_url(capture.get("final_url") or "")}:
         return False, "url_mismatch"
 
-    # 1b. Fetcher -- an agent capture must come from a verbatim fetcher. Before
-    #     the status branch (agent captures skip it). Script captures never
-    #     carry `fetched_with` and are unaffected.
-    if (capture.get("provenance") or "script") == "agent" and \
-            capture.get("fetched_with") not in VERBATIM_FETCHERS:
-        return False, "unverified_fetcher"
-
-    # 2. Status -- everything EXCEPT an explicit agent capture. A scripted
-    #    fetch of a WAF challenge page records its 403 and must not pass on
-    #    text length. Testing `!= "agent"` rather than `== "script"` so an
-    #    unrecognized provenance value fails STRICT.
-    if (capture.get("provenance") or "script") != "agent":
-        status = capture.get("http_status")
-        if not (isinstance(status, int) and 200 <= status < 300):
-            return False, "bad_status"
+    # 1b and 2. Fetcher and status (capture_provenance).
+    problem = capture_provenance(capture)
+    if problem is not None:
+        return False, problem[0]
 
     text = capture.get("text") or ""
     folded = _fold(text)

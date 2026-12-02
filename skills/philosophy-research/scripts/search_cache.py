@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import pickle
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -102,7 +103,7 @@ def get_cache(key: str, ttl: int = DEFAULT_TTL) -> Optional[Any]:
         with open(cache_file, "rb") as f:
             return pickle.load(f)
 
-    except (OSError, pickle.PickleError):
+    except Exception:  # noqa: BLE001 - a truncated pickle raises EOFError, others vary
         # Corrupted or inaccessible cache, remove it
         try:
             cache_file.unlink()
@@ -131,13 +132,22 @@ def put_cache(key: str, result: Any) -> bool:
 
         cache_file = cache_dir() / f"{key}.pkl"
 
-        # Write to temp file first, then rename for atomicity
-        temp_file = cache_file.with_suffix(".tmp")
-        with open(temp_file, "wb") as f:
-            pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
-
-        # Atomic rename
-        temp_file.replace(cache_file)
+        # Write to a temp file of this writer's own (two writers of one key
+        # must not truncate each other's), then rename for atomicity. The
+        # suffix is not .pkl, so clear_cache and cache_stats never see it.
+        fd, tmp_name = tempfile.mkstemp(dir=cache_dir(), prefix=f"{key}.", suffix=".tmp")
+        temp_file = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
+            # Atomic rename
+            temp_file.replace(cache_file)
+        except BaseException:
+            try:
+                temp_file.unlink()
+            except OSError:
+                pass
+            raise
 
         return True
 

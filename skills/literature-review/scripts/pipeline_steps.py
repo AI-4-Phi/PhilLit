@@ -229,6 +229,33 @@ def verify_current(ctx: Ctx, n: int) -> bool:
     return res.get("step_status") == "ok" and res.get("verify_version") == rv.VERIFY_VERSION
 
 
+def _verify_one(ctx: Ctx, rv, n: int, until, lookups, allow_first: bool, call: dict,
+                crashes: list, pending: list, recorded: list) -> dict | None:
+    """One domain of ``step_verify``: verify it and write ``verify-<n>`` when
+    it finished with its inputs unchanged. Returns verify_domain's answer, or
+    None when it raised (the crash is appended)."""
+    before = manifest(ctx.workdir, rv.domain_inputs(ctx.workdir, n))
+    try:
+        out = rv.verify_domain(ctx.workdir, n, until=until,
+                               lookups=lookups if lookups is not None else rv.record_lookup,
+                               allow_first=allow_first, call=call)
+    except Exception as exc:  # noqa: BLE001 - recorded, never a silent pass
+        crashes.append(f"Verify crashed on domain {n}: {type(exc).__name__}: {exc}")
+        return None
+    after = manifest(ctx.workdir, rv.domain_inputs(ctx.workdir, n))
+    if out.get("status") != "ok" or out.get("unavailable") or after != before:
+        pending.append(n)
+        return out
+    ctx.store.write_record(
+        f"verify-{n}", inputs=after, outputs=manifest(ctx.workdir, out["outputs"]),
+        result={"step_status": "ok", "blocking": [],
+                "verify_version": rv.VERIFY_VERSION, "new": out.get("new"),
+                "records": out.get("records"), "drops": out.get("drops")})
+    ctx.store.journal("end", unit=f"verify-{n}", status="ok")
+    recorded.append(n)
+    return out
+
+
 def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
                 lookups=None, clock: Callable[[], float] = time.time) -> StepResult:
     """Verify every domain whose ``find-<n>`` is current and whose
@@ -245,9 +272,13 @@ def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
     ``result.progress`` counts the candidates resolved by a lookup.
     ``state["verify_stalls"]`` counts consecutive pipeline calls (at most one
     per ``call_ends_at``, and at least ``VERIFY_STALL_MIN_INTERVAL`` seconds
-    after the previous counted one) with a pending domain and no progress;
-    at ``VERIFY_STALL_LIMIT`` the step blocks. Past ``until`` only the first
-    domain with work starts a lookup. A domain
+    after the previous counted one) with a pending domain, no progress, and
+    a lookup that met an outage (a call that only retried abstracts and ran
+    out of time is not a stall); at ``VERIFY_STALL_LIMIT`` the step blocks.
+    Past ``until`` only the first domain with work starts a lookup. The
+    whole call runs inside one ``record_lookup.circuit_breaker()``: after
+    one outage of a source, its further lookups in the call fail at once,
+    so an outage costs one backoff per call, not one per candidate. A domain
     whose verify raised is ``crashed`` and has no record."""
     unit = "verify"
     ctx.store.journal("begin", unit=unit)
@@ -258,38 +289,27 @@ def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
     unavailable: set[str] = set()
     crashes: list[str] = []
     attempted = False
-    for n in range(1, n_domains + 1):
-        if not ctx.store.is_current(f"find-{n}") or verify_current(ctx, n):
-            continue
-        before = manifest(ctx.workdir, rv.domain_inputs(ctx.workdir, n))
-        try:
-            out = rv.verify_domain(ctx.workdir, n, until=until,
-                                   lookups=lookups if lookups is not None else rv.record_lookup,
-                                   allow_first=not attempted)
-        except Exception as exc:  # noqa: BLE001 - recorded, never a silent pass
-            crashes.append(f"Verify crashed on domain {n}: {type(exc).__name__}: {exc}")
-            continue
-        attempted = attempted or bool(out.get("attempted"))
-        progress += int(out.get("new") or 0)
-        unavailable.update(out.get("unavailable") or [])
-        after = manifest(ctx.workdir, rv.domain_inputs(ctx.workdir, n))
-        if out.get("status") != "ok" or out.get("unavailable") or after != before:
-            pending.append(n)
-            continue
-        ctx.store.write_record(
-            f"verify-{n}", inputs=after, outputs=manifest(ctx.workdir, out["outputs"]),
-            result={"step_status": "ok", "blocking": [],
-                    "verify_version": rv.VERIFY_VERSION, "new": out.get("new"),
-                    "records": out.get("records"), "drops": out.get("drops")})
-        ctx.store.journal("end", unit=f"verify-{n}", status="ok")
-        recorded.append(n)
+    failed = 0
+    call: dict = {}
+    with rv.record_lookup.circuit_breaker():
+        for n in range(1, n_domains + 1):
+            if not ctx.store.is_current(f"find-{n}") or verify_current(ctx, n):
+                continue
+            out = _verify_one(ctx, rv, n, until, lookups, not attempted, call,
+                              crashes, pending, recorded)
+            if out is None:
+                continue
+            attempted = attempted or bool(out.get("attempted"))
+            progress += int(out.get("new") or 0)
+            failed += int(out.get("failed") or 0)
+            unavailable.update(out.get("unavailable") or [])
     with ctx.store.state_lock():
         state = ctx.store.load_state()
         stalls = int(state.get("verify_stalls") or 0)
         call = state.get("call_ends_at")
         last_at = state.get("verify_stall_at")
         now = clock()
-        if not (pending and progress == 0 and not crashes):
+        if not (pending and progress == 0 and failed and not crashes):
             stalls = 0
             state.pop("verify_stall_at", None)
         elif (call is None or call != state.get("verify_stall_call")) and (

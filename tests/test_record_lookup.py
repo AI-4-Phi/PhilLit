@@ -450,3 +450,109 @@ def test_no_env_read_at_import_time():
         text = ast.dump(node)
         assert "environ" not in text and "getenv" not in text
         assert "load_dotenv" not in text
+
+
+# ---------------------------------------------------------------------------
+# HTTP 400, the circuit breaker, a broken cache (final review of PL-43 part 1)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("exc", [RuntimeError("S2 API error: 400"),
+                                 ValueError("Invalid query: bad title")])
+def test_a_rejected_request_is_lookup_rejected_and_cached(monkeypatch, exc):
+    fake = Counter(exc)
+    monkeypatch.setattr(s2_citations, "get_paper_details", fake)
+    for _ in range(2):
+        with pytest.raises(rl.LookupRejected) as info:
+            rl.s2_record("bad")
+        assert info.value.source == "s2" and info.value.detail == rl.REJECTED_DETAIL
+    assert fake.calls == 1
+
+
+@pytest.mark.parametrize("exc", [ValueError("Invalid or missing API key"),
+                                 RuntimeError("S2 API error: 401"),
+                                 RuntimeError("S2 API error: 403"),
+                                 RuntimeError("S2 API error: 4000")])
+def test_401_and_403_stay_unavailable(monkeypatch, exc):
+    monkeypatch.setattr(s2_citations, "get_paper_details", Counter(exc))
+    with pytest.raises(rl.LookupUnavailable):
+        rl.s2_record("x")
+
+
+def test_title_search_treats_a_rejection_as_none_from_that_source(monkeypatch):
+    monkeypatch.setattr(verify_paper, "search_by_metadata",
+                        Counter(RuntimeError("CrossRef API error: 400")))
+    monkeypatch.setattr(s2_search, "relevance_search", Counter([RECORD]))
+    monkeypatch.setattr(search_openalex, "search_works", Counter(([], [])))
+    rejected = []
+    hits = rl.title_search("T", rejected=rejected)
+    assert hits == [("s2", RECORD)]
+    assert [e.source for e in rejected] == ["crossref"]
+
+
+def test_the_circuit_breaker_asks_a_down_source_once(monkeypatch):
+    down = Counter(RuntimeError("Network error: down"))
+    monkeypatch.setattr(s2_citations, "get_paper_details", down)
+    with rl.circuit_breaker():
+        for pid in ("a", "b", "c"):
+            with pytest.raises(rl.LookupUnavailable):
+                rl.s2_record(pid)
+    assert down.calls == 1
+    # Outside the block nothing is remembered.
+    with pytest.raises(rl.LookupUnavailable):
+        rl.s2_record("d")
+    assert down.calls == 2
+
+
+def test_the_circuit_breaker_keeps_serving_cache_hits(monkeypatch):
+    monkeypatch.setattr(s2_citations, "get_paper_details", Counter(RECORD))
+    rl.s2_record("cached")
+    monkeypatch.setattr(s2_citations, "get_paper_details",
+                        Counter(RuntimeError("Network error: down")))
+    with rl.circuit_breaker():
+        with pytest.raises(rl.LookupUnavailable):
+            rl.s2_record("new")
+        assert rl.s2_record("cached") == RECORD
+
+
+def test_the_circuit_breaker_covers_title_search_sources(monkeypatch):
+    s2_down = Counter(RuntimeError("S2 API error: 503"))
+    monkeypatch.setattr(s2_search, "relevance_search", s2_down)
+    monkeypatch.setattr(verify_paper, "search_by_metadata", Counter(LookupError("none")))
+    monkeypatch.setattr(search_openalex, "search_works", Counter(([RECORD], [])))
+    monkeypatch.setattr(s2_citations, "get_paper_details", Counter(RECORD))
+    with rl.circuit_breaker():
+        for title in ("A", "B", "C"):
+            skipped = []
+            assert rl.title_search(title, skipped=skipped) == [("openalex", RECORD)]
+            assert [e.source for e in skipped] == ["s2"]
+    assert s2_down.calls == 1
+
+
+def test_a_corrupt_cache_file_is_a_miss_and_is_removed(monkeypatch):
+    fake = Counter(RECORD)
+    monkeypatch.setattr(s2_citations, "get_paper_details", fake)
+    key = search_cache.cache_key("lookup_s2_record", paper_id="p")
+    path = search_cache.cache_dir() / f"{key}.pkl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x80\x05\x95")          # a truncated pickle: EOFError
+    assert rl.s2_record("p") == RECORD
+    assert fake.calls == 1
+    assert rl.s2_record("p") == RECORD         # the fresh entry serves
+    assert fake.calls == 1
+
+
+def test_an_exception_from_get_cache_is_a_miss(monkeypatch):
+    def broken(key):
+        raise MemoryError("boom")
+
+    monkeypatch.setattr(rl, "get_cache", broken)
+    monkeypatch.setattr(s2_citations, "get_paper_details", Counter(RECORD))
+    assert rl.s2_record("p") == RECORD
+
+
+def test_the_openalex_budget_message_is_unavailable(monkeypatch):
+    monkeypatch.setattr(search_openalex, "get_work_by_id",
+                        Counter(RuntimeError(search_openalex.OPENALEX_BUDGET_MESSAGE)))
+    with pytest.raises(rl.LookupUnavailable) as info:
+        rl.openalex_record("10.1/x")
+    assert info.value.source == "openalex"
