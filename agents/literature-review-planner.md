@@ -89,7 +89,7 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 2. [Recent developments]
 3. [Critical responses]
 
-## Notes for Researchers
+## Notes for the Finders
 
 [Special instructions: use philosophy-research skill scripts extensively, prioritize SEP for foundational context, include recent papers via search_arxiv.py --recent or s2_search.py with a recent --year range, etc.]
 ```
@@ -115,11 +115,11 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 
 For each domain, specify:
 - **Primary sources**: Where to start (SEP via `search_sep.py`, PhilPapers via `search_philpapers.py`)
-- **Skill scripts**: Domain researchers use `philosophy-research` skill with structured API searches
+- **Skill scripts**: Each domain's finder searches with the `philosophy-research` skill's structured API scripts
 - **Search terms**: 3-8 specific terms for use with `s2_search.py`, `search_openalex.py`
 - **Quality criteria**: What makes a paper "key" vs "peripheral"
 
-Domain researchers use the `philosophy-research` skill scripts for all searches. See skill documentation for available scripts.
+The finders run the `philosophy-research` skill scripts for every search; the annotators then read the records the pipeline verified and write the notes. See the skill documentation for the available scripts.
 
 ### Balancing Coverage
 
@@ -144,5 +144,5 @@ Before finalizing:
 - ❌ Too narrow: Single sub-debate when broader context needed
 - ❌ Unclear boundaries: Domain overlap leads to duplicates
 - ❌ Missing positions: Forgetting major theoretical stances
-- ❌ No search strategy: Researchers won't know where to start
+- ❌ No search strategy: The finders won't know where to start
 - ❌ Too confirmatory: Under-representation of objections, limitations, or evidence that contradict hypothesis or research proposal 

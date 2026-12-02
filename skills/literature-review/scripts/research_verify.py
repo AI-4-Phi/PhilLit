@@ -7,7 +7,10 @@ under `research/captures-N/`. Verify fetches every record itself and builds
 every field with `bib_build`. The accuracy rule: **no bibliographic field
 comes from a file in the review folder**; the pointed record is read only for
 a HINT (which work to look up), and a web capture's `meta` is the one
-exception, for web works only.
+exception, for web works only, and only from a capture whose text is the
+page's own (`web_evidence.capture_provenance`: a verbatim fetcher, or a
+script fetch with a 2xx status); any other is the drop `unverified page
+text`.
 
 Per API candidate (the lookup policy):
 
@@ -22,8 +25,11 @@ Per API candidate (the lookup policy):
 * Source record, first that answers: `paperId` or arXiv id -> `s2_record`;
   `openalex_id` -> `openalex_record`; `core_id` -> `core_record`; a DOI ->
   `openalex_record(doi)`, then `s2_record("DOI:"+doi)`; a title ->
-  `title_search`. A `None` (definitive not-found) moves to the next; nothing
-  found is `no_match`.
+  `title_search`. A `None` (definitive not-found) or a rejected request
+  (HTTP 400, `LookupRejected`) moves to the next, and so does an unavailable
+  source; nothing found is `no_match` (detail "rejected request (400)" when
+  a source rejected it), but only when no source of the chain was
+  unavailable: then the candidate stays pending.
 * Title-search hits: only hits whose title equals the hint's under
   `title_key` (or differs by a subtitle) count; they rank by title, then year,
   then first-author surname. The top hits must describe ONE work (same title
@@ -34,15 +40,20 @@ Per API candidate (the lookup policy):
   else `crossref_search(title, surname, year)` of the fetched record (never
   `title_search`, which hides a CrossRef outage). `source_only` therefore
   means CrossRef answered and had nothing, or nothing comparable.
-* Others: `openalex_record(doi)` when the source is not OpenAlex and a DOI is
-  known; it feeds the reissue rule.
+* Others: `openalex_record(doi)` when the source is not OpenAlex, a DOI is
+  known and CrossRef calls the work a @book; it feeds only the reissue rule.
+  Best-effort: unavailable, the outcome is decided without it (noted in the
+  detail), unless that outcome would be a drop, which then waits for it.
 * `bib_build.identity_outcome` decides; `matched` and `source_only` are
   records, the rest drops. The insufficiency test runs BEFORE CrossRef, so an
   outage never delays a certain drop.
 
 **An outage never drops a work.** `LookupUnavailable` anywhere in a
-candidate's chain leaves it unresolved (status `partial`, the source named in
-`unavailable`); it is retried on the next call. Resolved candidates are
+candidate's chain, when no source had the work, leaves it unresolved
+(status `partial`, the source named in `unavailable`); it is retried on the
+next call. Every lookup of a call runs inside
+`record_lookup.circuit_breaker()`: a source found unavailable is not asked
+again in that call. Resolved candidates are
 checkpointed in `research/verify-N.checkpoint.json`, keyed by the sha256 of
 the hint and `VERIFY_VERSION`; unresolved ones are not. A checkpointed
 result holds the identity DECISION (outcome, detail), not only records:
@@ -66,7 +77,8 @@ abstract when `abstract_usability` accepts it, else
 `get_abstract.resolve_abstract` with that screen, else the source's own text.
 A resolver outage (`_ABSTRACT_OUTAGES`) leaves the abstract missing and marks
 the checkpointed result `abstract_outage`; each later call asks again (an
-abstract never holds a domain back).
+abstract never holds a domain back), until one retry meets an outage, after
+which that call retries no other.
 `capture_sha256` is the capture file's sha256 (`pipeline_store.sha256_file`).
 """
 
