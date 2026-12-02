@@ -1172,11 +1172,17 @@ class TestHelperFunctions:
         index = build_metadata_index(json_dir)
 
         matched = Entry('article')
-        matched.fields['title'] = 'Something Else Entirely'
+        matched.fields['title'] = ('Climate change, intergenerational equity '
+                                   'and the social discount rate')
         matched.fields['year'] = '1900'
         matched.fields['doi'] = '10.1177/1470594X14542566'  # matches by DOI
         api = find_api_entry_for_bib_entry(matched, index)
         assert api is not None and api["year"] == 2014
+        # A DOI whose record carries another work's title abstains (PL-43).
+        other = Entry('article')
+        other.fields['title'] = 'Something Else Entirely'
+        other.fields['doi'] = '10.1177/1470594X14542566'
+        assert find_api_entry_for_bib_entry(other, index).reason == "doi_names_another_title"
 
         # No DOI and a title/year that match nothing -> None (left untouched).
         unmatched = Entry('article')

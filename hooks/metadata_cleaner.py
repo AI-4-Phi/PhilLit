@@ -23,6 +23,7 @@ Output: JSON to stdout with cleaning summary
 Exit codes: 0 = success, 2 = file not found/read error
 """
 
+import html
 import io
 import json
 import os
@@ -46,6 +47,7 @@ from bib_identity import (
     normalize_journal,
     normalize_pages,
     title_key,
+    titles_differ_by_subtitle,
     venue_key,
     year_key,
 )
@@ -901,6 +903,35 @@ def _record_completeness(record: dict) -> int:
     return len(_supplied_fields(record))
 
 
+# Markup an API title may carry (CrossRef serves HTML), and a no-break space
+# entity left after one decoding (a double-escaped `&amp;nbsp;`).
+_TITLE_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>")
+_TITLE_NBSP_RE = re.compile(r"&(?:nbsp|#160|#x0*a0);", re.IGNORECASE)
+
+
+def _plain_title(value) -> str:
+    text = value if isinstance(value, str) else ""
+    return _TITLE_NBSP_RE.sub(" ", html.unescape(_TITLE_TAG_RE.sub("", text)))
+
+
+def _doi_names_another_title(entry, api_entry: dict) -> bool:
+    """Does the record found by this entry's DOI carry another work's title?
+    Both titles present, unequal under `title_key` and not one a subtitle of
+    the other, and not the entry's `booktitle` (a chapter may carry its
+    book's DOI). Measured (PL-43): a work Verify kept on its own record because
+    CrossRef's record for its DOI is another work's; that work's entry-scoped
+    CrossRef record, kept by another entry, would otherwise rewrite this
+    entry's year and strip its details."""
+    bib_title = entry.fields.get('title') or ''
+    api_title = _plain_title(api_entry.get('title'))
+    if not title_key(bib_title) or not title_key(api_title):
+        return False
+    if title_key(api_title) == title_key(entry.fields.get('booktitle') or ''):
+        return False        # a chapter whose DOI is its book's
+    return (title_key(bib_title) != title_key(api_title)
+            and not titles_differ_by_subtitle(bib_title, api_title))
+
+
 class CleaningAbstention:
     """Third outcome of find_api_entry_for_bib_entry: this entry's DOI matched
     indexed records - its existence is confirmed - but the year evidence is
@@ -912,7 +943,8 @@ class CleaningAbstention:
     __slots__ = ("reason", "normalized_doi")
 
     def __init__(self, reason: str, normalized_doi: str):
-        self.reason = reason  # "scoped_year_disagreement" | "pooled_year_conflict"
+        # "scoped_year_disagreement" | "pooled_year_conflict" | "doi_names_another_title"
+        self.reason = reason
         self.normalized_doi = normalized_doi
 
     def __bool__(self) -> bool:
@@ -925,6 +957,9 @@ def find_api_entry_for_bib_entry(entry, index: MetadataIndex):
     normalized title + year. Returns the matched record dict, None when no
     affirmative match exists, or a CleaningAbstention - in both of the
     latter cases the entry is left completely untouched by the cleaner.
+
+    A DOI whose record carries another work's title
+    (`_doi_names_another_title`) returns a CleaningAbstention too.
 
     A DOI whose pooled evidence CONFLICTS on year, with no entry-scoped
     verify_* record to settle it, returns a CleaningAbstention - and does so
@@ -941,6 +976,11 @@ def find_api_entry_for_bib_entry(entry, index: MetadataIndex):
     doi_value = entry.fields.get('doi')
     if doi_value:
         api = find_api_entry_by_doi(doi_value, index)
+        if api is not None and _doi_names_another_title(entry, api):
+            # The DOI found a record of another work: it cannot correct
+            # this one. Abstain, without the title+year fallback (the DOI
+            # did match; see the pooled-conflict comment below).
+            return CleaningAbstention("doi_names_another_title", normalize_doi(doi_value))
         if api is not None:
             # An entry-scoped verify_* record is a direct CrossRef lookup on
             # this DOI: it carries correction authority and settles a
@@ -1839,13 +1879,18 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
             # the same lines in every report.) Both abstention
             # reasons imply a pooled conflict; the reason is the fallback.
             doi_value = entry.fields.get('doi', '')
-            conflicts = find_doi_year_conflicts(doi_value, index)
-            detail = "; ".join(
-                f"{year} ({', '.join(files)})"
-                for year, files in sorted(conflicts.items())) or api_entry.reason
-            result["warnings"].append(
-                f"{entry_key}: indexed sources disagree on year for DOI "
-                f"{api_entry.normalized_doi}: {detail}")
+            if api_entry.reason == "doi_names_another_title":
+                result["warnings"].append(
+                    f"{entry_key}: the record found by DOI {api_entry.normalized_doi} "
+                    "has another title; not cleaned")
+            else:
+                conflicts = find_doi_year_conflicts(doi_value, index)
+                detail = "; ".join(
+                    f"{year} ({', '.join(files)})"
+                    for year, files in sorted(conflicts.items())) or api_entry.reason
+                result["warnings"].append(
+                    f"{entry_key}: indexed sources disagree on year for DOI "
+                    f"{api_entry.normalized_doi}: {detail}")
             # The DOI matched - existence is confirmed - but the year
             # evidence is contradictory, so cleaning declines. The
             # ledger attests existence with an additive refusal reason;

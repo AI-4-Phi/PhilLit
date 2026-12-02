@@ -1697,7 +1697,7 @@ RAWLS_DOI = "10.2307/j.ctv1pncngc"
 
 
 def _verify_book_record(year, suggested_bibtex_type="book",
-                        crossref_type="monograph"):
+                        crossref_type="monograph", title="The Law of Peoples"):
     """Entry-scoped CrossRef verify record for a book, verify_paper.py shape.
 
     The live failure: JSTOR registered this DOI against the 2001 paperback of
@@ -1710,7 +1710,7 @@ def _verify_book_record(year, suggested_bibtex_type="book",
         "status": "success",
         "source": "crossref",
         "results": [{
-            "title": "The Law of Peoples",
+            "title": title,
             "year": year,
             "year_basis": "published-print",
             "doi": RAWLS_DOI,
@@ -1791,7 +1791,8 @@ class TestBookYearDirectionBound:
         Bookness on EITHER side (record type or bib entry type) triggers the
         bound, so this test keeps both sides article-typed."""
         record = _verify_book_record(2012, suggested_bibtex_type="article",
-                                     crossref_type="journal-article")
+                                     crossref_type="journal-article",
+                                     title="Prescribing Institutions Without Ideal Theory")
         json_dir = make_json_dir(tmp_path, {
             "verify_1_wiens.json": record,
         })
@@ -1902,7 +1903,7 @@ class TestDirectionBoundCoverage:
         """The entry-type fallback must not over-block: an @article whose
         record lacks the field keeps the pre-bound behavior (year may move
         later - the online-first class)."""
-        record = _verify_book_record(2012)
+        record = _verify_book_record(2012, title="Prescribing Institutions Without Ideal Theory")
         del record["results"][0]["suggested_bibtex_type"]
         del record["results"][0]["type"]
         json_dir = make_json_dir(tmp_path, {
@@ -1941,3 +1942,73 @@ class TestDeclineReasonReporting:
         assert result["years_declined"][0][3] == "book-year-direction-unknown"
         assert any("could not be compared" in w for w in result["warnings"])
         assert not any("moved LATER" in w for w in result["warnings"])
+
+
+# --- PL-43: a work Verify kept although CrossRef names another work by its DOI
+
+CHEN_TITLE = ("Supporting or Replacing Students'Reasoning? Cognitive Offloading in "
+              "AI-Assisted Proof Learning")
+JIANG_TITLE = ("AI-based cognitive offloading by students in higher education: "
+               "Factors influencing cognitive delegation to AI")
+
+
+def _kept_conflict_case(tmp_path, bib_title=CHEN_TITLE, api_title=JIANG_TITLE):
+    """Measured shape (run pl43-t1, cites_3_seed3.json): S2's record carries
+    a DOI whose CrossRef record is another work (Jiang 2025). Verify keeps
+    the S2 work on its own record; another entry kept the Jiang record, so
+    its entry-scoped CrossRef envelope is in the same json dir."""
+    json_dir = make_json_dir(tmp_path, {
+        "s2_3_chen2026supporting.json": {
+            "status": "success", "source": "semantic_scholar", "query": "211a",
+            "results": [{"paperId": "211a", "title": CHEN_TITLE, "year": 2026,
+                         "doi": "10.1/jiang", "authors": [{"name": "Wei Chen"}],
+                         "venue": "Computers & Education",
+                         "journal": {"name": "Computers & Education", "volume": "9",
+                                     "pages": "1-9"},
+                         "publicationTypes": ["JournalArticle"]}],
+            "count": 1, "errors": []},
+        "verify_1_jiang2025aibased.json": {
+            "status": "success", "source": "crossref", "query": "10.1/jiang",
+            "results": [{"verified": True, "doi": "10.1/jiang", "title": api_title,
+                         "authors": [{"family": "Jiang", "given": "Li"}], "editors": [],
+                         "year": 2025, "year_basis": "published",
+                         "container_title": "Social Sciences & Humanities Open",
+                         "volume": "12", "issue": "3", "page": "100-120",
+                         "publisher": "Elsevier", "suggested_bibtex_type": "article"}],
+            "count": 1, "errors": []},
+    })
+    bib = tmp_path / "literature-domain-3.bib"
+    bib.write_text("@article{chen2026supporting,\n  author = {Wei Chen},\n"
+                   f"  title = {{{bib_title}}},\n  journal = {{Computers \\& Education}},\n"
+                   "  year = {2026},\n  volume = {9},\n  pages = {1--9},\n"
+                   "  doi = {10.1/jiang},\n  keywords = {offloading, High}\n}\n",
+                   encoding="utf-8")
+    return bib, json_dir
+
+
+def test_a_doi_record_of_another_work_does_not_clean_the_entry(tmp_path):
+    bib, json_dir = _kept_conflict_case(tmp_path)
+    before = bib.read_text(encoding="utf-8")
+    result = clean_bibtex(bib, json_dir)
+    assert result["abstained_entries"] == 1 and result["years_corrected"] == 0
+    assert result["cleaned_entries"] == {}
+    assert bib.read_text(encoding="utf-8") == before
+    assert any("has another title" in w for w in result["warnings"])
+    ledger = json.loads((tmp_path / "intermediate_files" / "json"
+                         / "cleaning_ledger-literature-domain-3.json")
+                        .read_text(encoding="utf-8"))
+    assert ledger["entries"]["chen2026supporting"]["cleaning_abstained"] == \
+        "doi_names_another_title"
+
+
+@pytest.mark.parametrize("api_title", [
+    CHEN_TITLE,                                    # the same work: cleaned as before
+    "<i>Supporting or Replacing Students'Reasoning?</i> Cognitive Offloading in "
+    "AI-Assisted Proof Learning",                  # CrossRef markup
+    "Supporting or Replacing Students'Reasoning? Cognitive Offloading in "
+    "AI-Assisted Proof Learning&amp;nbsp;",       # double-escaped no-break space
+])
+def test_a_doi_record_of_the_same_work_still_cleans(tmp_path, api_title):
+    bib, json_dir = _kept_conflict_case(tmp_path, api_title=api_title)
+    result = clean_bibtex(bib, json_dir)
+    assert result["abstained_entries"] == 0 and result["years_corrected"] == 1
