@@ -10,9 +10,11 @@ The state keys ``decide`` reads (it never writes them; the worker and ``next``
 maintain them):
 
 - ``attempts``: ``{unit: int}``, how many times each agent unit was issued.
-  Unit names: ``plan``, ``research-<n>``, ``outline``, ``write-<n>``,
-  ``assemble-<round>``.
-- ``broadened``: ``[unit, ...]``, the research units already given their
+  Unit names: ``plan``, ``find-<n>``, ``annotate-<n>``, ``outline``,
+  ``write-<n>``, ``assemble-<round>``. Broadening ``find-<n>`` resets
+  ``annotate-<n>``'s count (``issue_units``): its earlier attempts annotated
+  another verified file.
+- ``broadened``: ``[unit, ...]``, the ``find-<n>`` units already given their
   broadened attempt.
 - ``fix_round``: assembler rounds issued so far. Reissuing the unit of the
   same round does not count as a new round.
@@ -40,11 +42,19 @@ Rules, first match wins:
 
 1. Published, or a stored ``done``: done (or blocked with the stored reason).
 2. Plan: issue the planner until it has a valid record; 2 attempts.
-3. Research: issue every domain without a valid record in one decision;
-   2 attempts each. A domain is exhausted only after the others have been
-   tried. Then every thin domain (fewer than ``THIN_BIB_ENTRIES`` entries)
-   gets one broadened attempt, which raises its limit by one; a thin domain
-   already broadened is accepted.
+3. Research, per domain four units in this order: the finder (``find-<n>``,
+   an agent), Verify (the ``verify`` step), the annotator (``annotate-<n>``,
+   an agent) and the bib step (``bib``). Each agent group issues every
+   domain without a current record in one decision; 2 attempts each, and a
+   domain is exhausted only after the others have been tried. ``verify``
+   runs while a domain's ``verify-<n>`` is not current (it returns ok while
+   domains are pending; the worker runs it again only after progress and
+   otherwise ends the call), ``bib`` while a domain's ``bib-<n>`` is not.
+   Then every thin domain (a bib with fewer than ``THIN_BIB_ENTRIES``
+   entries) gets one broadened finder attempt, which raises its limit by
+   one; the pipeline keeps the earlier round's files as ``.r<k>`` copies and
+   Verify and the bib step union the rounds. A thin domain already
+   broadened is accepted, unless its bib has no entry at all: that blocks.
 4. Evidence: gap texts once, the barrier (a nonzero exit blocks), overrides.
 5. Outline: like Plan.
 6. Write: like Research without the thin rule; a second attempt carries the
@@ -102,8 +112,8 @@ writes into the review while a publish runs.
 
 Residuals, accepted:
 
-- Agent outputs have no attempt-scoped staging folder: the hooks locate a
-  researcher's bib by its final path. An agent of a superseded run that is
+- Agent outputs have no attempt-scoped staging folder: each unit writes
+  its files at their final paths. An agent of a superseded run that is
   still alive can therefore write its output late. Records are hash-bound,
   so the unit is redone and Publish cannot pass a stale check, and
   ``workdir.py publish`` refuses when a file changes during its copy; but
@@ -126,6 +136,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -162,8 +173,8 @@ PHASES = ("Plan", "Research", "Evidence", "Outline", "Write", "Build", "Check",
           "Deliver", "Publish")   # the pipeline's stages; the workflow shows six (Build, Deliver, Publish run inside the worker)
 
 DECISION_KINDS = ("agents", "run", "publish", "blocked", "done")
-RUN_STEPS = ("gaps", "barrier", "overrides", "build", "refs", "check", "split",
-             "cleanup", "render", "summary")
+RUN_STEPS = ("verify", "bib", "gaps", "barrier", "overrides", "build", "refs", "check",
+             "split", "cleanup", "render", "summary")
 NOTE_KINDS = ("retry", "broaden", "support_lines")
 
 
@@ -171,8 +182,12 @@ NOTE_KINDS = ("retry", "broaden", "support_lines")
 class Facts:
     plan_ok: bool                      # current plan record: valid report + plan.json agreeing with the Markdown
     domains: tuple[int, ...]           # domain numbers from plan.json; () while plan_ok is False
-    research_ok: frozenset[int]        # domains with a current, valid record
+    find_ok: frozenset[int]            # domains whose find-<n> record is current
+    verify_ok: frozenset[int]          # domains whose verify-<n> is current (pipeline_steps.verify_current)
+    annotate_ok: frozenset[int]        # domains whose annotate-<n> record is current
+    research_ok: frozenset[int]        # domains whose bib-<n> is current (barrier exemptions included)
     research_thin: frozenset[int]      # subset of research_ok whose bib has fewer than THIN_BIB_ENTRIES entries
+    research_empty: frozenset[int]     # subset of research_thin whose bib has no entry
     gaps_done: bool
     barrier: str                       # "none" | "ok" | "blocked"   (blocked = barrier exited nonzero)
     barrier_reason: str | None
@@ -339,18 +354,30 @@ def decide(state: dict, facts: Facts) -> Decision:
         if not facts.domains:
             return _blocked("Plan", "The plan lists no domains.")
 
-        # 3. Research
+        # 3. Research: find, verify, annotate, bib
         broadened = frozenset(state.get("broadened") or ())
-        d = _fan_out(state, "Research", "research", facts.domains, facts.research_ok,
+        domains = set(facts.domains)
+        d = _fan_out(state, "Research", "find", facts.domains, facts.find_ok,
                      retry_note="retry", broadened=broadened)
         if d:
             return d
-        thin = sorted(n for n in set(facts.research_thin)
-                      if n in facts.research_ok and n in set(facts.domains)
-                      and f"research-{n}" not in broadened)
-        if thin:
-            units = [f"research-{n}" for n in thin]
-            return _agents("Research", units, [(u, "broaden") for u in units])
+        if domains - set(facts.verify_ok):
+            return _run("Research", "verify")
+        d = _fan_out(state, "Research", "annotate", facts.domains, facts.annotate_ok,
+                     retry_note="retry")
+        if d:
+            return d
+        if domains - set(facts.research_ok):
+            return _run("Research", "bib")
+        thin = sorted(n for n in set(facts.research_thin) if n in facts.research_ok
+                      and n in domains)
+        fresh = [f"find-{n}" for n in thin if f"find-{n}" not in broadened]
+        if fresh:
+            return _agents("Research", fresh, [(u, "broaden") for u in fresh])
+        empty = [n for n in thin if n in facts.research_empty]
+        if empty:
+            return _blocked("Research", f"Domain {empty[0]}: no work was kept after the "
+                                        "broaden attempt.")
 
         # 4. Evidence
         if not facts.gaps_done:
@@ -441,8 +468,10 @@ BASH_MAX_DEFAULT_MS = 600_000
 CALL_BOUND_ENV = "PHILLIT_CALL_BOUND"
 # Seconds of the call a step needs left to start, measured over 11 local run
 # journals (2026-12-01): barrier max 393 s, gaps max 139 s, every other step
-# 6 s or less.
-STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0}
+# 6 s or less. Verify's floor is set like the gap pass's, not yet measured;
+# Verify stops near ``until`` (one lookup may still start) and resumes from
+# its checkpoint.
+STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0, "verify": 180.0}
 STEP_FLOOR_DEFAULT = 30.0
 # With a longer wait the barrier asks for more: its tail
 # (evidence_barrier.UNTIL_TAIL_SECONDS, 270 s) plus UNTIL_MARGIN plus 300 s
@@ -622,13 +651,72 @@ def _plan_fields(ctx, n, req):
             "plan_json_path": _posix(briefs.plan_json_path(ctx.store))}
 
 
-def _research_fields(ctx, n, req):
+RESEARCH_DIR = "intermediate_files/research"
+JSON_DIR = "intermediate_files/json"
+
+
+def _candidates_rel(n) -> str:
+    return f"{RESEARCH_DIR}/candidates-{n}.json"
+
+
+def _slugs_rel(n) -> str:
+    return f"{RESEARCH_DIR}/slugs-{n}.json"
+
+
+def _verified_rel(n) -> str:
+    return f"{RESEARCH_DIR}/verified-{n}.json"
+
+
+def _annotations_rel(n) -> str:
+    return f"{RESEARCH_DIR}/annotations-{n}.json"
+
+
+def _captures_rel(n) -> str:
+    return f"{RESEARCH_DIR}/captures-{n}"
+
+
+def _domain_fields(ctx, n, req):
     d = _plan_domain(ctx, n)
     questions = "\n".join(f"- {q}" for q in d.get("key_questions") or []) or "- (none given)"
     return {"domain_n": str(n), "domain_name": d["name"], "focus": d["focus"],
             "key_questions": questions, "topic": req.get("topic") or "",
-            "other_domains": briefs.other_domains_text(plan_data(ctx), n),
-            "output_path": _posix(ctx.workdir / f"literature-domain-{n}.bib")}
+            "other_domains": briefs.other_domains_text(plan_data(ctx), n)}
+
+
+def _finder_fields(ctx, n, req):
+    return {**_domain_fields(ctx, n, req),
+            "candidates_path": _posix(ctx.workdir / _candidates_rel(n))}
+
+
+def _annotator_fields(ctx, n, req):
+    return {**_domain_fields(ctx, n, req),
+            "verified_path": _posix(ctx.workdir / _verified_rel(n)),
+            "annotations_path": _posix(ctx.workdir / _annotations_rel(n))}
+
+
+def _capture_files(w: Path, n) -> list[str]:
+    """Every file in ``research/captures-<n>/``: a find record binds them
+    as outputs, though a reissue never moves them aside (an earlier round's
+    web pointers name them)."""
+    base = Path(w) / _captures_rel(n)
+    if not base.is_dir():
+        return []
+    return sorted(f"{_captures_rel(n)}/{p.name}" for p in base.iterdir() if p.is_file())
+
+
+def _named_captures(w: Path, n) -> list[str]:
+    """The capture of every web record the verified file names (an annotate
+    record's inputs)."""
+    data = _read_json(Path(w) / _verified_rel(n))
+    out = []
+    for rec in (data.get("records") if isinstance(data, dict) else None) or []:
+        web = rec.get("web") if isinstance(rec, dict) else None
+        cap = web.get("capture") if isinstance(web, dict) else None
+        if isinstance(cap, str) and cap and "/" not in cap and "\\" not in cap:
+            rel = f"{_captures_rel(n)}/{cap}"
+            if rel not in out:
+                out.append(rel)
+    return out
 
 
 def _domain_bib_names(ctx) -> list[str]:
@@ -706,6 +794,10 @@ class UnitSpec:
     inputs: Callable[[int | None], list[str]]       # files its record binds besides its outputs
     fields: Callable                                # (ctx, n, request) -> brief fields
     label: Callable                                 # (ctx, n) -> dispatch label
+    # Files the record binds beyond ``owned`` and ``inputs``, found at
+    # completion: (W, n) -> rel paths. Never moved aside on a reissue.
+    bound_outputs: Callable = lambda w, n: []
+    bound_inputs: Callable = lambda w, n: []
 
 
 def _heading_text(ctx, n):
@@ -732,12 +824,21 @@ UNITS: dict[str, UnitSpec] = {
         output=lambda n: PLAN_MD,
         inputs=lambda n: [_brief_rel("plan")],
         fields=_plan_fields, label=lambda ctx, n: "Plan the review's domains"),
-    "research": UnitSpec(
-        role="researcher", agent="domain-literature-researcher", phase="Research",
-        owned=lambda n: [f"literature-domain-{n}.bib", _report_rel(f"research-{n}")],
-        output=lambda n: f"literature-domain-{n}.bib",
-        inputs=lambda n: [_brief_rel(f"research-{n}"), f"{PIPELINE_DIR}/plan.json"],
-        fields=_research_fields, label=lambda ctx, n: f"Domain {n}: {_domain_name(ctx, n)}"),
+    "find": UnitSpec(
+        role="finder", agent="literature-finder", phase="Research",
+        owned=lambda n: [_candidates_rel(n), _slugs_rel(n), _report_rel(f"find-{n}")],
+        output=lambda n: _candidates_rel(n),
+        inputs=lambda n: [_brief_rel(f"find-{n}"), f"{PIPELINE_DIR}/plan.json"],
+        fields=_finder_fields, label=lambda ctx, n: f"Domain {n}: {_domain_name(ctx, n)}",
+        bound_outputs=_capture_files),
+    "annotate": UnitSpec(
+        role="annotator", agent="literature-annotator", phase="Research",
+        owned=lambda n: [_annotations_rel(n), _report_rel(f"annotate-{n}")],
+        output=lambda n: _annotations_rel(n),
+        inputs=lambda n: [_brief_rel(f"annotate-{n}"), _verified_rel(n)],
+        fields=_annotator_fields,
+        label=lambda ctx, n: f"Domain {n}: {_domain_name(ctx, n)} (notes)",
+        bound_inputs=_named_captures),
     "outline": UnitSpec(
         role="synthesis-planner", agent="synthesis-planner", phase="Outline",
         owned=lambda n: [OUTLINE_MD, f"{PIPELINE_DIR}/outline.json", _report_rel("outline")],
@@ -804,13 +905,51 @@ def _move_aside(ctx, unit: str, attempt: str) -> list[str]:
     return moved
 
 
+_ROUND_RE = re.compile(r"^candidates-(\d+)\.r(\d+)\.json$")
+
+
+def _round_copies(ctx, n: int) -> list[tuple[str, str]]:
+    """(source, copy) pairs that keep find-<n>'s accepted round before a
+    broaden: candidates, slug file and report under the next free ``.r<k>``
+    (``research_verify.round_files``, ``research_bib.slug_round_rels`` and
+    ``report_round_rels`` read them). The copies are the pipeline's: never
+    owned by a unit, never moved aside."""
+    base = ctx.workdir / RESEARCH_DIR
+    taken = [int(m.group(2)) for p in (base.iterdir() if base.is_dir() else ())
+             if (m := _ROUND_RE.match(p.name)) and int(m.group(1)) == n]
+    k = max(taken, default=0) + 1
+    return [(_candidates_rel(n), f"{RESEARCH_DIR}/candidates-{n}.r{k}.json"),
+            (_slugs_rel(n), f"{RESEARCH_DIR}/slugs-{n}.r{k}.json"),
+            (_report_rel(f"find-{n}"), f"{RESEARCH_DIR}/find-{n}.r{k}.report.json")]
+
+
+def _keep_round(ctx, unit: str) -> list[str]:
+    """Copy the accepted round of ``unit`` (a find unit about to be
+    broadened) to its ``.r<k>`` names, byte for byte; returns the copies.
+    Only a current record is a round: a find without one has nothing the
+    later rounds could build on."""
+    _, n = unit_spec(unit)
+    if not _unit_current(ctx, unit):
+        ctx.store.journal("round_not_kept", unit=unit, why="no current record")
+        return []
+    made = []
+    for src, dst in _round_copies(ctx, n):
+        data = (ctx.workdir / src).read_bytes()
+        pipeline_steps._write_bytes_atomic(ctx.workdir / dst, data)
+        made.append(dst)
+    ctx.store.journal("round_kept", unit=unit, copies=made)
+    return made
+
+
 def issue_units(ctx, state: dict, decision: Decision) -> dict:
     """Issue ``decision.units``. First every counter is advanced (attempts,
     issued, broadened, fix_round, next_id) and the state SAVED, so a crash
     later in the issue never reuses an attempt id; then, per unit, its record
     is dropped, its owned files are moved aside and its brief is written.
-    The caller holds the state lock. Mutates ``state`` and returns the
-    action, which the caller stores."""
+    A find unit broadened for the first time first has its accepted round
+    copied to the ``.r<k>`` names (``_keep_round``), and its domain's
+    annotate count starts again. The caller holds the state lock. Mutates
+    ``state`` and returns the action, which the caller stores."""
     notes: dict[str, list[str]] = {}
     for unit, kind in decision.notes:
         notes.setdefault(unit, []).append(kind)
@@ -819,6 +958,7 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
     issued = state.setdefault("issued", {})
     broadened = state.setdefault("broadened", [])
     out_attempts: dict[str, str] = {}
+    first_broaden: set[str] = set()
     for unit in decision.units:
         spec, n = unit_spec(unit)
         attempts[unit] = _int(attempts.get(unit)) + 1
@@ -826,6 +966,9 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
         out_attempts[unit] = f"{unit}-{issued[unit]}"
         if "broaden" in notes.get(unit, []) and unit not in broadened:
             broadened.append(unit)
+            first_broaden.add(unit)
+            if spec.role == "finder":
+                attempts[f"annotate-{n}"] = 0
         if spec.role == "assembler":
             state["fix_round"] = max(_int(state.get("fix_round")), n)
     action_id = _int(state.get("next_id")) + 1
@@ -837,6 +980,8 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
         spec, n = unit_spec(unit)
         attempt = out_attempts[unit]
         kinds = notes.get(unit, [])
+        if unit in first_broaden and spec.role == "finder":
+            _keep_round(ctx, unit)
         ctx.store.drop_record(unit)
         moved = _move_aside(ctx, unit, attempt)
         fields = dict(spec.fields(ctx, n, req))
@@ -847,9 +992,7 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
         else:
             fields["attempt_note"] = note
         brief = briefs.write_brief(ctx.store, unit, spec.role, fields)
-        output = _expected_output(ctx, spec, n)
-        prompt = briefs.dispatch_prompt(spec.role, brief,
-                                        output if spec.role == "researcher" else None)
+        prompt = briefs.dispatch_prompt(spec.role, brief)
         agents.append({"agent": spec.agent, "label": spec.label(ctx, n), "prompt": prompt})
         ctx.store.journal("issue", unit=unit, attempt=attempt, notes=kinds, moved=moved)
     return {"id": action_id, "kind": "agents", "phase": decision.phase,
@@ -878,19 +1021,22 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
         except OSError:
             return [f"{OUTLINE_MD} is missing"]
         return briefs.validate_outline(_read_json(briefs.outline_json_path(ctx.store)), md)
-    if spec.role == "researcher":
-        path = w / spec.output(n)
-        if not path.is_file():
-            return [f"{spec.output(n)} is missing"]
-        from bib_validator import validate_bib  # noqa: PLC0415 (pybtex is heavy)
-        verdict = validate_bib(path)
-        if verdict.get("valid") is not True:
-            return ["the bibliography does not validate: "
-                    + "; ".join(str(e) for e in verdict.get("errors") or ["no reason given"])]
-        entries = len(pipeline_steps.read_bib_entries(path))
-        if entries < 1:
-            return ["the bibliography has no entries"]
-        result["entries"] = entries
+    if spec.role == "finder":
+        return _finder_errors(ctx, n, data, result)
+    if spec.role == "annotator":
+        rb = pipeline_steps._research_bib(ctx)
+        ann = _read_json(w / _annotations_rel(n))
+        if ann is None:
+            return [f"{_annotations_rel(n)} is missing or not JSON"]
+        verified = _read_json(w / _verified_rel(n))
+        if not isinstance(verified, dict):
+            return [f"{_verified_rel(n)} is missing or not JSON"]
+        errors = rb.validate_annotations(ann, verified)
+        if errors:
+            return errors
+        works = ann["works"]
+        result["kept"] = sum(1 for x in works if x["decision"] == "keep")
+        result["dropped"] = len(works) - result["kept"]
         return []
     if spec.role == "writer":
         path = w / spec.output(n)
@@ -912,6 +1058,56 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
     return []
 
 
+def _finder_errors(ctx, n: int, data: dict, result: dict) -> list[str]:
+    """The finder's files: the candidates file's shape (every API pointer's
+    ``file`` a present file under ``intermediate_files/json/``, every web
+    pointer's capture present in ``research/captures-<n>/``), every file
+    ``listed_per_search`` names present under ``intermediate_files/json/``,
+    and the slug file's shape (``research_bib.check_slugs``)."""
+    w = ctx.workdir
+    rv = pipeline_steps._research_verify(ctx)
+    rb = pipeline_steps._research_bib(ctx)
+    rel = _candidates_rel(n)
+    cand = _read_json(w / rel)
+    if not isinstance(cand, dict) or not isinstance(cand.get("candidates"), list):
+        return [f"{rel} is missing or not a candidates file (an object with a candidates list)"]
+    errors = []
+    if cand.get("version") != 1:
+        errors.append(f"{rel}: version is not 1")
+    if cand.get("domain") != n:
+        errors.append(f"{rel}: domain is not {n}")
+    for i, c in enumerate(cand["candidates"]):
+        where = f"{rel}: candidates[{i}]"
+        if not isinstance(c, dict):
+            errors.append(f"{where} is not an object")
+        elif c.get("stage") == "web":
+            name = rv._capture_name(c.get("capture"))
+            if not isinstance(c.get("url"), str) or not c["url"].strip():
+                errors.append(f"{where} is a web candidate without a url")
+            if name is None:
+                errors.append(f"{where}: capture must be a file name in {_captures_rel(n)}/")
+            elif not (w / _captures_rel(n) / name).is_file():
+                errors.append(f"{where}: capture {_captures_rel(n)}/{name} is missing")
+        else:
+            file_rel = rv._json_rel(c.get("file"))
+            if file_rel is None:
+                errors.append(f"{where}: file must be a path under {JSON_DIR}/")
+            elif not (w / file_rel).is_file():
+                errors.append(f"{where}: file {file_rel} is missing")
+            rec = c.get("record")
+            if isinstance(rec, bool) or not isinstance(rec, (int, str)) or rec == "":
+                errors.append(f"{where}: record must be an index or an identifier")
+    for out in data["listed_per_search"]:
+        out_rel = rv._json_rel(out)
+        if out_rel is None:
+            errors.append(f"listed_per_search names {out!r}, not a path under {JSON_DIR}/")
+        elif not (w / out_rel).is_file():
+            errors.append(f"listed_per_search names {out_rel}, which is missing")
+    errors += rb.check_slugs(w / _slugs_rel(n))
+    result["candidates"] = len(cand["candidates"])
+    return errors
+
+
 def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
     """Accept an agent unit's attempt (R11): a valid report for this attempt
     and the expected output, plus the role's semantic checks. Only then is
@@ -924,10 +1120,20 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
         ctx.store.journal("unit_rejected", unit=unit, attempt=attempt, reason=why)
         return False
 
-    spec, n = unit_spec(unit)
+    try:
+        spec, n = unit_spec(unit)
+    except ValueError:
+        # A unit of an older pipeline (a research-<n> action still out when
+        # the review was continued after the switch to find and annotate):
+        # its unit no longer exists, so its stage runs again.
+        return reject("the unit is not one this pipeline knows")
     if not attempt:
         return reject("the action names no attempt id for this unit")
-    owned = manifest(ctx.workdir, spec.owned(n))      # the bytes that are validated
+
+    def bound():
+        return [*spec.owned(n), *spec.bound_outputs(ctx.workdir, n)]
+
+    owned = manifest(ctx.workdir, bound())      # the bytes that are validated
     data, why = briefs.load_report(ctx.store, unit)
     if data is None:
         return reject(why or "no report")
@@ -940,9 +1146,10 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
     errors = _semantic_errors(ctx, unit, spec, n, data, result)
     if errors:
         return reject("; ".join(errors))
-    if manifest(ctx.workdir, spec.owned(n)) != owned:
+    if manifest(ctx.workdir, bound()) != owned:
         return reject("an output of the unit changed while it was being validated")
-    ctx.store.write_record(unit, inputs=manifest(ctx.workdir, spec.inputs(n)),
+    inputs = list(dict.fromkeys([*spec.inputs(n), *spec.bound_inputs(ctx.workdir, n)]))
+    ctx.store.write_record(unit, inputs=manifest(ctx.workdir, inputs),
                            outputs=owned, result=result)
     ctx.store.journal("unit_complete", unit=unit, attempt=attempt, status="ok")
     return True
@@ -980,14 +1187,23 @@ def _planned_from(chain, start: str, end: str) -> bool:
     return False
 
 
+# The files the barrier rewrites by design (it runs after Research): the
+# domain bibs it stamps and the cleaning ledgers it re-points at them.
+_BARRIER_BIB = "literature-domain-"
+_BARRIER_LEDGER = "intermediate_files/json/cleaning_ledger-literature-domain-"
+
+
 def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None,
                   planned: dict | None = None) -> bool:
     """The unit has a record and every bound file still has its hash. A
-    domain bib also counts as current at the hash the barrier left it at:
-    the barrier stamps the bibs by design (it runs after Research). So does
-    one at the hash the barrier's write plan announced for it, coming from
-    the hash this record bound (``planned``): a worker killed between the
-    barrier's bib writes and its record must not cost a new research run."""
+    domain bib and its cleaning ledger also count as current at the hash
+    the barrier left them at: the barrier stamps the bibs and re-points the
+    ledgers by design (it runs after Research). A bib also counts at the
+    hash the barrier's write plan announced for it, coming from the hash
+    this record bound (``planned``): a worker killed between the barrier's
+    bib writes and its record must not cost a new bib step. The plan names
+    no ledger, so a kill after a ledger's re-point but before the record
+    runs the bib step again (deterministic; no agent is issued)."""
     rec = _record(ctx, unit)
     if rec is None or not isinstance(rec.get("inputs"), dict) \
             or not isinstance(rec.get("outputs"), dict):
@@ -999,14 +1215,33 @@ def _unit_current(ctx, unit: str, barrier_outputs: dict | None = None,
         now = sha256_file(ctx.workdir / rel)
         if now == digest:
             continue
-        if barrier_outputs and rel.startswith("literature-domain-") \
+        if barrier_outputs and rel.startswith((_BARRIER_BIB, _BARRIER_LEDGER)) \
                 and barrier_outputs.get(rel) == now:
             continue
-        if planned and rel.startswith("literature-domain-") \
+        if planned and rel.startswith(_BARRIER_BIB) \
                 and _planned_from(planned.get(rel) or [], digest, now):
             continue
         return False
     return True
+
+
+def _barrier_outputs(ctx) -> dict | None:
+    rec = _record(ctx, "barrier")
+    out = rec.get("outputs") if rec else None
+    return out if isinstance(out, dict) else None
+
+
+def bib_current(ctx, n: int, barrier_outputs: dict | None = None,
+                planned: dict | None = None) -> bool:
+    """``bib-<n>`` is current with the barrier's exemptions: the one rule
+    for both ``gather_facts`` and the bib step (``step_bib(current=...)``),
+    so the step never rebuilds a bib the facts count as done, nor the
+    reverse. With no maps given they are read now."""
+    if barrier_outputs is None:
+        barrier_outputs = _barrier_outputs(ctx)
+    if planned is None:
+        planned = _barrier_plan(ctx)
+    return _unit_current(ctx, f"bib-{n}", barrier_outputs, planned)
 
 
 def _intent_verifies(ctx) -> bool:
@@ -1074,14 +1309,19 @@ def gather_facts(ctx, state: dict) -> Facts:
     barrier_rec = _record(ctx, "barrier")
     barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
         barrier_rec.get("outputs"), dict) else None
-    research_ok, thin = set(), set()
+    research_ok, thin, empty = set(), set(), set()
     planned = _barrier_plan(ctx)
+    find_ok = {n for n in domains if _unit_current(ctx, f"find-{n}")}
+    verify_ok = {n for n in domains if pipeline_steps.verify_current(ctx, n)}
+    annotate_ok = {n for n in domains if _unit_current(ctx, f"annotate-{n}")}
     for n in domains:
-        unit = f"research-{n}"
-        if _unit_current(ctx, unit, barrier_out, planned):
+        if bib_current(ctx, n, barrier_out, planned):
             research_ok.add(n)
-            if _int(_result(_record(ctx, unit)).get("entries"), THIN_BIB_ENTRIES) < THIN_BIB_ENTRIES:
+            entries = _int(_result(_record(ctx, f"bib-{n}")).get("entries"), THIN_BIB_ENTRIES)
+            if entries < THIN_BIB_ENTRIES:
                 thin.add(n)
+            if entries <= 0:
+                empty.add(n)
     barrier, barrier_reason = _barrier_fact(ctx, barrier_rec, domains)
     outline_ok = _unit_current(ctx, "outline")
     sections = tuple(s["n"] for s in outline_data(ctx).get("sections") or []
@@ -1097,8 +1337,10 @@ def gather_facts(ctx, state: dict) -> Facts:
     if workspace and state.get("name"):
         outcome = pipeline_finish.read_outcome(Path(workspace), state["name"])
     return Facts(
-        plan_ok=plan_ok, domains=domains, research_ok=frozenset(research_ok),
-        research_thin=frozenset(thin), gaps_done=_ok_record(ctx, "gaps"),
+        plan_ok=plan_ok, domains=domains, find_ok=frozenset(find_ok),
+        verify_ok=frozenset(verify_ok), annotate_ok=frozenset(annotate_ok),
+        research_ok=frozenset(research_ok), research_thin=frozenset(thin),
+        research_empty=frozenset(empty), gaps_done=_ok_record(ctx, "gaps"),
         barrier=barrier, barrier_reason=barrier_reason,
         overrides_done=_ok_record(ctx, "overrides"), outline_ok=outline_ok,
         sections=sections, write_ok=frozenset(write_ok),
@@ -1118,6 +1360,9 @@ def default_steps() -> dict[str, Callable]:
     """Step name -> ``(ctx, args) -> StepResult``. Tests replace entries."""
     st, fin = pipeline_steps, pipeline_finish
     return {
+        "verify": lambda ctx, a: st.step_verify(ctx, a["n_domains"], until=a.get("until")),
+        "bib": lambda ctx, a: st.step_bib(ctx, a["n_domains"],
+                                          current=lambda n: bib_current(ctx, n)),
         "gaps": lambda ctx, a: st.step_gaps(ctx, a["n_domains"], until=a.get("until")),
         "barrier": lambda ctx, a: st.step_barrier(ctx, a["n_domains"], until=a.get("until")),
         "overrides": lambda ctx, a: st.step_overrides(ctx),
@@ -1134,7 +1379,7 @@ def default_steps() -> dict[str, Callable]:
 FLAG_OF_STEP = {"build": "build_done", "split": "split_done", "cleanup": "cleanup_done",
                 "render": "rendered_done"}
 # Steps whose failure ``decide`` cannot see: the worker stores it in done.
-_BLOCK_ON_FAILURE = ("overrides", "build", "refs", "split", "cleanup", "render", "summary")
+_BLOCK_ON_FAILURE = ("verify", "bib", "overrides", "build", "refs", "split", "cleanup", "render", "summary")
 
 
 def _step_args(ctx, state: dict, facts: Facts, step: str) -> dict:
@@ -1276,6 +1521,25 @@ def _stale_intent(ctx, state: dict) -> str | None:
     return None
 
 
+def _same_step_again(ctx, d: Decision, last_run: str | None) -> str | None:
+    """The worker's no-loop guard, for a run decision naming the step this
+    worker ran last: None (run it), "yield" or "block". Verify and the bib
+    step write an ok summary record also while work is left, so their
+    records say more: a verify that resolved candidates (``progress`` > 0)
+    runs again, one that resolved none yields the call; a second bib step
+    in a row blocks (the first one finished every domain it could). Any
+    other step runs again only after an ok record."""
+    if d.kind != "run" or d.step != last_run:
+        return None
+    if not _ok_record(ctx, d.step):
+        return "block"
+    if d.step == "verify":
+        return None if _int(_result(_record(ctx, "verify")).get("progress")) > 0 else "yield"
+    if d.step == "bib":
+        return "block"
+    return None
+
+
 def _worker_loop(ctx, run_id: str, steps: dict) -> None:
     store = ctx.store
     gctx = _guarded(ctx, run_id)
@@ -1307,8 +1571,22 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
             stale = _stale_intent(ctx, state)
             facts = gather_facts(ctx, state)
             d = _blocked("Deliver", stale) if stale else decide(state, facts)
-            if d.kind == "run" and d.step == last_run and not _ok_record(ctx, d.step):
-                # The same step again, and it left no ok record: never loop.
+            again = _same_step_again(ctx, d, last_run)
+            if again == "yield":
+                # Verify ran in this worker and resolved nothing while a
+                # domain is pending (a source is down): end this call; the
+                # next one runs it again (step_verify counts the stalls).
+                state["worker_active"] = False
+                ends = _call_ends_at(state)
+                if ends is not None:
+                    state["yielded_at"] = ends
+                store.journal("yield", step=d.step, why="no progress")
+                store.save_state(state)
+                write_progress(ctx, state)
+                return
+            if again == "block":
+                # The same step again, and it left no ok record (or, for
+                # the bib step, an ok record that changed nothing): never loop.
                 d = _blocked(d.phase, f"The {d.step} step did not complete and was "
                                       "not run a second time.")
             if d.phase:
@@ -1483,6 +1761,8 @@ def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target
             state["fix_round_floor"] = _int(state.get("fix_round"))
         state.pop("done", None)
         state.pop("ready_to_publish", None)
+        # Verify's stall count starts again: a source that was down may be back.
+        state.pop("verify_stalls", None)
         if launch is not None:
             state["launch"] = dict(launch)
         state.setdefault("started_at", _now())

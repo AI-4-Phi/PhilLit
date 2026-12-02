@@ -49,8 +49,8 @@ def agents_action(id_, n=2, phase="Research"):
     return {
         "action": "agents", "id": id_, "phase": phase,
         "agents": [
-            {"agent": "domain-literature-researcher", "label": f"domain {i}",
-             "prompt": f"Read your brief at /ws/brief-{i}.md and carry it out. Output to: /ws/lit-{i}.bib"}
+            {"agent": "literature-finder", "label": f"Domain {i}: Topic {i}",
+             "prompt": f"Read your brief at `/ws/brief-{i}.md` and carry it out."}
             for i in range(1, n + 1)
         ],
     }
@@ -151,7 +151,7 @@ def test_agents_action_dispatches_each_entry_once_with_prefix_and_prompt_unchang
     fan = fan_out_calls(t)
     assert len(fan) == 2
     for call, entry in zip(fan, action["agents"]):
-        assert call["opts"]["agentType"] == PREFIX + "domain-literature-researcher"
+        assert call["opts"]["agentType"] == PREFIX + "literature-finder"
         assert call["prompt"] == entry["prompt"]
         assert call["opts"]["label"] == entry["label"]
         assert call["opts"]["phase"] == "Research"

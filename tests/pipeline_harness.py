@@ -8,6 +8,7 @@ real ones. No real script runs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import threading
@@ -26,6 +27,11 @@ import pipeline_steps as st  # noqa: E402
 import pipeline_store as ps  # noqa: E402
 import pipeline_worker as pw  # noqa: E402
 
+RESEARCH = "intermediate_files/research"
+JSON_DIR = "intermediate_files/json"
+OVERVIEW = {"DOMAIN_OVERVIEW": "Overview.", "KEY_POSITIONS": "- A: b.",
+            "NOTABLE_GAPS": "Gaps.", "SYNTHESIS_GUIDANCE": "Guide.",
+            "RELEVANCE_TO_PROJECT": "Relevant."}
 NAME = "autonomy-ai"
 TOPIC = "Cognitive autonomy and AI"
 PIPE = ps.PIPELINE_DIR
@@ -98,12 +104,53 @@ def planner(w, attempt, domains=2):
                        "domains": domains})
 
 
-def researcher(w, unit, attempt, entries=6, issues=()):
+def entries_text(keys) -> str:
+    """A domain bib holding one @book per key."""
+    return "\n".join(f"@book{{{k},\n  author = {{Author, Ann}},\n  title = {{Work {k}}},\n"
+                     f"  publisher = {{Press}},\n  year = {{2020}}\n}}\n" for k in keys)
+
+
+def finder(w, unit, attempt, works=6, issues=()):
+    """The finder's files: one search output, a candidates file pointing at
+    each of its ``works`` records (ids carry the attempt, so two rounds
+    point at different works), the slug file and the report."""
     n = int(unit.split("-")[1])
-    bib = w / f"literature-domain-{n}.bib"
-    write(bib, bib_text(n, entries))
-    report(w, unit, {"attempt": attempt, "bib_path": str(bib), "sources": entries,
-                     "source_issues": list(issues)})
+    out = f"{JSON_DIR}/s2_{n}_{attempt}.json"
+    rows = [{"paperId": f"P{n}-{attempt}-{i}", "title": f"Work {i} of {attempt}",
+             "year": 2020, "authors": [{"name": f"Ann Author{n}x{i}"}]}
+            for i in range(1, works + 1)]
+    write_json(w / out, {"status": "success", "source": "semantic_scholar", "query": "q",
+                         "results": rows, "count": len(rows), "errors": []})
+    cands = [{"file": out, "record": r["paperId"], "stage": "academic", "why": "on topic"}
+             for r in rows]
+    cpath = w / RESEARCH / f"candidates-{n}.json"
+    write_json(cpath, {"version": 1, "domain": n, "candidates": cands})
+    write_json(w / RESEARCH / f"slugs-{n}.json", {"sep_entries": [], "iep_entries": []})
+    report(w, unit, {"attempt": attempt, "candidates_path": str(cpath), "sources": len(cands),
+                     "source_issues": list(issues), "gaps": [f"Stage 4: none for {n}"],
+                     "listed_per_search": {out: len(rows)}, "search_date": "2026-12-01",
+                     "search_sources": ["Semantic Scholar"]})
+
+
+def annotator(w, unit, attempt, drop=()):
+    """Keep every verified record (but the keys in ``drop``), with a note
+    whose basis is the record's abstract."""
+    n = int(unit.split("-")[1])
+    verified = json.loads((w / RESEARCH / f"verified-{n}.json").read_text(encoding="utf-8"))
+    works = []
+    for rec in verified["records"]:
+        if rec["key"] in drop:
+            works.append({"key": rec["key"], "decision": "drop", "reason": "off topic"})
+            continue
+        works.append({"key": rec["key"], "decision": "keep", "reason": "on topic",
+                      "note": "CORE ARGUMENT: x. RELEVANCE: y. POSITION: z.",
+                      "importance": "High", "tags": ["autonomy"],
+                      "basis_sha256": rec["abstract_sha256"] or rec["capture_sha256"]})
+    apath = w / RESEARCH / f"annotations-{n}.json"
+    write_json(apath, {"version": 1, "domain": n, "works": works, "overview": dict(OVERVIEW)})
+    kept = sum(1 for x in works if x["decision"] == "keep")
+    report(w, unit, {"attempt": attempt, "annotations_path": str(apath), "kept": kept,
+                     "dropped": len(works) - kept})
 
 
 def synthesis_planner(w, attempt, sections=2, domains=2):
@@ -142,7 +189,8 @@ def default_agents(**over):
     (an agent that died)."""
     agents = {
         "plan": lambda w, u, a: planner(w, a),
-        "research": lambda w, u, a: researcher(w, u, a),
+        "find": lambda w, u, a: finder(w, u, a),
+        "annotate": lambda w, u, a: annotator(w, u, a),
         "outline": lambda w, u, a: synthesis_planner(w, a),
         "write": lambda w, u, a: writer(w, u, a),
         "assemble": lambda w, u, a: assembler(w, u, a),
@@ -178,6 +226,8 @@ class FakeSteps:
         self.blocking = list(blocking)
         self.fixed_marker = fixed_marker
         self.fail = dict(fail or {})        # step -> StepResult to return instead
+        self.verify_drops: dict = {}         # domain -> verified-<n>.json drops
+        self.bib_drops: dict = {}            # domain -> bib-<n> result drops
 
     def table(self) -> dict:
         return {name: self._make(name) for name in pl.RUN_STEPS}
@@ -194,16 +244,85 @@ class FakeSteps:
             return getattr(self, f"_{name}")(ctx, args)
         return step
 
+    def _verify(self, ctx, a):
+        """verify-<n> for each domain whose find is current: one matched
+        record per candidate pointer of every round (Verify's union), keys
+        ``author<n>x<i>2020``."""
+        w = ctx.workdir
+        rv = st._research_verify(ctx)
+        progress, recorded = 0, []
+        for n in range(1, a["n_domains"] + 1):
+            if not ctx.store.is_current(f"find-{n}") or st.verify_current(ctx, n):
+                continue
+            records = []
+            for i, (_pkey, c) in enumerate(rv.load_candidates(w, n), 1):
+                abstract = f"Abstract of work {i} of domain {n}."
+                records.append({
+                    "key": f"author{n}x{i}2020", "outcome": "matched", "detail": "fake",
+                    "entry_type": "book",
+                    "fields": {"author": f"Author{n}x{i}, Ann", "title": f"Work {i}",
+                               "publisher": "Press", "year": "2020"},
+                    "field_sources": {}, "abstract": abstract,
+                    "abstract_sha256": hashlib.sha256(abstract.encode("utf-8")).hexdigest(),
+                    "abstract_source": "s2", "capture_sha256": None, "pointers": [c],
+                    "web": None, "raw": {}})
+            vrel = f"{RESEARCH}/verified-{n}.json"
+            write_json(w / vrel, {"version": 1, "domain": n, "records": records,
+                                  "drops": self.verify_drops.get(n, [])})
+            ctx.store.write_record(f"verify-{n}", inputs=ps.manifest(w, rv.domain_inputs(w, n)),
+                                   outputs=ps.manifest(w, [vrel]),
+                                   result={"step_status": "ok", "blocking": [],
+                                           "verify_version": rv.VERIFY_VERSION,
+                                           "records": len(records), "drops": 0})
+            progress += len(records)
+            recorded.append(n)
+        ctx.store.write_record("verify", inputs={}, outputs={}, result={
+            "step_status": "ok", "blocking": [], "progress": progress, "pending": [],
+            "recorded": recorded})
+        return _ok()
+
+    def _bib(self, ctx, a):
+        """bib-<n> for each domain whose annotate is current and whose bib is
+        not (the pipeline's own rule): the kept works as entries, and a
+        cleaning ledger bound to the bib."""
+        w = ctx.workdir
+        recorded = []
+        for n in range(1, a["n_domains"] + 1):
+            if not ctx.store.is_current(f"annotate-{n}") or pl.bib_current(ctx, n):
+                continue
+            ann = json.loads((w / RESEARCH / f"annotations-{n}.json").read_text(encoding="utf-8"))
+            keys = [x["key"] for x in ann["works"] if x["decision"] == "keep"]
+            bib = f"literature-domain-{n}.bib"
+            write(w / bib, entries_text(keys))
+            ledger = f"{JSON_DIR}/cleaning_ledger-literature-domain-{n}.json"
+            write_json(w / ledger, {"bib_sha256": ps.sha256_file(w / bib)})
+            ins = [f"{RESEARCH}/verified-{n}.json", f"{RESEARCH}/annotations-{n}.json"]
+            ctx.store.write_record(f"bib-{n}", inputs=ps.manifest(w, ins),
+                                   outputs=ps.manifest(w, [bib, ledger]),
+                                   result={"step_status": "ok", "blocking": [],
+                                           "entries": len(keys),
+                                           "drops": self.bib_drops.get(n, []),
+                                           "basis_changed": []})
+            recorded.append(n)
+        ctx.store.write_record("bib", inputs={}, outputs={},
+                               result={"step_status": "ok", "blocking": [], "recorded": recorded})
+        return _ok()
+
     def _gaps(self, ctx, a):
         ctx.store.write_record("gaps", inputs={}, outputs={}, result={"step_status": "ok"})
         return _ok()
 
     def _barrier(self, ctx, a):
         w = ctx.workdir
+        outs = []
         for n in range(1, a["n_domains"] + 1):          # the barrier stamps the bibs
             bib = w / f"literature-domain-{n}.bib"
             bib.write_text(bib.read_text(encoding="utf-8") + "\n% stamped\n", encoding="utf-8")
-        outs = [f"literature-domain-{n}.bib" for n in range(1, a["n_domains"] + 1)]
+            ledger = w / JSON_DIR / f"cleaning_ledger-literature-domain-{n}.json"
+            if ledger.is_file():                         # ... and re-points the ledgers
+                write_json(ledger, {"bib_sha256": ps.sha256_file(bib)})
+            outs += [f"literature-domain-{n}.bib",
+                     f"{JSON_DIR}/cleaning_ledger-literature-domain-{n}.json"]
         write_json(w / st.EVIDENCE_REPORT_PATH, {"status": "complete"})
         ctx.store.write_record("barrier", inputs={}, outputs=ps.manifest(w, outs),
                                result={"step_status": "ok", "blocking": []})
@@ -459,9 +578,14 @@ def real_ctx(w: Path, ws: Path, sim: ScriptSim, name: str = NAME):
 
 
 class RealSteps:
-    """The worker's REAL step table (``pipeline.default_steps``), logged.
+    """The worker's REAL step table (``pipeline.default_steps``), logged,
+    but for Research's verify and bib steps, which look works up on the
+    network: those are FakeSteps' (the real ones run in
+    test_research_split_integration with faked lookups).
     ``wrap`` maps a step name to ``(real_step, ctx, args) -> StepResult``
     for a test that interferes with one step."""
+
+    FAKED = ("verify", "bib")
 
     def __init__(self, wrap=None):
         self.calls: list[str] = []
@@ -469,7 +593,9 @@ class RealSteps:
 
     def table(self) -> dict:
         out = {}
-        for name, fn in pl.default_steps().items():
+        fakes = FakeSteps().table()
+        real = {**pl.default_steps(), **{k: fakes[k] for k in self.FAKED}}
+        for name, fn in real.items():
             def step(ctx, a, name=name, fn=fn):
                 self.calls.append(name)
                 if name in self.wrap:

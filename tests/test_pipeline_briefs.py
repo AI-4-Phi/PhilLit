@@ -15,7 +15,6 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(ROOT / "hooks"))
 import pipeline_briefs as pb  # noqa: E402
 import pipeline_store as ps  # noqa: E402
-from researcher_bibs import DOMAIN_BIB, OUTPUT_LINE, assigned_bibs  # noqa: E402
 
 BRIEFS = ROOT / "skills" / "literature-review" / "briefs"
 
@@ -26,9 +25,12 @@ FORBIDDEN = ("phillit:", "phillit-run", "PHILLIT_ROOT", "hooks.json",
 PLACEHOLDERS = {
     "planner": {"workdir", "topic", "anchor_pdfs", "output_path",
                 "plan_json_path", "report_path", "attempt_note", "attempt"},
-    "researcher": {"workdir", "domain_n", "domain_name", "focus",
-                   "key_questions", "topic", "other_domains", "output_path",
-                   "report_path", "attempt_note", "attempt"},
+    "finder": {"workdir", "domain_n", "domain_name", "focus", "key_questions", "topic",
+               "other_domains", "candidates_path", "report_path", "attempt_note",
+               "attempt"},
+    "annotator": {"workdir", "domain_n", "domain_name", "focus", "key_questions", "topic",
+                  "other_domains", "verified_path", "annotations_path", "report_path",
+                  "attempt_note", "attempt"},
     "synthesis-planner": {"workdir", "topic", "target_length_line",
                           "bib_files", "plan_path", "override_lines",
                           "output_path", "outline_json_path", "report_path",
@@ -154,10 +156,14 @@ def test_no_template_prescribes_a_year_citekey_or_letter(role):
     assert not re.search(r"\((?:[A-Z][a-z]+ )+(?:19|20)\d\d[a-z]?\)", text), role
 
 
-def test_researcher_template_names_other_domains_and_output_sentence():
-    text = (BRIEFS / "researcher.md").read_text(encoding="utf-8")
-    assert "{other_domains}" in text
-    assert "Write output to: `{output_path}`" in text
+@pytest.mark.parametrize("role", ["finder", "annotator"])
+def test_domain_templates_name_the_other_domains(role):
+    assert "{other_domains}" in (BRIEFS / f"{role}.md").read_text(encoding="utf-8")
+
+
+def test_the_broaden_note_asks_for_a_new_round_and_keeps_the_earlier_one():
+    assert "new candidates file" in pb.BROADEN_NOTE
+    assert "Never rewrite or copy the earlier round's files" in pb.BROADEN_NOTE
 
 
 def test_writer_template_carries_overrides_and_licence_rules():
@@ -208,44 +214,38 @@ def test_write_brief_rejects_bad_unit(store, workdir):
 
 
 def test_report_path_layout(store, workdir):
-    assert pb.report_path(store, "research-2") == (
-        workdir / "intermediate_files" / "pipeline" / "reports" / "research-2.json")
+    assert pb.report_path(store, "find-2") == (
+        workdir / "intermediate_files" / "pipeline" / "reports" / "find-2.json")
     assert pb.plan_json_path(store) == (
         workdir / "intermediate_files" / "pipeline" / "plan.json")
     assert pb.outline_json_path(store) == (
         workdir / "intermediate_files" / "pipeline" / "outline.json")
 
 
-def test_dispatch_prompt_researcher_matches_output_line(workdir):
-    bib = (workdir / "literature-domain-3.bib").as_posix()
-    brief = (workdir / "intermediate_files" / "briefs" / "research-3.md").as_posix()
-    prompt = pb.dispatch_prompt("researcher", brief, bib)
-    assert prompt.startswith(f"Read your brief at `{brief}` and carry it out.")
-    assert "\n" not in prompt
-    assert OUTPUT_LINE.search(prompt)
-    assert f"Write output to: `{bib}`" in prompt
-    assert assigned_bibs(prompt) == {"literature-domain-3.bib"}
-    assert [m for m in DOMAIN_BIB.findall(OUTPUT_LINE.search(prompt).group(0))] == [
-        "literature-domain-3.bib"]
-
-
-@pytest.mark.parametrize("role", ["planner", "synthesis-planner", "writer", "assembler"])
-def test_dispatch_prompt_other_roles_have_no_output_line(role):
-    prompt = pb.dispatch_prompt(role, "/w/b.md", "/w/out.md")
+@pytest.mark.parametrize("role", pb.ROLES)
+def test_dispatch_prompt_points_at_the_brief_only(role):
+    prompt = pb.dispatch_prompt(role, "/w/b.md")
     assert prompt == "Read your brief at `/w/b.md` and carry it out."
-    assert not OUTPUT_LINE.search(prompt)
 
 
-def test_dispatch_prompt_researcher_needs_an_output_path():
+def test_dispatch_prompt_rejects_an_unknown_role():
     with pytest.raises(ValueError):
-        pb.dispatch_prompt("researcher", "/w/b.md", None)
+        pb.dispatch_prompt("researcher", "/w/b.md")
 
 
 # --- report schemas -------------------------------------------------------------
 
 REPORTS = {
-    "researcher": {"attempt": "research-1-1", "bib_path": "/w/literature-domain-1.bib", "sources": 12,
-                   "source_issues": ["arXiv: partial (rate limited)"]},
+    "finder": {"attempt": "find-1-1",
+               "candidates_path": "/w/intermediate_files/research/candidates-1.json",
+               "sources": 12, "source_issues": ["arXiv: partial (rate limited)"],
+               "gaps": ["Stage 4: no chaining seeds"],
+               "listed_per_search": {"intermediate_files/json/s2_1_main.json": 12,
+                                     "intermediate_files/json/core_1_main.json": 0},
+               "search_date": "2026-12-01", "search_sources": ["SEP", "Semantic Scholar"]},
+    "annotator": {"attempt": "annotate-1-1",
+                  "annotations_path": "/w/intermediate_files/research/annotations-1.json",
+                  "kept": 9, "dropped": 3},
     "planner": {"attempt": "plan-1", "plan_path": "/w/lit-review-plan.md", "domains": 4},
     "synthesis-planner": {"attempt": "outline-1", "outline_path": "/w/synthesis-outline.md",
                           "sections": 5},
@@ -296,22 +296,27 @@ def test_unknown_role_in_validate_report():
         pb.validate_report("critic", {})
 
 
-def test_wrong_types_are_reported():
-    r = copy.deepcopy(REPORTS["researcher"])
-    r["sources"] = "12"
-    assert pb.validate_report("researcher", r)
-    r["sources"] = True
-    assert pb.validate_report("researcher", r)
-    r["sources"] = -1
-    assert pb.validate_report("researcher", r)
-    r = copy.deepcopy(REPORTS["researcher"])
-    r["source_issues"] = "none"
-    assert pb.validate_report("researcher", r)
-    r["source_issues"] = [1]
-    assert pb.validate_report("researcher", r)
-    r = copy.deepcopy(REPORTS["researcher"])
-    r["bib_path"] = ""
-    assert pb.validate_report("researcher", r)
+@pytest.mark.parametrize("key, bad", [
+    ("sources", "12"), ("sources", True), ("sources", -1),
+    ("source_issues", "none"), ("source_issues", [1]), ("gaps", [""]),
+    ("candidates_path", ""), ("search_date", ""), ("search_sources", "S2"),
+    ("listed_per_search", ["intermediate_files/json/s2_1_main.json"]),
+    ("listed_per_search", {"intermediate_files/json/s2_1_main.json": -1}),
+    ("listed_per_search", {"intermediate_files/json/s2_1_main.json": "12"}),
+    ("listed_per_search", {"": 3}),
+])
+def test_wrong_finder_types_are_reported(key, bad):
+    r = copy.deepcopy(REPORTS["finder"])
+    r[key] = bad
+    assert pb.validate_report("finder", r)
+
+
+@pytest.mark.parametrize("key, bad", [("kept", -1), ("dropped", "3"), ("kept", True),
+                                      ("annotations_path", "")])
+def test_wrong_annotator_types_are_reported(key, bad):
+    r = copy.deepcopy(REPORTS["annotator"])
+    r[key] = bad
+    assert pb.validate_report("annotator", r)
 
 
 def test_planner_and_outline_reports_need_at_least_one():
@@ -380,7 +385,7 @@ def test_writer_count_alone_is_not_a_source_check():
 
 
 @pytest.mark.parametrize("role,field", [
-    ("researcher", "bib_path"), ("planner", "plan_path"),
+    ("finder", "candidates_path"), ("annotator", "annotations_path"), ("planner", "plan_path"),
     ("synthesis-planner", "outline_path"), ("writer", "section_path")])
 def test_expected_output_must_match_the_path_field(role, field, tmp_path):
     expected = tmp_path / "out.file"
@@ -403,26 +408,25 @@ def test_expected_output_ignored_for_assembler():
 
 
 def test_read_report(store, workdir):
-    unit = "research-1"
-    assert pb.read_report(store, unit, "researcher") is None
+    unit = "find-1"
+    assert pb.read_report(store, unit, "finder") is None
     path = pb.report_path(store, unit)
     path.parent.mkdir(parents=True)
     path.write_text("not json", encoding="utf-8")
-    assert pb.read_report(store, unit, "researcher") is None
-    path.write_text(json.dumps({"bib_path": "x"}), encoding="utf-8")
-    assert pb.read_report(store, unit, "researcher") is None
-    good = REPORTS["researcher"]
+    assert pb.read_report(store, unit, "finder") is None
+    path.write_text(json.dumps({"candidates_path": "x"}), encoding="utf-8")
+    assert pb.read_report(store, unit, "finder") is None
+    good = REPORTS["finder"]
     path.write_text(json.dumps(good), encoding="utf-8")
-    assert pb.read_report(store, unit, "researcher") == good
+    assert pb.read_report(store, unit, "finder") == good
     # expected output given: a report pointing at another unit's file is invalid
-    assert pb.read_report(store, unit, "researcher",
-                          expected_output="/w/literature-domain-9.bib") is None
-    assert pb.read_report(store, unit, "researcher",
-                          expected_output=good["bib_path"]) == good
+    assert pb.read_report(store, unit, "finder",
+                          expected_output="/w/intermediate_files/research/candidates-9.json") is None
+    assert pb.read_report(store, unit, "finder",
+                          expected_output=good["candidates_path"]) == good
     # expected attempt given: a late report of an older attempt is invalid
-    assert pb.read_report(store, unit, "researcher",
-                          expected_attempt="research-1-2") is None
-    assert pb.read_report(store, unit, "researcher",
+    assert pb.read_report(store, unit, "finder", expected_attempt="find-1-2") is None
+    assert pb.read_report(store, unit, "finder",
                           expected_attempt=good["attempt"]) == good
 
 

@@ -130,16 +130,15 @@ def test_prose_flags_exist_in_named_scripts_argparse():
     )
 
 
-def test_web_source_fetch_obligation_is_stated_in_the_researcher_prose():
-    """A web source is uncitable without a capture, so the obligation
-    and the span field both have to be in the prose the researcher reads."""
-    text = (REPO_ROOT / "agents" / "domain-literature-researcher.md").read_text(
-        encoding="utf-8")
-    assert "fetch_web.py" in text
-    assert "web_span" in text
-    assert "--stdin" in text
-    # The barrier owns these two; a hand-written value is stripped.
-    assert "NEVER hand-write `urldate`" in text
+def test_web_source_fetch_obligation_is_stated_in_the_finder_and_annotator_prose():
+    """A web source is uncitable without a capture, so the capture
+    obligation is in the finder's prose and the span field in the
+    annotator's."""
+    finder = (REPO_ROOT / "agents" / "literature-finder.md").read_text(encoding="utf-8")
+    assert "fetch_web.py" in finder
+    assert "--stdin" in finder
+    annotator = (REPO_ROOT / "agents" / "literature-annotator.md").read_text(encoding="utf-8")
+    assert "web_span" in annotator
 
 
 def test_both_tier_tables_carry_the_web_row():

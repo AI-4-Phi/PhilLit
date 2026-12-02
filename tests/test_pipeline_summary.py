@@ -23,6 +23,7 @@ FIX = Path(__file__).parent / "fixtures" / "pipeline"
 GOLDEN = FIX / "summary" / "expected-ready.md"
 NAME = "demo"
 PIPE = "intermediate_files/pipeline"
+RES = "intermediate_files/research"
 
 
 def fx(name: str) -> str:
@@ -236,13 +237,34 @@ def build_rich(ctx, *, delivered=True):
                                                  "unbound_records": [
                                                      {"slug": "risko-2016", "title": "Cognitive {O}ffloading",
                                                       "surname": "Risko", "year": "2016", "doi": None}]}}))
-    for n, sources, issues in ((1, 12, ["Semantic Scholar: HTTP 429 after 3 retries",
-                                        "CORE:  no API key set"]),
+    for n, entries, issues in ((1, 12, ["Semantic Scholar: HTTP 429 after 3 retries"]),
                                (2, 4, [])):
-        unit = f"research-{n}"
-        record(ctx, unit, {"entries": sources})
-        report(ctx, unit, {"attempt": f"{unit}-1", "bib_path": str(w / f"literature-domain-{n}.bib"),
-                           "sources": sources, "source_issues": issues})
+        unit = f"find-{n}"
+        record(ctx, unit, {})
+        report(ctx, unit, {"attempt": f"{unit}-1",
+                           "candidates_path": str(w / f"{RES}/candidates-{n}.json"),
+                           "sources": entries + 3, "source_issues": issues, "gaps": [],
+                           "listed_per_search": {}, "search_date": "2026-12-01",
+                           "search_sources": ["S2"]})
+        record(ctx, f"annotate-{n}", {})
+        drops = [{"key": f"k{n}", "pointers": [], "stage": "annotate", "reason": "off topic"}]
+        if n == 1:
+            drops.append({"key": "webx", "pointers": [], "stage": "bib",
+                          "reason": "fill not in capture", "detail": "title 'Gone'"})
+        record(ctx, f"bib-{n}", {"step_status": "ok", "entries": entries, "drops": drops,
+                                 "basis_changed": [{"key": "smith2019deep",
+                                                    "reason": "no attested abstract"}]
+                                 if n == 1 else []})
+    # an earlier find round of domain 1 (the broaden's copy) adds its issue
+    write_json(ctx, f"{RES}/find-1.r1.report.json", {"source_issues": ["CORE:  no API key set"]})
+    write_json(ctx, f"{RES}/verified-1.json", {"version": 1, "domain": 1, "records": [], "drops": [
+        {"pointers": [{"file": "intermediate_files/json/s2_1_main.json", "record": 3}],
+         "outcome": "no_match", "detail": "no source found the work"},
+        {"pointers": [{"stage": "web", "url": "https://example.org/post", "capture": "p.json"}],
+         "outcome": "insufficient_identity", "detail": None}]})
+    write_json(ctx, f"{RES}/annotations-1.json", {"works": [
+        {"key": "k1", "decision": "drop", "reason": "a book review, not the book"},
+        {"key": "kept1", "decision": "keep", "reason": "on topic"}]})
     record(ctx, "write-1", {})
     report(ctx, "write-1", {"attempt": "write-1-1", "section_path": str(w / "synthesis-section-1.md"),
                             "claims_checked": 1,
@@ -297,9 +319,10 @@ def build_rich(ctx, *, delivered=True):
                            "built": [f"literature-review-{NAME}.docx", f"literature-review-{NAME}.pdf"],
                            "not_built": [], "pdf_missing_characters": [PDF_WARN]})
     ctx.store.save_state({
-        "attempts": {"plan": 1, "research-1": 1, "research-2": 2, "outline": 1, "write-1": 1,
-                     "write-2": 2, "assemble-1": 1, "assemble-2": 1, "assemble-3": 1},
-        "broadened": ["research-2"], "worker_restarts": 1, "fix_round": 3,
+        "attempts": {"plan": 1, "find-1": 2, "find-2": 1, "annotate-1": 1, "annotate-2": 1,
+                     "outline": 1, "write-1": 1, "write-2": 2, "assemble-1": 1, "assemble-2": 1,
+                     "assemble-3": 1},
+        "broadened": ["find-1"], "worker_restarts": 1, "fix_round": 3,
         "flags": {"split_done": True, "cleanup_done": True, "rendered_done": True}})
 
 
@@ -341,6 +364,38 @@ def test_golden_covers_every_listed_item(tmp_path):
     assert COLLISION_RESOLVED not in md
     assert 'WARN uncited: "a scare quote"' not in md
     assert "Jones (2018), since retracted" not in md
+
+
+def test_candidates_not_kept_lists_each_stage_once_with_its_reason(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    nk = data["domains"][0]["not_kept"]
+    assert nk["verify"] == [
+        "intermediate_files/json/s2_1_main.json record 3: no_match (no source found the work)",
+        "https://example.org/post: insufficient_identity"]
+    # the annotator's drop comes from its file, never a second time from bib-<n>
+    assert nk["annotate"] == ["k1: a book review, not the book"]
+    assert nk["bib"] == ["webx: fill not in capture (title 'Gone')"]
+    assert nk["basis_changed"] == ["smith2019deep: no attested abstract"]
+    assert data["domains"][1]["not_kept"]["annotate"] == []     # no annotations file
+    assert data["counts"]["not_kept"] == {"verify": 2, "annotate": 1, "bib": 1}
+    assert data["domains"][0]["candidates"] == 15 and data["domains"][0]["sources"] == 12
+    digest = sm.render_digest(data, "run-summary.md")
+    assert ("4 candidates not kept: 2 dropped by Verify, 1 dropped by the annotator, "
+            "1 dropped by the bib step (see Candidates not kept).") in digest
+    assert ("1 kept work with a note not written from the attested abstract "
+            "(see Candidates not kept).") in digest
+    assert "## Candidates not kept" in md
+
+
+def test_a_domain_without_a_bib_record_is_not_researched(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.drop_record("bib-2")
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert [d["accepted"] for d in data["domains"]] == [True, False]
+    assert data["counts"]["domains_accepted"] == 1 and data["counts"]["sources"] == 12
 
 
 def test_named_work_lines_open_a_ready_summary(tmp_path):
@@ -433,11 +488,11 @@ def test_blocked_summary_lists_blocking_findings_and_failed_agents(tmp_path):
                           "evidence": {"status": "ok", "lines": {}},
                           "quotes": {"status": "needs_fix", "lines": {}}, "waivers_applied": []})
     write_json(ctx, f"{PIPE}/outline.json", {"sections": [{"n": 1, "heading": "Intro", "bib_files": []}]})
-    ctx.store.save_state({"attempts": {"write-1": 2, "research-3": 1}})
+    ctx.store.save_state({"attempts": {"write-1": 2, "find-3": 1}})
     _data, md = sm.compose_summary(ctx, outcome="blocked", reason="the write-1 agent gave no valid report")
     assert 'Blocking findings:\n\n```\nFAIL verbatim: kosmyna2025brain: "invented" [line 7]\n```' in md
     assert f"write-1: {sm.AGENT_FAILED} (attempts: 2)." in md
-    assert "research-3: no valid report yet (attempts: 1)." in md
+    assert "find-3: no valid report yet (attempts: 1)." in md
     assert "Section 1 (Intro): not source-checked" in md
 
 
@@ -446,8 +501,9 @@ def test_unaccepted_report_is_not_read(tmp_path):
     ctx = make_ctx(tmp_path)
     write_json(ctx, f"{PIPE}/plan.json", {"domains": [{"n": 1, "name": "D", "focus": "f",
                                                         "key_questions": []}]})
-    report(ctx, "research-1", {"attempt": "research-1-1", "bib_path": "x.bib", "sources": 3,
-                               "source_issues": ["S2: invented issue"]})
+    report(ctx, "find-1", {"attempt": "find-1-1", "candidates_path": "x.json", "sources": 3,
+                           "source_issues": ["S2: invented issue"], "gaps": [],
+                           "listed_per_search": {}, "search_date": "d", "search_sources": []})
     _data, md = sm.compose_summary(ctx, outcome="blocked", reason="r")
     assert "invented issue" not in md
 

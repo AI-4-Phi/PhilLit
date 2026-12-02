@@ -18,8 +18,9 @@ KINDS = {"agents", "run", "publish", "blocked", "done"}
 
 def nothing_done(**over) -> Facts:
     base = dict(
-        plan_ok=False, domains=(), research_ok=frozenset(), research_thin=frozenset(),
-        gaps_done=False, barrier="none", barrier_reason=None, overrides_done=False,
+        plan_ok=False, domains=(), find_ok=frozenset(), verify_ok=frozenset(),
+        annotate_ok=frozenset(), research_ok=frozenset(), research_thin=frozenset(),
+        research_empty=frozenset(), gaps_done=False, barrier="none", barrier_reason=None, overrides_done=False,
         outline_ok=False, sections=(), write_ok=frozenset(), build_done=False,
         refs_current=False, check="none", blocking=frozenset(), assemble_ok_rounds=0,
         split_done=False, cleanup_done=False, rendered_done=False, summary_done=False,
@@ -29,10 +30,19 @@ def nothing_done(**over) -> Facts:
     return Facts(**base)
 
 
+def researched(domains, **over) -> dict:
+    """Facts fields of a Research stage that is done for ``domains``."""
+    done = frozenset(domains)
+    base = dict(plan_ok=True, domains=tuple(domains), find_ok=done, verify_ok=done,
+                annotate_ok=done, research_ok=done)
+    base.update(over)
+    return base
+
+
 def through_write(**over) -> Facts:
     """Everything up to and including Write is done; 3 domains, 2 sections."""
     base = dict(
-        plan_ok=True, domains=(1, 2, 3), research_ok=frozenset({1, 2, 3}),
+        **researched((1, 2, 3)),
         gaps_done=True, barrier="ok", overrides_done=True,
         outline_ok=True, sections=(1, 2), write_ok=frozenset({1, 2}),
     )
@@ -86,12 +96,22 @@ def test_happy_path_sequence():
     steps = [
         (st(), nothing_done(), agents("Plan", ["plan"])),
         (st(attempts={"plan": 1}), nothing_done(plan_ok=True, domains=(1, 2)),
-         agents("Research", ["research-1", "research-2"])),
-        (st(attempts={"plan": 1, "research-1": 1, "research-2": 1}),
-         nothing_done(plan_ok=True, domains=(1, 2), research_ok=frozenset({1, 2})),
-         run("Evidence", "gaps")),
+         agents("Research", ["find-1", "find-2"])),
+        (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
+         nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1, 2})),
+         run("Research", "verify")),
+        (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
+         nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1, 2}),
+                      verify_ok=frozenset({1, 2})),
+         agents("Research", ["annotate-1", "annotate-2"])),
+        (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
+         nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1, 2}),
+                      verify_ok=frozenset({1, 2}), annotate_ok=frozenset({1, 2})),
+         run("Research", "bib")),
+        (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
+         nothing_done(**researched((1, 2))), run("Evidence", "gaps")),
     ]
-    f = nothing_done(plan_ok=True, domains=(1, 2), research_ok=frozenset({1, 2}), gaps_done=True)
+    f = nothing_done(**researched((1, 2)), gaps_done=True)
     steps.append((st(), f, run("Evidence", "barrier")))
     f = dataclasses.replace(f, barrier="ok")
     steps.append((st(), f, run("Evidence", "overrides")))
@@ -129,10 +149,10 @@ def test_published_is_done():
 
 
 def test_decide_does_not_mutate_state():
-    state = st(attempts={"plan": 1, "research-1": 2}, broadened=["research-2"],
+    state = st(attempts={"plan": 1, "find-1": 2}, broadened=["find-2"],
                fix_round=2, blocking_history=[["a"], ["a"]], done=None)
     before = copy.deepcopy(state)
-    decide(state, through_write(research_ok=frozenset({2, 3})))
+    decide(state, through_write(find_ok=frozenset({2, 3})))
     decide(state, checked(check="blocking", blocking=frozenset({"a"}), assemble_ok_rounds=2))
     assert state == before
 
@@ -180,74 +200,133 @@ def test_plan_without_domains_blocks():
 
 # --- Research ---------------------------------------------------------------------
 
-def test_research_issues_only_missing_domains():
-    f = nothing_done(plan_ok=True, domains=(1, 2, 3, 4), research_ok=frozenset({2, 4}))
-    assert decide(st(), f) == agents("Research", ["research-1", "research-3"])
+def _found(domains, **over):
+    """Plan done; find current for ``domains`` (and nothing later)."""
+    base = dict(plan_ok=True, domains=tuple(domains), find_ok=frozenset(domains))
+    base.update(over)
+    return nothing_done(**base)
 
 
-def test_research_retry_note_on_second_attempt_only():
-    f = nothing_done(plan_ok=True, domains=(1, 2, 3))
-    d = decide(st(attempts={"research-2": 1}), f)
-    assert d == agents("Research", ["research-1", "research-2", "research-3"],
-                       [("research-2", "retry")])
+def test_research_runs_find_verify_annotate_bib_in_that_order():
+    doms = (1, 2)
+    f = nothing_done(plan_ok=True, domains=doms)
+    assert decide(st(), f) == agents("Research", ["find-1", "find-2"])
+    f = dataclasses.replace(f, find_ok=frozenset({1}))
+    assert decide(st(attempts={"find-1": 1, "find-2": 1}), f) == agents(
+        "Research", ["find-2"], [("find-2", "retry")])
+    f = dataclasses.replace(f, find_ok=frozenset(doms))
+    assert decide(st(), f) == run("Research", "verify")
+    f = dataclasses.replace(f, verify_ok=frozenset({2}))
+    assert decide(st(), f) == run("Research", "verify")       # one domain still pending
+    f = dataclasses.replace(f, verify_ok=frozenset(doms))
+    assert decide(st(), f) == agents("Research", ["annotate-1", "annotate-2"])
+    f = dataclasses.replace(f, annotate_ok=frozenset({1}))
+    assert decide(st(attempts={"annotate-2": 1}), f) == agents(
+        "Research", ["annotate-2"], [("annotate-2", "retry")])
+    f = dataclasses.replace(f, annotate_ok=frozenset(doms))
+    assert decide(st(), f) == run("Research", "bib")
+    f = dataclasses.replace(f, research_ok=frozenset({1}))
+    assert decide(st(), f) == run("Research", "bib")
+    f = dataclasses.replace(f, research_ok=frozenset(doms))
+    assert decide(st(), f) == run("Evidence", "gaps")
 
 
-def test_research_units_sorted():
+def test_an_earlier_unit_goes_first_whatever_the_later_facts_say():
+    # A later record that is still current never skips a stale earlier unit.
+    f = nothing_done(**researched((1, 2), find_ok=frozenset({1})))
+    assert decide(st(), f) == agents("Research", ["find-2"])
+    f = nothing_done(**researched((1, 2), verify_ok=frozenset({1})))
+    assert decide(st(), f) == run("Research", "verify")
+    f = nothing_done(**researched((1, 2), annotate_ok=frozenset({2})))
+    assert decide(st(), f) == agents("Research", ["annotate-1"])
+
+
+def test_find_issues_only_missing_domains_sorted():
+    f = nothing_done(plan_ok=True, domains=(1, 2, 3, 4), find_ok=frozenset({2, 4}))
+    assert decide(st(), f) == agents("Research", ["find-1", "find-3"])
     f = nothing_done(plan_ok=True, domains=(3, 1, 10, 2))
-    assert decide(st(), f).units == ("research-1", "research-2", "research-3", "research-10")
+    assert decide(st(), f).units == ("find-1", "find-2", "find-3", "find-10")
 
 
-def test_research_block_after_two_attempts():
-    f = nothing_done(plan_ok=True, domains=(1, 2), research_ok=frozenset({1}))
-    d = decide(st(attempts={"research-2": 2}), f)
-    assert d.kind == "blocked" and d.phase == "Research" and "research-2" in d.reason
+@pytest.mark.parametrize("prefix, facts", [
+    ("find", lambda: nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1}))),
+    ("annotate", lambda: _found((1, 2), verify_ok=frozenset({1, 2}),
+                                annotate_ok=frozenset({1}))),
+])
+def test_each_agent_unit_retries_once_then_blocks(prefix, facts):
+    f = facts()
+    unit = f"{prefix}-2"
+    assert decide(st(attempts={unit: 1}), f) == agents("Research", [unit], [(unit, "retry")])
+    d = decide(st(attempts={unit: 2}), f)
+    assert d.kind == "blocked" and d.phase == "Research" and unit in d.reason
 
 
-def test_research_exhausted_unit_waits_for_others_first():
-    f = nothing_done(plan_ok=True, domains=(1, 2))
-    d = decide(st(attempts={"research-1": 2, "research-2": 1}), f)
-    assert d == agents("Research", ["research-2"], [("research-2", "retry")])
+@pytest.mark.parametrize("prefix", ["find", "annotate"])
+def test_an_exhausted_unit_waits_for_the_others_first(prefix):
+    if prefix == "find":
+        f = nothing_done(plan_ok=True, domains=(1, 2))
+    else:
+        f = _found((1, 2), verify_ok=frozenset({1, 2}))
+    d = decide(st(attempts={f"{prefix}-1": 2, f"{prefix}-2": 1}), f)
+    assert d == agents("Research", [f"{prefix}-2"], [(f"{prefix}-2", "retry")])
+    d = decide(st(attempts={f"{prefix}-1": 2, f"{prefix}-2": 2}), f)
+    assert d.kind == "blocked" and "(and 1 more)" in d.reason
 
 
-def test_thin_domain_broadened_once_then_accepted():
-    f = nothing_done(plan_ok=True, domains=(1, 2, 3), research_ok=frozenset({1, 2, 3}),
-                     research_thin=frozenset({1, 3}))
-    d = decide(st(attempts={"research-1": 1, "research-2": 1, "research-3": 2}), f)
-    assert d == agents("Research", ["research-1", "research-3"],
-                       [("research-1", "broaden"), ("research-3", "broaden")])
-    # after the broadened run, still thin: accepted
-    s = st(attempts={"research-1": 2, "research-2": 1, "research-3": 3},
-           broadened=["research-1", "research-3"])
+def test_thin_domain_gets_one_broadened_find_then_is_accepted():
+    f = nothing_done(**researched((1, 2, 3), research_thin=frozenset({1, 3})))
+    d = decide(st(attempts={"find-1": 1, "find-2": 1, "find-3": 2}), f)
+    assert d == agents("Research", ["find-1", "find-3"],
+                       [("find-1", "broaden"), ("find-3", "broaden")])
+    # after the broadened round, still thin (1-4 entries): accepted
+    s = st(attempts={"find-1": 2, "find-2": 1, "find-3": 3}, broadened=["find-1", "find-3"])
     assert decide(s, f) == run("Evidence", "gaps")
 
 
+def test_a_thin_domain_with_no_entry_is_broadened_then_blocks():
+    f = nothing_done(**researched((1, 2), research_thin=frozenset({2}),
+                                  research_empty=frozenset({2})))
+    assert decide(st(), f) == agents("Research", ["find-2"], [("find-2", "broaden")])
+    d = decide(st(broadened=["find-2"]), f)
+    assert d == Decision(kind="blocked", phase="Research",
+                         reason="Domain 2: no work was kept after the broaden attempt.")
+
+
 def test_missing_domains_come_before_broadening():
-    f = nothing_done(plan_ok=True, domains=(1, 2), research_ok=frozenset({1}),
-                     research_thin=frozenset({1}))
-    assert decide(st(attempts={"research-1": 1}), f) == agents("Research", ["research-2"])
+    f = nothing_done(**researched((1, 2), find_ok=frozenset({1}), research_ok=frozenset({1}),
+                                  research_thin=frozenset({1})))
+    assert decide(st(attempts={"find-1": 1}), f) == agents("Research", ["find-2"])
 
 
-def test_broadened_domain_that_fails_gets_one_retry():
+def test_a_broadened_find_that_fails_gets_one_retry():
     f = nothing_done(plan_ok=True, domains=(1,))
-    s = st(attempts={"research-1": 2}, broadened=["research-1"])
-    assert decide(s, f) == agents("Research", ["research-1"],
-                                  [("research-1", "retry"), ("research-1", "broaden")])
-    s = st(attempts={"research-1": 3}, broadened=["research-1"])
+    s = st(attempts={"find-1": 2}, broadened=["find-1"])
+    assert decide(s, f) == agents("Research", ["find-1"],
+                                  [("find-1", "retry"), ("find-1", "broaden")])
+    s = st(attempts={"find-1": 3}, broadened=["find-1"])
     assert decide(s, f).kind == "blocked"
 
 
+def test_after_a_broaden_the_rest_of_the_domain_runs_again():
+    # The broadened find is current again; its verify is not: verify, then
+    # annotate (whose count issue_units reset), then the bib step.
+    f = nothing_done(**researched((1,), verify_ok=frozenset(), annotate_ok=frozenset(),
+                                  research_ok=frozenset()))
+    s = st(attempts={"find-1": 2, "annotate-1": 0}, broadened=["find-1"])
+    assert decide(s, f) == run("Research", "verify")
+    f = dataclasses.replace(f, verify_ok=frozenset({1}))
+    assert decide(s, f) == agents("Research", ["annotate-1"])
+
+
 def test_thin_ignored_when_not_in_research_ok():
-    f = nothing_done(plan_ok=True, domains=(1,), research_ok=frozenset({1}),
-                     research_thin=frozenset({1, 7}))
-    assert decide(st(), f) == agents("Research", ["research-1"], [("research-1", "broaden")])
+    f = nothing_done(**researched((1,), research_thin=frozenset({1, 7})))
+    assert decide(st(), f) == agents("Research", ["find-1"], [("find-1", "broaden")])
 
 
 # --- Evidence ---------------------------------------------------------------------
 
 def _researched(**over):
-    base = dict(plan_ok=True, domains=(1,), research_ok=frozenset({1}))
-    base.update(over)
-    return nothing_done(**base)
+    return nothing_done(**researched((1,), **over))
 
 
 def test_evidence_order():
@@ -304,8 +383,8 @@ def test_write_block_after_two_attempts():
 
 def test_write_has_no_thin_rule():
     f = through_write(research_thin=frozenset({1}), research_ok=frozenset({1, 2, 3}))
-    # research_thin with research-1 broadened already: goes on to Build
-    assert decide(st(broadened=["research-1"]), f) == run("Build", "build")
+    # research_thin with find-1 broadened already: goes on to Build
+    assert decide(st(broadened=["find-1"]), f) == run("Build", "build")
 
 
 # --- Build -------------------------------------------------------------------------
@@ -498,7 +577,10 @@ def test_publish_only_after_summary():
 def test_every_blocked_reason_is_one_sentence():
     cases = [
         (st(attempts={"plan": 2}), nothing_done()),
-        (st(attempts={"research-1": 2}), nothing_done(plan_ok=True, domains=(1,))),
+        (st(attempts={"find-1": 2}), nothing_done(plan_ok=True, domains=(1,))),
+        (st(attempts={"annotate-1": 2}), _found((1,), verify_ok=frozenset({1}))),
+        (st(broadened=["find-1"]), nothing_done(**researched(
+            (1,), research_thin=frozenset({1}), research_empty=frozenset({1})))),
         (st(), _researched(gaps_done=True, barrier="blocked")),
         (st(), checked(check="crashed")),
         (st(fix_round=3), checked(check="blocking", blocking=frozenset({"a"}),
@@ -523,7 +605,9 @@ def _random_facts(rng):
         return rng.random() < 0.5
 
     return Facts(
-        plan_ok=b(), domains=ints(), research_ok=subset(), research_thin=subset(),
+        plan_ok=b(), domains=ints(), find_ok=subset(), verify_ok=subset(),
+        annotate_ok=subset(), research_ok=subset(), research_thin=subset(),
+        research_empty=subset(),
         gaps_done=b(), barrier=rng.choice(["none", "ok", "blocked"]),
         barrier_reason=rng.choice([None, "", "error: x"]), overrides_done=b(),
         outline_ok=b(), sections=ints(), write_ok=subset(), build_done=b(),
@@ -537,11 +621,12 @@ def _random_facts(rng):
 def _random_state(rng):
     if rng.random() < 0.1:
         return {}
-    units = ["plan", "outline"] + [f"research-{i}" for i in range(9)] + \
+    units = ["plan", "outline"] + [f"find-{i}" for i in range(9)] + \
+        [f"annotate-{i}" for i in range(9)] + \
         [f"write-{i}" for i in range(9)] + [f"assemble-{i}" for i in range(1, 6)]
     s = {
         "attempts": {u: rng.randint(0, 4) for u in rng.sample(units, rng.randint(0, 8))},
-        "broadened": rng.sample([f"research-{i}" for i in range(9)], rng.randint(0, 3)),
+        "broadened": rng.sample([f"find-{i}" for i in range(9)], rng.randint(0, 3)),
         "fix_round": rng.randint(0, 5),
         "blocking_history": [rng.sample(["a", "b", "c"], rng.randint(0, 3))
                              for _ in range(rng.randint(0, 6))],
@@ -575,7 +660,8 @@ def test_property_decide_never_raises():
             assert all(u in d.units for u, _ in d.notes)
             assert all(k in {"retry", "broaden", "support_lines"} for _, k in d.notes)
         if d.kind == "run":
-            assert d.step in {"gaps", "barrier", "overrides", "build", "refs", "check",
+            assert d.step in {"verify", "bib", "gaps", "barrier", "overrides", "build",
+                              "refs", "check",
                               "split", "cleanup", "render", "summary"}
         if d.kind == "blocked":
             assert d.reason

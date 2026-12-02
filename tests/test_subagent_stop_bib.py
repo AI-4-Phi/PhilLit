@@ -278,7 +278,8 @@ class TestGuards:
         )
         for agent_type in ("phillit:step-runner", "phillit:review-assembler",
                            "phillit:synthesis-writer", "phillit:synthesis-planner",
-                           "phillit:literature-review-planner"):
+                           "phillit:literature-review-planner", "phillit:literature-finder",
+                           "phillit:literature-annotator"):
             out, code, _ = run_hook({"agent_type": agent_type}, project)
             assert out == {}, agent_type
             assert code == 0

@@ -263,3 +263,124 @@ def test_the_year_agrees_with_the_real_cleaner(tmp_path, monkeypatch, basis, yea
     assert entry["key"] == f"frankfurt{year}freedom"
     cleaner = ctx.store.read_record("bib-1")["result"]["cleaner"]
     assert cleaner["applied_year_corrections"] == [] and cleaner["years_corrected"] == 0
+
+
+# ----------------------------------------------- the broaden, end to end
+
+
+def test_a_broaden_keeps_the_first_round_and_verify_and_bib_union_both(tmp_path, monkeypatch):
+    """A thin domain through the pipeline's own units and the REAL Verify
+    and bib steps: the broaden copies the accepted round to its .r1 names,
+    the second round points at another work, and Verify and the bib step
+    build the domain from both rounds."""
+    import pipeline as pl
+    from pipeline_harness import FakeSteps, annotator, planner, report
+
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / "topic"
+    w.mkdir(parents=True)
+    run = pl.init_run(w, ws, "topic", topic="free will")
+    ctx = st.Ctx(workdir=w, workspace=ws, name="topic", store=ps.Store(w), scripts=SCRIPTS,
+                 run=Runner(ws, monkeypatch))
+    fake = lookups()
+    steps = {**FakeSteps().table(),                  # no real script after Research
+             "verify": lambda c, a: st.step_verify(c, a["n_domains"], lookups=fake),
+             "bib": lambda c, a: st.step_bib(c, a["n_domains"],
+                                             current=lambda n: pl.bib_current(c, n))}
+
+    def worker():
+        pl.run_worker(ctx, run, steps=steps)
+        return ps.Store(w).load_state()
+
+    def settle(play):
+        s = ps.Store(w).load_state()
+        for unit in s["action"]["units"]:
+            play(unit, s["action"]["attempts"][unit])
+        with ps.Store(w).state_lock():
+            s = ps.Store(w).load_state()
+            s["action"]["settled"] = True
+            ps.Store(w).save_state(s)
+
+    def find(record, label):
+        def play(unit, attempt):
+            out = f"{J}/s2_1_{label}.json"
+            rows = [s2("P1", "Freedom of the Will and the Concept of a Person", 1971),
+                    s2("P2", "Moral Luck Revisited", 2005)]
+            wj(w, out, {"status": "success", "source": "semantic_scholar", "query": "q",
+                        "results": rows, "count": 2, "errors": []})
+            wj(w, f"{R}/candidates-1.json", {"version": 1, "domain": 1, "candidates": [
+                {"file": out, "record": record, "stage": "academic", "why": "x"}]})
+            wj(w, f"{R}/slugs-1.json", {"sep_entries": [f"slug-{label}"], "iep_entries": []})
+            report(w, unit, {"attempt": attempt,
+                             "candidates_path": str(w / R / "candidates-1.json"),
+                             "sources": 1, "source_issues": [f"CORE: down in {label}"],
+                             "gaps": [f"Stage 4: {label}"], "listed_per_search": {out: 2},
+                             "search_date": "2026-12-01", "search_sources": ["S2"]})
+        return play
+
+    pl.run_worker(ctx, run, steps=steps)
+    settle(lambda unit, attempt: planner(w, attempt, domains=1))
+    assert worker()["action"]["units"] == ["find-1"]
+    settle(find("P1", "first"))
+    s = worker()                                      # verify runs, then the annotator
+    assert s["action"]["units"] == ["annotate-1"]
+    settle(lambda unit, attempt: annotator(w, unit, attempt))
+    s = worker()                                      # bib: one entry, thin: broaden
+    assert s["action"]["units"] == ["find-1"] and s["broadened"] == ["find-1"]
+    assert s["attempts"]["annotate-1"] == 0
+    first = ps.Store(w).read_record("bib-1")["result"]
+    assert first["entries"] == 1
+    for rel in (f"{R}/candidates-1.r1.json", f"{R}/slugs-1.r1.json",
+                f"{R}/find-1.r1.report.json"):
+        assert (w / rel).is_file(), rel
+    stale = w / P / "stale" / s["action"]["attempts"]["find-1"]
+    assert (w / R / "candidates-1.r1.json").read_bytes() == \
+        (stale / R / "candidates-1.json").read_bytes()
+    brief = (w / "intermediate_files" / "briefs" / "find-1.md").read_text(encoding="utf-8")
+    assert pl.briefs.BROADEN_NOTE in brief
+
+    settle(find("P2", "second"))
+    s = worker()
+    assert s["action"]["units"] == ["annotate-1"]
+    assert s["action"]["attempts"]["annotate-1"] == "annotate-1-2"
+    verified = json.loads((w / rv.verified_rel(1)).read_text(encoding="utf-8"))
+    assert sorted(r["fields"]["title"] for r in verified["records"]) == [
+        "Freedom of the Will and the Concept of a Person", "Moral Luck Revisited"]
+    brief = (w / "intermediate_files" / "briefs" / "annotate-1.md").read_text(encoding="utf-8")
+    assert pl.briefs.RETRY_NOTE not in brief          # a fresh annotation, not a retry
+    settle(lambda unit, attempt: annotator(w, unit, attempt))
+    s = worker()                                      # bib: two entries, still thin, accepted
+    assert ps.Store(w).read_record("bib-1")["result"]["entries"] == 2
+    assert s["action"]["units"] == ["outline"]
+    slugs = json.loads((w / J / "encyclopedia_entries-domain-1.json").read_text(encoding="utf-8"))
+    assert slugs["sep_entries"] == ["slug-first", "slug-second"]
+    bib = (w / "literature-domain-1.bib").read_text(encoding="utf-8")
+    assert "Stage 4: first" in bib and "Stage 4: second" in bib
+
+
+def test_a_domain_whose_every_work_is_dropped_gets_an_empty_bib(tmp_path, monkeypatch):
+    """Zero kept works is a bib of no entry, not a crash: the state machine
+    broadens such a domain, and blocks it only after the broaden."""
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / "topic"
+    wj(w, f"{P}/plan.json", {"domains": [{"n": 1, "name": "A", "focus": "f",
+                                          "key_questions": []}]})
+    _find(w, 1, [{"file": f"{J}/s2_1_main.json", "record": "P1", "stage": "s2", "why": "x"}],
+          ["Semantic Scholar"])
+    assert rv.verify_domain(w, 1, until=None, lookups=lookups())["status"] == "ok"
+    ctx = st.Ctx(workdir=w, workspace=ws, name="topic", store=ps.Store(w), scripts=SCRIPTS,
+                 run=Runner(ws, monkeypatch))
+    v = _annotate(ctx, 1)
+    ann_path = w / R / "annotations-1.json"
+    ann = json.loads(ann_path.read_text(encoding="utf-8"))
+    ann["works"] = [{"key": r["key"], "decision": "drop", "reason": "a review"}
+                    for r in v["records"]]
+    wj(w, f"{R}/annotations-1.json", ann)
+    ctx.store.write_record("annotate-1", inputs=ps.manifest(w, [rv.verified_rel(1),
+                                                                 f"{R}/annotations-1.json"]),
+                           outputs={}, result={"step_status": "ok"})
+    res = st.step_bib(ctx, 1)
+    assert res["status"] == "ok", res
+    result = ctx.store.read_record("bib-1")["result"]
+    assert result["entries"] == 0
+    assert [d["stage"] for d in result["drops"]] == ["annotate"]

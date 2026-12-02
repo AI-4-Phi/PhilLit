@@ -33,7 +33,10 @@ state machine and the CLI): ``state["attempts"]`` ``{unit: int}``,
 ``state["fix_round"]`` int; ``request.json`` ``named_works`` (as
 ``step_overrides`` reads them) and ``anchors``: a list of ``{"title",
 "author", "year", "doi", "result"}``, where ``result`` is
-``pipeline_parse.parse_acquire_one``'s dict for that anchor.
+``pipeline_parse.parse_acquire_one``'s dict for that anchor;
+``research/verified-<n>.json`` ``drops`` (``{pointers, outcome, detail}``),
+``research/annotations-<n>.json`` ``works`` (``decision``, ``reason``) and
+the find rounds' ``research/find-<n>.r<k>.report.json`` copies.
 
 Standard library plus the repo's modules; nothing is read from the
 environment.
@@ -83,9 +86,13 @@ REQUEST_PATH = f"{PIPELINE_DIR}/request.json"
 OVERRIDES_PATH = "tier-overrides.md"
 STEPS_DIR = f"{PIPELINE_DIR}/steps"
 
-ROLE_OF_PREFIX = {"plan": "planner", "research": "researcher", "outline": "synthesis-planner",
-                  "write": "writer", "assemble": "assembler"}
-_UNIT_RE = re.compile(r"^(plan|outline|research|write|assemble)(?:-(\d+))?$")
+ROLE_OF_PREFIX = {"plan": "planner", "find": "finder", "annotate": "annotator",
+                  "outline": "synthesis-planner", "write": "writer", "assemble": "assembler"}
+_UNIT_RE = re.compile(r"^(plan|outline|find|annotate|write|assemble)(?:-(\d+))?$")
+RESEARCH_DIR = "intermediate_files/research"
+# bib-<n>'s drops of these stages; its "annotate" drops are the annotator's,
+# read from the annotations file.
+_BIB_DROP_STAGES = ("bib", "clean")
 _TICKS_RE = re.compile(r"`+")
 
 
@@ -441,6 +448,79 @@ def _agents(ctx, state: dict) -> dict:
             "broadened": sorted(broadened), "worker_restarts": restarts}
 
 
+def _earlier_find_reports(ctx, n: int) -> list[dict]:
+    """The reports of find-<n>'s earlier rounds (the pipeline's ``.r<k>``
+    copies of accepted reports), in round order."""
+    base = ctx.workdir / RESEARCH_DIR
+    pat = re.compile(rf"^find-{n}\.r(\d+)\.report\.json$")
+    found = []
+    for p in (base.iterdir() if base.is_dir() else ()):
+        m = pat.match(p.name)
+        data = _read_json(p) if m else None
+        if isinstance(data, dict):
+            found.append((int(m.group(1)), data))
+    return [d for _, d in sorted(found, key=lambda x: x[0])]
+
+
+def _pointer_text(pointers) -> str:
+    """Verify's pointers of a dropped work, as the finder wrote them."""
+    parts = []
+    for p in pointers if isinstance(pointers, list) else []:
+        if isinstance(p, dict) and p.get("stage") == "web":
+            parts.append(str(p.get("url")))
+        elif isinstance(p, dict):
+            parts.append(f"{p.get('file')} record {p.get('record')}")
+    return "; ".join(parts) or "no pointer"
+
+
+def _not_kept(ctx, n: int, bib: dict | None) -> dict:
+    """Domain n's candidates not kept, by stage, each with its reason:
+    Verify's drops (``verified-<n>.json``), the annotator's (decision
+    ``drop`` in ``annotations-<n>.json``) and the bib step's (``bib-<n>``'s
+    drops of the stages ``bib`` and ``clean``); and the kept works whose
+    note basis changed (``basis_changed``)."""
+    verified = _read_json(locate(ctx, f"{RESEARCH_DIR}/verified-{n}.json"))
+    verify = []
+    for x in (verified.get("drops") if isinstance(verified, dict) else None) or []:
+        if isinstance(x, dict):
+            detail = f" ({x['detail']})" if x.get("detail") else ""
+            verify.append(f"{_pointer_text(x.get('pointers'))}: {x.get('outcome')}{detail}")
+    ann = _read_json(locate(ctx, f"{RESEARCH_DIR}/annotations-{n}.json"))
+    annotate = [f"{w.get('key')}: {w.get('reason')}"
+                for w in (ann.get("works") if isinstance(ann, dict) else None) or []
+                if isinstance(w, dict) and w.get("decision") == "drop"]
+    bib_drops = []
+    for x in (bib or {}).get("drops") or []:
+        if isinstance(x, dict) and x.get("stage") in _BIB_DROP_STAGES:
+            detail = f" ({x['detail']})" if x.get("detail") else ""
+            bib_drops.append(f"{x.get('key')}: {x.get('reason')}{detail}")
+    basis = [f"{x.get('key')}: {x.get('reason')}" for x in (bib or {}).get("basis_changed") or []
+             if isinstance(x, dict)]
+    return {"verify": verify, "annotate": annotate, "bib": bib_drops, "basis_changed": basis}
+
+
+def _domain(ctx, d: dict) -> dict:
+    """One domain's research: the finder's report (sources and issues of
+    every round), the bib step's entry count, the candidates not kept."""
+    n = d["n"]
+    rep = _report(ctx, f"find-{n}")
+    bib = _result(ctx, f"bib-{n}")
+    accepted = rep is not None and bib is not None and bib.get("step_status") == "ok"
+    issues: list[str] = []
+    for r in [*_earlier_find_reports(ctx, n), *([rep] if rep else [])]:
+        for issue in r.get("source_issues") or []:
+            if isinstance(issue, str) and issue not in issues:
+                issues.append(issue)
+    entry = {"n": n, "name": d.get("name"), "accepted": accepted,
+             "candidates": rep.get("sources") if rep else None,
+             "sources": bib.get("entries") if accepted else None,
+             "source_issues": issues if rep else [], "notable_gaps": None,
+             "not_kept": _not_kept(ctx, n, bib)}
+    if accepted and not entry["source_issues"]:
+        entry["notable_gaps"] = _notable_gaps(ctx, n)
+    return entry
+
+
 def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     """Everything the summary shows, as data (the run report)."""
     try:
@@ -456,17 +536,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     blocking = list((check or {}).get("blocking") or [])
     rounds = _assembler_rounds(ctx, state)
 
-    domains = []
-    for d in _plan_domains(ctx):
-        unit = f"research-{d['n']}"
-        rep = _report(ctx, unit)
-        entry = {"n": d["n"], "name": d.get("name"), "accepted": rep is not None,
-                 "sources": rep.get("sources") if rep else None,
-                 "source_issues": list(rep.get("source_issues") or []) if rep else [],
-                 "notable_gaps": None}
-        if rep is not None and not entry["source_issues"]:
-            entry["notable_gaps"] = _notable_gaps(ctx, d["n"])
-        domains.append(entry)
+    domains = [_domain(ctx, d) for d in _plan_domains(ctx)]
 
     sections = []
     for s in _outline_sections(ctx):
@@ -552,6 +622,9 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "domains_accepted": sum(1 for d in domains if d["accepted"]),
         "sources": sum(d["sources"] or 0 for d in domains),
         "source_issues": sum(len(d["source_issues"]) for d in domains),
+        "not_kept": {k: sum(len(d["not_kept"][k]) for d in domains)
+                     for k in ("verify", "annotate", "bib")},
+        "basis_changed": sum(len(d["not_kept"]["basis_changed"]) for d in domains),
         "sections": len(sections),
         "sections_source_checked": sum(1 for s in sections if s["source_checked"]),
         "fix_rounds": len(rounds),
@@ -745,6 +818,25 @@ def _md_sources(data: dict) -> list[str]:
     return parts
 
 
+_NOT_KEPT = (("verify", "dropped by Verify"), ("annotate", "dropped by the annotator"),
+             ("bib", "dropped by the bib step"))
+
+
+def _md_not_kept(data: dict) -> list[str]:
+    parts = []
+    for d in data["domains"]:
+        nk = d["not_kept"]
+        for key, words in _NOT_KEPT:
+            if nk[key]:
+                parts.append(f"Domain {d['name']}, {words}:")
+                parts.extend(_fence(x) for x in nk[key])
+        if nk["basis_changed"]:
+            parts.append(f"Domain {d['name']}, kept works whose note was not written from "
+                         "the attested abstract:")
+            parts.extend(_fence(x) for x in nk["basis_changed"])
+    return parts
+
+
 def _md_sections(data: dict) -> list[str]:
     parts = []
     for s in data["sections"]:
@@ -912,6 +1004,7 @@ def render_markdown(data: dict) -> str:
     for title, fn in (("Named works", _md_named), ("Anchors", _md_anchors),
                       ("Gap texts", _md_gaps), ("Evidence barrier", _md_barrier),
                       ("Source issues during literature search", _md_sources),
+                      ("Candidates not kept", _md_not_kept),
                       ("Sections", _md_sections), ("Build", _md_build),
                       ("Year conflicts", _md_years), ("Checks", _md_checks),
                       ("Fix rounds", _md_rounds), ("Delivery", _md_delivery),
@@ -1024,6 +1117,14 @@ def render_digest(data: dict, summary_rel: str) -> str:
     if c["source_issues"]:
         lines.append(f"{_n(c['source_issues'], 'search-source issue')} during the literature "
                      "search (see Source issues during literature search).")
+    nk = c["not_kept"]
+    if any(nk.values()):
+        bits = [f"{nk[k]} {w}" for k, w in _NOT_KEPT if nk[k]]
+        lines.append(f"{_n(sum(nk.values()), 'candidate')} not kept: " + ", ".join(bits)
+                     + " (see Candidates not kept).")
+    if c["basis_changed"]:
+        lines.append(f"{_n(c['basis_changed'], 'kept work')} with a note not written from the "
+                     "attested abstract (see Candidates not kept).")
     cut = sum(len(s["unsupported_cut"]) for s in data["sections"])
     narrowed = sum(len(s["narrowed"]) for s in data["sections"])
     if cut or narrowed:

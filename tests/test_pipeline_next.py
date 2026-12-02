@@ -89,6 +89,7 @@ def test_happy_path_from_empty_folder_to_published(review):
     assert summary_of(replies) == [
         ("agents", "Plan", ["Plan the review's domains"]),
         ("agents", "Research", ["Domain 1: Topic 1", "Domain 2: Topic 2"]),
+        ("agents", "Research", ["Domain 1: Topic 1 (notes)", "Domain 2: Topic 2 (notes)"]),
         ("agents", "Outline", ["Plan synthesis structure"]),
         ("agents", "Write", ["Write section 1: Section 1: Theme 1",
                              "Write section 2: Section 2: Theme 2"]),
@@ -96,20 +97,18 @@ def test_happy_path_from_empty_folder_to_published(review):
         ("wait", "Publish", []),     # ready after the wait: the publish is the next call's
         ("done", None, []),
     ]
-    assert [r["id"] for r in replies] == [1, 2, 3, 4, 5, 5, 5]
+    assert [r["id"] for r in replies] == [1, 2, 3, 4, 5, 6, 6, 6]
     done = replies[-1]
     assert done["status"] == "published" and done["reason"] is None
     assert done["summary_path"] == (ws / "reviews" / NAME / fin.RUN_SUMMARY_PATH).as_posix()
-    assert steps.calls == ["gaps", "barrier", "overrides", "build", "refs", "check",
-                           "refs", "check", "split", "cleanup", "render", "summary"]
+    assert steps.calls == ["verify", "bib", "gaps", "barrier", "overrides", "build", "refs",
+                           "check", "refs", "check", "split", "cleanup", "render", "summary"]
     assert publish.calls == 1
-    # agents were started with the brief and, for researchers, the output line
-    research = replies[1]["agents"]
-    assert [a["agent"] for a in research] == ["domain-literature-researcher"] * 2
-    assert research[0]["prompt"].startswith("Read your brief at `")
-    assert f"Write output to: `{(w / 'literature-domain-1.bib').resolve().as_posix()}`" \
-        in research[0]["prompt"]
-    assert "Write output to" not in replies[0]["agents"][0]["prompt"]
+    # agents were started with the brief only
+    assert [a["agent"] for a in replies[1]["agents"]] == ["literature-finder"] * 2
+    assert [a["agent"] for a in replies[2]["agents"]] == ["literature-annotator"] * 2
+    brief = (w / "intermediate_files" / "briefs" / "find-1.md").resolve().as_posix()
+    assert replies[1]["agents"][0]["prompt"] == f"Read your brief at `{brief}` and carry it out."
     # the published copy holds the final state: ready, fix round 1, no block
     final = json.loads((ws / "reviews" / NAME / PIPE / "state.json").read_text(encoding="utf-8"))
     assert final["ready_to_publish"] is True and "done" not in final
@@ -172,14 +171,15 @@ def test_unsettled_action_is_returned_again_byte_identical(review):
     line = pl._dumps(r2)
     for _ in range(3):
         assert pl._dumps(nxt(w, run, 1, ensure)) == line     # a lost reply
-    assert state(w)["attempts"] == {"plan": 1, "research-1": 1, "research-2": 1}
+    assert state(w)["attempts"] == {"plan": 1, "find-1": 1, "find-2": 1}
 
 
 def test_repeated_settled_returns_the_same_next_action_without_reissuing(review):
     w, ws, run, ensure, r2 = _to_research(review)
     play(w, default_agents())
     r3 = nxt(w, run, r2["id"], ensure)
-    assert r3["action"] == "agents" and r3["phase"] == "Outline"
+    assert r3["action"] == "agents" and r3["phase"] == "Research"
+    assert [a["agent"] for a in r3["agents"]] == ["literature-annotator"] * 2
     issued = state(w)["issued"]
     for _ in range(2):
         again = nxt(w, run, r2["id"], ensure)                 # the same --settled again
@@ -228,7 +228,7 @@ def test_two_next_calls_at_once_advance_the_state_once(review):
     assert out[0]["action"] == "agents" and out[0]["id"] == 2
     s = state(w)
     assert s["next_id"] == 2
-    assert s["issued"] == {"plan": 1, "research-1": 1, "research-2": 1}
+    assert s["issued"] == {"plan": 1, "find-1": 1, "find-2": 1}
     assert [e["unit"] for e in journal(w) if e["event"] == "unit_complete"] == ["plan"]
 
 
@@ -256,18 +256,19 @@ def test_wait_while_the_worker_runs_a_long_step(review):
     for t in threads:
         t.join(10)
     play(w, agents)
-    r = nxt(w, run, r["id"], ensure)
-    for t in threads:
-        t.join(10)
-    play(w, agents)
+    for _ in range(2):                                         # find, then annotate
+        r = nxt(w, run, r["id"], ensure)
+        for t in threads:
+            t.join(10)
+        play(w, agents)
     waiting = nxt(w, run, r["id"], ensure, timeout=0.3)
-    assert waiting == {"action": "wait", "id": 2, "phase": "Evidence"}
+    assert waiting == {"action": "wait", "id": 3, "phase": "Evidence"}
     assert pw.worker_running(w)
-    again = nxt(w, run, 2, ensure, timeout=0.2)                # settled again while it runs
+    again = nxt(w, run, 3, ensure, timeout=0.2)                # settled again while it runs
     assert again == waiting
     gate.set()
-    r = nxt(w, run, 2, ensure, timeout=10)
-    assert r["action"] == "agents" and r["phase"] == "Outline" and r["id"] == 3
+    r = nxt(w, run, 3, ensure, timeout=10)
+    assert r["action"] == "agents" and r["phase"] == "Outline" and r["id"] == 4
     for t in threads:
         t.join(10)
 
@@ -311,10 +312,11 @@ def test_a_superseded_worker_mid_step_exits_without_writing(review):
     for t in threads:
         t.join(10)
     play(w, agents)
-    r = nxt(w, run, r["id"], ensure)
-    for t in threads:
-        t.join(10)
-    play(w, agents)
+    for _ in range(2):                                         # find, then annotate
+        r = nxt(w, run, r["id"], ensure)
+        for t in threads:
+            t.join(10)
+        play(w, agents)
     assert nxt(w, run, r["id"], ensure, timeout=0.2)["action"] == "wait"
     assert entered.wait(5)
     new = pl.init_run(w, ws, NAME)
@@ -370,7 +372,8 @@ def test_a_unit_without_a_report_is_reissued_once_then_blocks(review):
     agents = default_agents(outline=lambda w, u, a: None)      # the synthesis planner dies
     ensure = inline_ensure(w, ws, FakeSteps())
     replies = drive(w, run, ensure, agents)
-    assert [r.get("phase") for r in replies] == ["Plan", "Research", "Outline", "Outline", None]
+    assert [r.get("phase") for r in replies] == ["Plan", "Research", "Research", "Outline",
+                                                 "Outline", None]
     brief2 = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
     assert pb.RETRY_NOTE in brief2
     done = replies[-1]
@@ -400,29 +403,64 @@ def test_a_blocked_review_continues_after_a_new_start(review):
     assert state(w)["attempts"]["outline"] == 1          # the limit starts again
 
 
-def test_a_thin_bib_gets_one_broadened_attempt(review):
+def test_a_thin_bib_gets_one_broadened_find(review):
     w, ws, run = review
     calls = []
 
     def thin(w, u, a):
         calls.append(a)
-        from pipeline_harness import researcher
-        researcher(w, u, a, entries=3 if u == "research-2" else 6)
+        from pipeline_harness import finder
+        finder(w, u, a, works=3 if u == "find-2" else 6)
 
-    replies = drive(w, run, inline_ensure(w, ws, FakeSteps()), default_agents(research=thin),
+    steps = FakeSteps()
+    replies = drive(w, run, inline_ensure(w, ws, steps), default_agents(find=thin),
                     FakePublish())
-    phases = [r.get("phase") for r in replies]
-    assert phases[:4] == ["Plan", "Research", "Research", "Outline"]
-    assert [a["label"] for a in replies[2]["agents"]] == ["Domain 2: Topic 2"]
-    assert calls == ["research-1-1", "research-2-1", "research-2-2"]
+    labels = [(r.get("phase"), [a["label"] for a in r.get("agents", [])]) for r in replies]
+    assert labels[:5] == [
+        ("Plan", ["Plan the review's domains"]),
+        ("Research", ["Domain 1: Topic 1", "Domain 2: Topic 2"]),
+        ("Research", ["Domain 1: Topic 1 (notes)", "Domain 2: Topic 2 (notes)"]),
+        ("Research", ["Domain 2: Topic 2"]),                   # the broadened find
+        ("Research", ["Domain 2: Topic 2 (notes)"])]           # the union, annotated afresh
+    assert calls == ["find-1-1", "find-2-1", "find-2-2"]
     assert replies[-1]["status"] == "published"
-    assert state_from_published(ws)["broadened"] == ["research-2"]
-    # the first, thin bib was set aside before the broadened attempt
-    stale = (ws / "reviews" / NAME / PIPE / "stale" / "research-2-2")
+    final = state_from_published(ws)
+    assert final["broadened"] == ["find-2"]
+    assert final["issued"]["annotate-2"] == 2 and final["attempts"]["annotate-2"] == 1
+    assert steps.calls[:4] == ["verify", "bib", "verify", "bib"]
+    pub = ws / "reviews" / NAME
+    # the first round was kept under .r1; its owned files went aside
+    stale = pub / PIPE / "stale" / "find-2-2"
     assert sorted(p.relative_to(stale).as_posix() for p in stale.rglob("*") if p.is_file()) == [
-        "intermediate_files/pipeline/reports/research-2.json", "literature-domain-2.bib"]
-    brief = (ws / "reviews" / NAME / "intermediate_files" / "briefs" / "research-2.md")
+        "intermediate_files/pipeline/reports/find-2.json",
+        "intermediate_files/research/candidates-2.json", "intermediate_files/research/slugs-2.json"]
+    research = pub / "intermediate_files" / "research"
+    assert (research / "candidates-2.r1.json").read_bytes() == \
+        (stale / "intermediate_files/research/candidates-2.json").read_bytes()
+    assert (research / "find-2.r1.report.json").is_file() and (research / "slugs-2.r1.json").is_file()
+    verified = json.loads((research / "verified-2.json").read_text(encoding="utf-8"))
+    assert len(verified["records"]) == 6                       # 3 + 3, both rounds
+    brief = pub / "intermediate_files" / "briefs" / "find-2.md"
     assert pb.BROADEN_NOTE in brief.read_text(encoding="utf-8")
+
+
+def test_a_domain_left_without_a_work_after_the_broaden_blocks(review):
+    w, ws, run = review
+
+    def drop_all(w, u, a):
+        from pipeline_harness import annotator
+        if u == "annotate-2":
+            v = json.loads((w / "intermediate_files/research/verified-2.json")
+                           .read_text(encoding="utf-8"))
+            annotator(w, u, a, drop={r["key"] for r in v["records"]})
+        else:
+            annotator(w, u, a)
+
+    replies = drive(w, run, inline_ensure(w, ws, FakeSteps()), default_agents(annotate=drop_all))
+    done = replies[-1]
+    assert done["status"] == "blocked"
+    assert done["reason"] == "Domain 2: no work was kept after the broaden attempt."
+    assert state(w)["broadened"] == ["find-2"]
 
 
 def state_from_published(ws):
@@ -582,7 +620,7 @@ def test_a_step_that_leaves_no_ok_record_is_not_run_again_by_the_worker(review):
     done = replies[-1]
     assert done["status"] == "blocked"
     assert done["reason"] == "The gaps step did not complete and was not run a second time."
-    assert steps.calls == ["gaps"]
+    assert steps.calls == ["verify", "bib", "gaps"]
     assert (w / fin.RUN_SUMMARY_PATH).is_file()
 
 
@@ -890,7 +928,9 @@ def _to_evidence(review, ensure, agents):
     w, ws, run = review
     r = nxt(w, run, 0, ensure)                      # plan
     settled = play(w, agents)
-    r = nxt(w, run, settled, ensure)                # research
+    r = nxt(w, run, settled, ensure)                # find
+    settled = play(w, agents)
+    r = nxt(w, run, settled, ensure, timeout=1000.0)   # verify fits; annotate
     return r, play(w, agents)
 
 
@@ -955,28 +995,28 @@ def test_step_args_carry_until_only_when_call_bound(review, monkeypatch):
     assert pl._step_args(ctx, st_, facts, "barrier")["until"] is None
 
 
-def test_a_bib_at_the_barriers_planned_hash_keeps_its_research_unit_current(review):
+def test_a_bib_at_the_barriers_planned_hash_keeps_its_bib_unit_current(review):
     """PL-55 / the service's finding: a worker killed after the barrier wrote
-    a domain bib but before its record must not cost a new research run."""
+    a domain bib but before its record must not cost a new bib step."""
     w, ws, run = review
     ctx = fake_ctx(w, ws)
     bib = w / "literature-domain-1.bib"
     bib.write_text("@article{a,\n  title = {T}\n}\n", encoding="utf-8")
     h0 = ps.sha256_file(bib)
-    ctx.store.write_record("research-1", inputs={}, outputs={"literature-domain-1.bib": h0},
+    ctx.store.write_record("bib-1", inputs={}, outputs={"literature-domain-1.bib": h0},
                            result={})
     bib.write_text("@article{a,\n  title = {T},\n  keywords = {EVIDENCE-NONE}\n}\n",
                    encoding="utf-8")
     h1 = ps.sha256_file(bib)
-    assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    assert not pl._unit_current(ctx, "bib-1", None, pl._barrier_plan(ctx))
     plan = w / "intermediate_files" / "pipeline" / "barrier_writes.json"
     plan.parent.mkdir(parents=True, exist_ok=True)
     plan.write_text(json.dumps({"version": 2, "bibs": {
         "literature-domain-1.bib": [[h0, h1]]}}), encoding="utf-8")
-    assert pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    assert pl._unit_current(ctx, "bib-1", None, pl._barrier_plan(ctx))
     plan.write_text(json.dumps({"version": 2, "bibs": {
         "literature-domain-1.bib": [["other", h1]]}}), encoding="utf-8")
-    assert not pl._unit_current(ctx, "research-1", None, pl._barrier_plan(ctx))
+    assert not pl._unit_current(ctx, "bib-1", None, pl._barrier_plan(ctx))
     # a second barrier run killed mid-write: h0 -> h1 -> h2 still links
     plan.write_text(json.dumps({"version": 2, "bibs": {
         "literature-domain-1.bib": [[h0, h1], [h1, "h2"]]}}), encoding="utf-8")
@@ -1048,3 +1088,89 @@ def test_the_barrier_floor_leaves_corroboration_time_after_the_tail():
     assert pl.step_floor("barrier", 900) == pl.BARRIER_FULL_FLOOR
     assert pl.step_floor("barrier", 480) == pl.STEP_FLOOR["barrier"]
     assert pl.step_floor("render", 900) == pl.STEP_FLOOR_DEFAULT
+
+
+# ------------------------------------------- Research: verify and bib in the worker
+
+
+class _PendingVerify(FakeSteps):
+    """Verify whose runs report ``progress`` in turn, domains pending, until
+    the last value: that run verifies every domain."""
+
+    def __init__(self, progress, **kw):
+        super().__init__(**kw)
+        self.progress = list(progress)        # progress of each run; the last one finishes
+
+    def _verify(self, ctx, a):
+        if len(self.progress) > 1:
+            p = self.progress.pop(0)
+            ctx.store.write_record("verify", inputs={}, outputs={}, result={
+                "step_status": "ok", "blocking": [], "progress": p, "pending": [1, 2]})
+            return {"status": "ok", "blocking": [], "lines": {}}
+        return super()._verify(ctx, a)
+
+
+def test_a_verify_that_resolved_nothing_ends_the_call(review):
+    """With a source down, Verify returns ok with domains pending and no
+    progress: the worker does not run it again at once but yields the call;
+    the next call runs it again."""
+    w, ws, run = review
+    steps = _PendingVerify([0, 1])
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r = nxt(w, run, 0, ensure)
+    settled = play(w, agents)
+    r = nxt(w, run, settled, ensure)                # find
+    settled = play(w, agents)
+    r = nxt(w, run, settled, ensure, timeout=5.0)
+    assert r == {"action": "wait", "id": 2, "phase": "Research"}
+    assert steps.calls == ["verify"]                 # once; the repeat yields instead
+    s = state(w)
+    assert s["yielded_at"] == s["call_ends_at"] and s.get("worker_restarts", 0) == 0
+    assert [e["why"] for e in journal(w) if e["event"] == "yield"] == ["no progress"]
+    r = nxt(w, run, settled, ensure, timeout=5.0)    # the next call: Verify finishes
+    assert steps.calls == ["verify", "verify"]
+    assert r["action"] == "agents" and [a["agent"] for a in r["agents"]] == \
+        ["literature-annotator"] * 2
+
+
+def test_a_verify_that_made_progress_runs_again_in_the_same_call(review):
+    w, ws, run = review
+    steps = _PendingVerify([3, 2, 0])
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r = nxt(w, run, 0, ensure)
+    settled = play(w, agents)
+    r = nxt(w, run, settled, ensure)                # find
+    settled = play(w, agents)
+    r = nxt(w, run, settled, ensure, timeout=5.0)
+    assert r["action"] == "agents" and r["phase"] == "Research"
+    assert steps.calls == ["verify"] * 3
+    assert not [e for e in journal(w) if e["event"] == "yield"]
+
+
+def test_a_verify_that_blocks_itself_stores_its_reason(review):
+    w, ws, run = review
+    why = "Verify made no progress in 3 calls; unavailable: semantic_scholar"
+    steps = FakeSteps(fail={"verify": {"status": "blocked", "blocking": [why], "lines": {}}})
+    replies = drive(w, run, inline_ensure(w, ws, steps), default_agents())
+    assert replies[-1]["status"] == "blocked"
+    assert replies[-1]["reason"] == f"The verify step failed: {why}"
+    assert steps.calls == ["verify"]
+
+
+def test_a_bib_step_that_leaves_a_domain_stale_is_not_run_twice(review):
+    """A bib step that returns ok while a domain is still not current (it
+    could not record it) blocks instead of looping."""
+    w, ws, run = review
+
+    class Steps(FakeSteps):
+        def _bib(self, ctx, a):
+            ctx.store.write_record("bib", inputs={}, outputs={},
+                                   result={"step_status": "ok", "blocking": [], "recorded": []})
+            return {"status": "ok", "blocking": [], "lines": {}}
+
+    steps = Steps()
+    replies = drive(w, run, inline_ensure(w, ws, steps), default_agents())
+    assert replies[-1]["reason"] == "The bib step did not complete and was not run a second time."
+    assert steps.calls == ["verify", "bib"]

@@ -34,7 +34,7 @@ RESEARCH_DIR="$REVIEW_DIR/intermediate_files/research"
 mkdir -p "$JSON_DIR" "$RESEARCH_DIR/captures-N"
 ```
 
-Substitute `[workdir]` with the working directory from your brief, copied verbatim, and `N` with your domain number (domain 3 writes `captures-3`, never a literal `captures-N`).
+Substitute `[workdir]` with the working directory from your brief, copied verbatim (the path between the backticks, without the backticks), and `N` with your domain number (domain 3 writes `captures-3`, never a literal `captures-N`).
 
 **Name every search output with `--output "$JSON_DIR/<source>_<N>_<label>.json"`**, for example `s2_3_q1.json`, `openalex_3_q1.json`, `philpapers_3_recent.json`, `cites_3_seed1.json`. The finders of all domains share `intermediate_files/json/`, and the domain number in the name keeps them from overwriting each other's files. The label is a short search word with letters and digits (`q1`, `recent`, `seed2`, `results2`), never an author-year or a citation key: the pipeline later writes files named `s2_<N>_<citekey>.json` into the same folder and stops if one of yours has that name. A follow-up search writes a fresh label; never overwrite a file you already read.
 

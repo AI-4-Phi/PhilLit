@@ -2,7 +2,7 @@
 
 ## Plugin Packaging
 
-PhilLit ships as a Claude Code plugin, and this repository *is* the plugin: `.claude-plugin/` holds the manifest (`plugin.json`, which declares `engines.claude-code >= 2.1.332`, the version that runs plugin workflows); `skills/`, `agents/`, `hooks/` and `workflows/` at the repo root are what Claude Code loads. When installed, everything is namespaced `phillit:` — skills are invoked as `/phillit:literature-review`, the workflow is `phillit:review-pipeline`, and the workflow starts agents by qualified name (`agentType: phillit:domain-literature-researcher`; the bare name fails). phillit-service vendors the engine without the namespace, so the workflow script contains no `phillit:` literal: the agent prefix, the wrapper command and the plugin root reach it as `args`.
+PhilLit ships as a Claude Code plugin, and this repository *is* the plugin: `.claude-plugin/` holds the manifest (`plugin.json`, which declares `engines.claude-code >= 2.1.332`, the version that runs plugin workflows); `skills/`, `agents/`, `hooks/` and `workflows/` at the repo root are what Claude Code loads. When installed, everything is namespaced `phillit:` — skills are invoked as `/phillit:literature-review`, the workflow is `phillit:review-pipeline`, and the workflow starts agents by qualified name (`agentType: phillit:literature-finder`; the bare name fails). phillit-service vendors the engine without the namespace, so the workflow script contains no `phillit:` literal: the agent prefix, the wrapper command and the plugin root reach it as `args`.
 
 All bundled Python runs through `bin/phillit-run`, which execs `uv run --locked` against the repo's `pyproject.toml`/`uv.lock` in a per-install venv. Hooks are wired in `hooks/hooks.json` and marker-gated: the intrusive ones no-op unless the working directory is a PhilLit workspace (a `.phillit/` directory created by `/phillit:setup`). See `CLAUDE.md` ("Hooks and Python") for the wrapper and hook conventions.
 
@@ -18,13 +18,13 @@ workflows/review-pipeline.js   thin script: loop on `pipeline.py next`
     ↓ step-runner agent: one `pipeline.py next` per turn, returns its JSON line
     ↓ the agents the answer names, in parallel
     ├── literature-review-planner
-    ├── domain-literature-researcher ×N
+    ├── literature-finder ×N, then literature-annotator ×N
     ├── synthesis-planner
     ├── synthesis-writer ×M
     └── review-assembler (fix rounds)
 
 pipeline.py worker   detached, one per review folder
-    gap texts, evidence barrier, tier overrides, build, references,
+    verify and the bib step (Research), gap texts, evidence barrier, tier overrides, build, references,
     checks, deliver, summary (Publish runs inside `next`, never in the worker)
 ```
 
@@ -38,7 +38,7 @@ The stages: Plan, Research, Evidence, Outline, Write, Build, Check, Deliver, Pub
 
 **Records, not file existence.** `pipeline.py` keeps `intermediate_files/pipeline/` (`state.json`, `journal.jsonl`, `records/`, `reports/`, `steps/` with every wrapped command's raw output). A record holds the hashes of its inputs and outputs, and a unit counts as done only while those bytes still match. An agent's valid report file, which its brief tells it to write last, is its completion marker: no valid report, no completed attempt, whatever else is on disk. A check counts only for the bytes it read, so an edit after a clean check makes it stale. The gates sit where the harm would happen: Deliver and Publish are functions of `pipeline.py` that re-read the records and refuse unless the check record is clean and current; no relayed status can make them run. A hook denies file-tool writes to the records, the state and the journal.
 
-**One worker, one lock.** Long stages (the barrier takes minutes) must not run inside a Bash call that could be moved to the background or time out. A detached worker holds an operating-system file lock for its lifetime, so "a worker is running" means "someone holds the lock": no pid file, no heartbeat, no takeover logic. `next` starts the worker when none runs, waits up to eight minutes for it to reach the next agent stage or the end, and otherwise answers `wait`. In Claude Code's Linux sandbox (one PID namespace per Bash call) the worker dies when the Bash call that started it returns. On such a call-bound host (`PHILLIT_CALL_BOUND=1`, or Linux with `SANDBOX_RUNTIME=1`; `start` journals which) `next` records when its call ends, the worker starts a step only when the step's floor of time is left (barrier 420 s, gaps 180 s, others 30 s) and otherwise exits cleanly for the next call, and gaps and the barrier take `--until` and end every network pass by a share of it, each cut failing closed. A host may raise `PHILLIT_NEXT_WAIT`; `start` prints the step runner's matching Bash timeout in the workflow's args. Before its bib writes the barrier records each bib's hash before and after (`intermediate_files/pipeline/barrier_writes.json`, guarded like the records), so a worker killed between those writes and its record does not make the research units stale. Every folder kept outside a review (pipeline locks, search cache, rate-limit locks, PDF index) lives under one cache root, `PHILLIT_CACHE_DIR` (default `~/.cache/phillit`), for a host whose home is read-only. A crashed worker is restarted at most three times, then the run is blocked with a summary. The worker never publishes by itself: Publish runs inside a `next` call from the review's current owner.
+**One worker, one lock.** Long stages (the barrier takes minutes) must not run inside a Bash call that could be moved to the background or time out. A detached worker holds an operating-system file lock for its lifetime, so "a worker is running" means "someone holds the lock": no pid file, no heartbeat, no takeover logic. `next` starts the worker when none runs, waits up to eight minutes for it to reach the next agent stage or the end, and otherwise answers `wait`. In Claude Code's Linux sandbox (one PID namespace per Bash call) the worker dies when the Bash call that started it returns. On such a call-bound host (`PHILLIT_CALL_BOUND=1`, or Linux with `SANDBOX_RUNTIME=1`; `start` journals which) `next` records when its call ends, the worker starts a step only when the step's floor of time is left (barrier 420 s, gaps and verify 180 s, others 30 s) and otherwise exits cleanly for the next call, and gaps and the barrier take `--until` and end every network pass by a share of it, each cut failing closed. A host may raise `PHILLIT_NEXT_WAIT`; `start` prints the step runner's matching Bash timeout in the workflow's args. Before its bib writes the barrier records each bib's hash before and after (`intermediate_files/pipeline/barrier_writes.json`, guarded like the records), so a worker killed between those writes and its record does not make the bib step's records stale. Every folder kept outside a review (pipeline locks, search cache, rate-limit locks, PDF index) lives under one cache root, `PHILLIT_CACHE_DIR` (default `~/.cache/phillit`), for a host whose home is read-only. A crashed worker is restarted at most three times, then the run is blocked with a summary. The worker never publishes by itself: Publish runs inside a `next` call from the review's current owner.
 
 **What makes `next` safe to repeat.**
 1. `next` answers only about the current action; a stale, repeated or invented `--settled` value changes nothing.
@@ -51,7 +51,7 @@ Every way a run can end writes `run-summary.md`, built by rule from records and 
 
 ## Philosophy-Research Skill
 
-The `domain-literature-researcher` subagent uses the `philosophy-research` skill (`skills/philosophy-research/`) which provides structured API access to academic sources:
+The `literature-finder` subagent uses the `philosophy-research` skill (`skills/philosophy-research/`) which provides structured API access to academic sources:
 
 | Script | Purpose | API |
 |--------|---------|-----|
@@ -87,35 +87,27 @@ The `domain-literature-researcher` subagent uses the `philosophy-research` skill
 
 ## Pattern Implementation
 
-### Research: parallel domain literature search
+### Research: find, verify, annotate, bib per domain
 
-**Pattern**: Multiple researchers → Individual BibTeX files → Used by synthesis-planner
+**Pattern**: per domain, an agent finds, the pipeline verifies, an agent annotates, the pipeline writes the bib
 
 ```
-Input: lit-review-plan.md (identifies 7 domains)
+Input: plan.json (identifies N domains)
 
-Parallel Execution:
-├── @domain-literature-researcher #1 → literature-domain-1.bib
-├── @domain-literature-researcher #2 → literature-domain-2.bib
-├── @domain-literature-researcher #3 → literature-domain-3.bib
-├── @domain-literature-researcher #4 → literature-domain-4.bib
-├── @domain-literature-researcher #5 → literature-domain-5.bib
-├── @domain-literature-researcher #6 → literature-domain-6.bib
-└── @domain-literature-researcher #7 → literature-domain-7.bib
-
-Each agent:
-- Isolated context
-- Uses philosophy-research skill scripts for structured API searches
-- Produces valid BibTeX file with rich metadata
-- Papers verified at search time via APIs
-- Independent of other researchers
-
-Pipeline:
-- A domain counts as done when its bib parses with entries and its report file is valid; one missing or invalid domain is re-run once, and a bib with fewer than five entries gets one broader run
-- All files used together by synthesis-planner
-- No explicit assembly needed (planner reads all)
-- Runs `acquire_fulltext.py --gaps`, then `evidence_barrier.py` once, after every domain has finished; the Outline stage starts only on a `complete` or `degraded` evidence report
+Per domain n, all domains in parallel at each step:
+├── @literature-finder      → research/candidates-n.json, research/slugs-n.json,
+│                             research/captures-n/, search outputs in json/
+├── verify (worker step)    → research/verified-n.json, research/raw-n/
+├── @literature-annotator   → research/annotations-n.json
+└── bib (worker step)       → literature-domain-n.bib, its ledgers, web_captures/, json/ raw files
 ```
+
+- **The finder writes pointers, never a bibliography.** Each candidate names a search output file and the record in it, or a web URL and its capture. Its report lists what every search returned and the source issues.
+- **Verify fetches every record itself** (`research_verify.py`): no bibliographic field comes from a file in the review folder; the pointed record is only a hint which work to look up. An outage leaves a candidate unresolved, never dropped: the step returns with the domain pending, is run again after progress, ends the call when it resolved nothing, and blocks after three calls without progress. A new start gives it three calls again.
+- **The annotator decides keep or drop and writes the notes** from the abstract or capture each record carries, plus the domain's overview. `research_bib.validate_annotations` checks the file against the verified records.
+- **The bib step** (`research_bib.py`, `bib_build.py`) builds the bib from Verify's fields and the annotator's notes, then validates, enriches and cleans it. Every drop (Verify's, the annotator's, the bib step's) is recorded with its reason, and the summary lists them under "Candidates not kept".
+- **Retries and the thin rule.** Each agent unit gets two attempts; a domain whose bib has fewer than five entries gets one broadened finder round. Before it, the pipeline copies the accepted round to `.r<k>` names (candidates, slugs, report); Verify and the bib step union the rounds, and the annotator starts afresh on the union. A domain with no kept work after the broaden blocks the review.
+- The barrier stamps the domain bibs and re-points their cleaning ledgers; both still count as the bib step's current outputs. Then `acquire_fulltext.py --gaps`, then `evidence_barrier.py` once, after every domain has finished; the Outline stage starts only on a `complete` or `degraded` evidence report.
 
 ### Outline and Write: synthesis planning and section-by-section writing
 
@@ -190,7 +182,7 @@ Residuals, accepted:
 skills/literature-review/
 ├── SKILL.md                              # Front door: checks, review folder, named works, its few questions, starts the workflow, shows the outcome
 ├── references/revising.md                # Revision procedure (main session, no workflow)
-├── briefs/                               # One delegation-brief template per agent role (planner, researcher, synthesis-planner, writer, assembler)
+├── briefs/                               # One delegation-brief template per agent role (planner, finder, annotator, synthesis-planner, writer, assembler)
 └── scripts/
     ├── pipeline.py                       # The state machine (decide) and the CLI: anchor, start, next, worker, outcome, abandon, revision-check, revision-publish
     ├── pipeline_store.py                 # State file, short lock, hash-bound records, journal
@@ -200,6 +192,9 @@ skills/literature-review/
     ├── pipeline_steps.py                 # One function per deterministic step; evaluate_blocking, check_is_clean_and_current
     ├── pipeline_summary.py               # run-summary.md, run-digest.md and run-report.json, composed by rule
     ├── pipeline_finish.py                # Summary step, Publish, outcome file
+    ├── research_verify.py                # Verify: the finder's pointers to records the pipeline fetches itself
+    ├── research_bib.py                   # The bib step's pure part: a domain bib from Verify's records and the annotator's notes
+    ├── bib_build.py                      # Fields and keys from fetched records; the identity rules Verify applies
     ├── assemble_review.py                # Assemble sections into final review
     ├── normalize_headings.py             # Normalize section/subsection heading numbering
     ├── dedupe_bib.py                     # Deduplicate and merge BibTeX (re-stamps tiers via --evidence-report)
@@ -265,7 +260,8 @@ workflows/
 
 agents/                                   # all internal to the workflow; all but step-runner read a brief and write a report file
 ├── literature-review-planner.md          # Decomposes research into domains
-├── domain-literature-researcher.md       # Searches and produces BibTeX
+├── literature-finder.md                  # Searches one domain and writes candidate pointers
+├── literature-annotator.md               # Keeps or drops each verified work and writes its note
 ├── synthesis-planner.md                  # Creates review outline
 ├── synthesis-writer.md                   # Writes review sections
 ├── review-assembler.md                   # Fixes what the checks report (no shell)

@@ -9,7 +9,7 @@ ROOT = Path(__file__).parent.parent
 SKILL_DIR = ROOT / "skills" / "literature-review"
 SKILL = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
 REVISING = (SKILL_DIR / "references" / "revising.md").read_text(encoding="utf-8")
-RESEARCHER = (ROOT / "agents" / "domain-literature-researcher.md").read_text(encoding="utf-8")
+FINDER = (ROOT / "agents" / "literature-finder.md").read_text(encoding="utf-8")
 AGENTS = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "agents").glob("*.md")}
 
 
@@ -30,10 +30,10 @@ ANCHORS = _section(SKILL, "## 4. Named works", "## 5.")
 
 # --------------------------------------------------------------- the agents
 
-def test_researcher_review_dir_is_the_pasted_workdir():
-    assert RESEARCHER.count('REVIEW_DIR="[workdir]"') == 10
-    assert "$PWD/reviews" not in RESEARCHER
-    assert "outside the working directory" in RESEARCHER
+def test_finder_review_dir_is_the_pasted_workdir():
+    assert FINDER.count('REVIEW_DIR="[workdir]"') == 8
+    assert "$PWD/reviews" not in FINDER
+    assert "outside the working directory" in FINDER
 
 
 def test_no_agent_example_names_a_reviews_path():
@@ -41,8 +41,8 @@ def test_no_agent_example_names_a_reviews_path():
         assert "reviews/project-name" not in text, name
 
 
-def test_researcher_strips_the_backticks():
-    assert "the path between the backticks, without the backticks" in RESEARCHER
+def test_finder_strips_the_backticks():
+    assert "the path between the backticks, without the backticks" in FINDER
 
 
 # ------------------------------------------------- the pointer and workdir.py
