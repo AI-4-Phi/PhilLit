@@ -122,7 +122,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 7
+VERIFY_VERSION = 8
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -717,11 +717,11 @@ def resolve_candidate(hint: dict, L) -> dict:
         raws["openalex"] = oa_raw
     res = {"kind": "record", "outcome": outcome, "detail": detail, "source": source,
            "raws": raws}
-    if conflict and src.get("doi") and cr is not None \
-            and (cr.get("doi") or "").lower() == src["doi"].lower() \
+    if conflict and src.get("doi") and doi == src["doi"] and cr is not None \
             and not _same_title(src.get("title") or "", cr.get("title") or ""):
-        # CrossRef's record AT the source's own DOI is another title: that
-        # DOI names another work, so it is not this work's (`_built`).
+        # CrossRef's record for the source's own DOI (asked by it, whatever
+        # DOI string it returns: an alias resolves to its canonical DOI) is
+        # another title: that DOI names another work (`_built`).
         res["doi_names_another_work"] = True
         res["detail"] = f"{detail}; the source's DOI {src['doi']} is not kept"
     _type, fields, _origin = _built(res)

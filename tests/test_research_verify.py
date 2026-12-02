@@ -1194,3 +1194,21 @@ def test_philpapers_name_title_outage_is_pending(workdir):
 ])
 def test_name_title_split(title, want):
     assert rv._name_title(title) == want
+
+
+def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
+    # CrossRef resolves the asked DOI to its canonical one, another title.
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/alias")},
+                cr_doi={"10.1/alias": cr("Fate and Luck", 2001, family="Jones",
+                                         doi="10.1/canonical")},
+                abstract=(None, None))
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict" and "doi" not in rec["fields"]
+    assert ("crossref_by_doi", "10.1/alias") in fake.calls
+
+
+def test_verify_version_is_8():
+    assert rv.VERIFY_VERSION == 8

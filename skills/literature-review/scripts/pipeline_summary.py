@@ -505,7 +505,7 @@ def _not_confirmed(ctx, n: int, bib: dict | None) -> list[dict]:
     (records with outcome ``conflict`` in ``verified-<n>.json``): {key,
     source, detail}. With a bib record, only the works in the bib, by their
     final key (``final_keys``); without one, every such work by Verify's
-    key."""
+    key. Residual: Build's key remaps (a dedupe merge) are not applied."""
     verified = _read_json(locate(ctx, f"{RESEARCH_DIR}/verified-{n}.json"))
     finals = (bib or {}).get("final_keys")
     out = []
