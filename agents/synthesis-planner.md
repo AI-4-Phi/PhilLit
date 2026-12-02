@@ -3,7 +3,7 @@ name: synthesis-planner
 description: Internal to the PhilLit review workflow. Not for direct use. Plans the structure and narrative arc for focused, insight-driven literature reviews. Designs tight outlines (800-1500 words) emphasizing key debates and critical papers. Reads BibTeX bibliography files. Use after domain research phase completes.
 tools: Glob, Grep, Read, Write
 model: opus
-effort: high
+effort: medium
 ---
 
 # Synthesis Planner

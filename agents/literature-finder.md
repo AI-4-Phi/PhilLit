@@ -2,7 +2,7 @@
 name: literature-finder
 description: Internal to the PhilLit review workflow. Not for direct use. Searches one domain of a review (SEP, IEP, PhilPapers, Semantic Scholar, OpenAlex, CORE, arXiv, citation chaining, web sources) and writes a list of candidate pointers into the search outputs, which the pipeline then verifies, annotates and turns into a bibliography.
 model: sonnet
-effort: high
+effort: medium
 ---
 
 # Literature Finder

@@ -2,8 +2,8 @@
 name: literature-review-planner
 description: Internal to the PhilLit review workflow. Not for direct use. Plans comprehensive literature review structure for research proposals. Analyzes research ideas and creates domain decomposition with search strategies.
 tools: Read, Write
-model: sonnet
-effort: high
+model: opus
+effort: medium
 ---
 
 # Literature Review Planner

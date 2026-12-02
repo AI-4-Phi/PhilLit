@@ -261,13 +261,13 @@ def test_writer_and_planner_know_the_status_notice_rule():
 
 _INTERNAL = "Internal to the PhilLit review workflow. Not for direct use."
 _FRONTMATTER = {
-    "literature-review-planner": ("sonnet", "high"),
-    "literature-finder": ("sonnet", "high"),
+    "literature-review-planner": ("opus", "medium"),
+    "literature-finder": ("sonnet", "medium"),
     "literature-annotator": ("sonnet", "medium"),
-    "synthesis-planner": ("opus", "high"),
+    "synthesis-planner": ("opus", "medium"),
     "synthesis-writer": ("sonnet", "high"),
-    "step-runner": ("sonnet", "low"),
-    "review-assembler": ("opus", "high"),
+    "step-runner": ("haiku", "low"),
+    "review-assembler": ("sonnet", "medium"),
 }
 
 

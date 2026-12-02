@@ -124,15 +124,15 @@ Beyond permissions, `hooks/hooks.json` configures hooks that run automatically (
 
 Agents specify `model`, `effort` and `tools` in their frontmatter (see `agents/`); none inherits a model. All are internal to the review workflow, which starts them by qualified name.
 
-| Agent | Model | Tools |
+| Agent | Model, effort | Tools |
 |-------|-------|-------|
-| `literature-review-planner` | `sonnet` | Read, Write |
-| `literature-finder` | `sonnet` | all (no `tools` line) |
-| `literature-annotator` | `sonnet` | Read, Write, Glob, Grep |
-| `synthesis-planner` | `opus` | Glob, Grep, Read, Write |
-| `synthesis-writer` | `sonnet` | Glob, Grep, Read, Write |
-| `review-assembler` | `opus` | Read, Edit, Write, Grep, Glob |
-| `step-runner` | `sonnet` | Bash |
+| `literature-review-planner` | `opus`, medium | Read, Write |
+| `literature-finder` | `sonnet`, medium | all (no `tools` line) |
+| `literature-annotator` | `sonnet`, medium | Read, Write, Glob, Grep |
+| `synthesis-planner` | `opus`, medium | Glob, Grep, Read, Write |
+| `synthesis-writer` | `sonnet`, high | Glob, Grep, Read, Write |
+| `review-assembler` | `sonnet`, medium | Read, Edit, Write, Grep, Glob |
+| `step-runner` | `haiku`, low | Bash |
 
 The assembler has no shell, so a bib edit it makes goes through the `.bib` Write/Edit gates. The step-runner runs one `pipeline.py next` per turn; the broad `Bash` allow rule covers it, and its command may never be moved to the background.
 

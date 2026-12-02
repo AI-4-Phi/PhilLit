@@ -2,8 +2,8 @@
 name: review-assembler
 description: Internal to the PhilLit review workflow. Not for direct use. Fixes what the pipeline's checks report on an assembled literature review, within the limits of what each cited work's evidence tier licenses.
 tools: Read, Edit, Write, Grep, Glob
-model: opus
-effort: high
+model: sonnet
+effort: medium
 ---
 
 # Review Assembler
