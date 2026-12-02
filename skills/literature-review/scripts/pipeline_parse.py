@@ -864,3 +864,75 @@ def parse_verify_paper(rc, out, err) -> dict:
         reason = message or kind
         return _result("needs_fix", _clip(reason), outcome=kind, recoverable=recoverable)
     return _crashed(_clip(message or kind or f"exit code {rc}"), outcome=kind, recoverable=recoverable)
+
+
+# ------------------------------------------------- enrich_bibliography.py
+
+_ENRICH_COUNT_RE = re.compile(
+    r"^\s*(Total entries|Already had abstract|Enriched|Marked INCOMPLETE): (\d+)\s*$")
+_ENRICH_INCOMPLETE_RE = re.compile(r"^\s*INCOMPLETE entries: (.*)$")
+
+
+@_guarded
+def parse_enrich(rc, out, err) -> dict:
+    """`enrich_bibliography.py BIB`: rc 0 and an `Enrichment complete:` block
+    with its four counts is "ok" (`total`, `already`, `enriched`,
+    `incomplete`, `incomplete_keys`). Anything else is "crashed". The script
+    also exits 0 when it refused to write (a validation or parse failure is
+    advisory there), so the caller checks the ledger it must have written."""
+    if rc != 0:
+        return _crashed(f"exit code {rc}: {_why(rc, out, err)}")
+    rows = _nonblank(out)
+    if "Enrichment complete:" not in [r.strip() for r in rows]:
+        return _crashed("no 'Enrichment complete:' line")
+    counts: dict = {}
+    keys: list[str] = []
+    for row in rows:
+        m = _ENRICH_COUNT_RE.match(row)
+        if m:
+            counts[m.group(1)] = int(m.group(2))
+            continue
+        m = _ENRICH_INCOMPLETE_RE.match(row)
+        if m:
+            keys = [k.strip() for k in m.group(1).split(",") if k.strip()]
+    names = ("Total entries", "Already had abstract", "Enriched", "Marked INCOMPLETE")
+    if any(n not in counts for n in names):
+        return _crashed("the enrichment summary lacks a count")
+    if counts["Marked INCOMPLETE"] and len(keys) != counts["Marked INCOMPLETE"]:
+        return _crashed("the INCOMPLETE keys do not match the count")
+    return _result("ok", total=counts["Total entries"], already=counts["Already had abstract"],
+                   enriched=counts["Enriched"], incomplete=counts["Marked INCOMPLETE"],
+                   incomplete_keys=keys)
+
+
+# ---------------------------------------------------- metadata_cleaner.py
+
+_CLEAN_SUMMARY = ("total_fields_removed", "entries_cleaned", "entries_total", "matched_entries",
+                  "unmatched_entries", "types_downgraded", "years_corrected")
+
+
+@_guarded
+def parse_clean(rc, out, err) -> dict:
+    """`metadata_cleaner.py BIB DIR...`: one JSON object on stdout. rc 0 with
+    `success: true` and its integer counts is "ok", with `summary` (the
+    counts, `applied_year_corrections`, `cleaned_entries`, `warnings`,
+    `breaker_tripped`, `index_starved`). rc 2 or `success: false` is
+    "crashed" with the cleaner's own errors as the reason."""
+    data = _json_dict(out)
+    if data is None:
+        return _crashed(f"exit {rc} with stdout that is not one JSON object: {_why(rc, out, err)}")
+    errors = [e for e in data.get("errors") or [] if isinstance(e, str)] \
+        if isinstance(data.get("errors"), list) else []
+    if rc != 0 or data.get("success") is not True:
+        why = "; ".join(errors) or f"exit code {rc}"
+        return _crashed(_clip(why, 1000), errors=errors)
+    if not _int_fields(data, _CLEAN_SUMMARY):
+        return _crashed("the cleaner's summary lacks a count")
+    summary = {k: data[k] for k in _CLEAN_SUMMARY}
+    for k in ("applied_year_corrections", "warnings"):
+        summary[k] = data.get(k) if isinstance(data.get(k), list) else []
+    summary["cleaned_entries"] = data.get("cleaned_entries") \
+        if isinstance(data.get("cleaned_entries"), dict) else {}
+    summary["breaker_tripped"] = data.get("breaker_tripped") is True
+    summary["index_starved"] = data.get("index_starved") is True
+    return _result("ok", summary=summary)

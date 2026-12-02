@@ -37,6 +37,10 @@ from bib_validator import (
     check_required_fields,
 )
 
+# The slug-file shape rule lives with the bib step (research_bib.check_slugs).
+sys.path.insert(0, str(HOOKS_DIR.parent / "skills" / "literature-review" / "scripts"))
+from research_bib import check_slugs  # noqa: E402
+
 # Pairing rule for the Stage 1 encyclopedia slug file. Prose alone measured
 # 2-of-8 researchers non-compliant (service run d474e00d140a4b10), so the
 # requirement is enforced here: the Write that CREATES a domain bib is the
@@ -85,33 +89,9 @@ def check_slug_file(file_path: str) -> list[str]:
         return []
     slug = (p.parent / "intermediate_files" / "json"
             / ("encyclopedia_entries-domain-" + m.group(1) + ".json"))
-    shape = ('{"sep_entries": [...], "iep_entries": [...]} listing the '
-             "slugs of every SEP/IEP entry you discovered - empty lists "
-             "ONLY if you truly found none")
-    if not slug.is_file():
-        return [
-            "missing encyclopedia slug file (Stage 1 requirement): first "
-            "Write " + slug.as_posix() + " with " + shape
-            + ", then retry this Write."
-        ]
-    try:
-        data = json.loads(slug.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = None
-
-    def _slug_list(v):
-        return (isinstance(v, list)
-                and all(isinstance(s, str) and s.strip() for s in v))
-
-    if (not isinstance(data, dict)
-            or not _slug_list(data.get("sep_entries"))
-            or not _slug_list(data.get("iep_entries"))):
-        return [
-            "malformed encyclopedia slug file " + slug.as_posix()
-            + ": rewrite it as " + shape
-            + " (every element a nonempty string), then retry this Write."
-        ]
-    return []
+    # The shape rule itself is research_bib.check_slugs (shared with the
+    # pipeline's own checks of the finder's slug file).
+    return [e + "; then retry this Write." for e in check_slugs(slug)]
 
 
 def allow() -> None:

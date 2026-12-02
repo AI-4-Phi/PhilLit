@@ -308,6 +308,218 @@ def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
     return _finish(ctx, unit, inputs={}, outputs_rel=[], result=result, step=step)
 
 
+# ------------------------------------------------------------------------ bib
+
+
+def _research_bib(ctx: Ctx):
+    """``research_bib``, imported on first use from ``ctx.scripts``."""
+    scripts = str(Path(ctx.scripts))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import research_bib  # noqa: PLC0415
+
+    return research_bib
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def bib_check(ctx: Ctx, n: int, final_keys) -> list[str]:
+    """Why ``literature-domain-<n>.bib`` is not a finished domain bib, or []:
+    ``bib_validator.validate_bib`` reports nothing, it holds exactly one
+    research ``@comment`` block that ``research_notes.parse_or_withhold``
+    does not withhold, and its entry keys are exactly ``final_keys``."""
+    rb = _research_bib(ctx)
+    from bib_validator import validate_bib  # noqa: PLC0415
+
+    path = ctx.workdir / rb.bib_rel(n)
+    res = validate_bib(path)
+    if not res.get("valid"):
+        return [f"bib_validator: {e}" for e in res.get("errors") or ["invalid"]]
+    text = path.read_text(encoding="utf-8")
+    blocks = [c for c in split_entries(text) if rb.research_notes.is_research_block(c)]
+    if len(blocks) != 1:
+        return [f"{len(blocks)} research @comment blocks, not one"]
+    notes = rb.research_notes.parse_or_withhold(blocks[0])
+    if notes.withheld is not None:
+        return [f"the notes block would be withheld: {notes.withheld.reader_summary()}"]
+    keys = [e["key"] for e in read_bib_entries(path)]
+    if sorted(keys) != sorted(final_keys):
+        return [f"the bib's keys {sorted(keys)} are not the kept works' {sorted(final_keys)}"]
+    return []
+
+
+def _ledger_errors(ctx: Ctx, n: int) -> list[str]:
+    """Both ledgers exist, name this bib, and the cleaning ledger is bound
+    to the bib's current text."""
+    rb = _research_bib(ctx)
+    from ledger_binding import (BINDING_SCHEMA_VERSION,  # noqa: PLC0415
+                                ENRICHMENT_SCHEMA_VERSION, binding_holds)
+
+    errs = []
+    bib = ctx.workdir / rb.bib_rel(n)
+    for rel, version in ((rb.enrichment_ledger_rel(n), ENRICHMENT_SCHEMA_VERSION),
+                         (rb.cleaning_ledger_rel(n), BINDING_SCHEMA_VERSION)):
+        data = _read_json_dict(ctx.workdir / rel)
+        if data is None:
+            errs.append(f"{rel} was not written")
+            continue
+        if data.get("schema_version") != version or data.get("bib_file") != bib.name \
+                or not isinstance(data.get("entries"), dict):
+            errs.append(f"{rel} is not a ledger of {bib.name} (schema {version})")
+        elif version == BINDING_SCHEMA_VERSION and not binding_holds(data.get("bib_sha256"), bib):
+            errs.append(f"{rel} is not bound to the bib's text")
+    return errs
+
+
+def bib_current(ctx: Ctx, n: int) -> bool:
+    """``bib-<n>`` is current by the store's plain rule (a step that runs
+    before the barrier; the pipeline's own currency rule also accepts the
+    hashes the barrier leaves)."""
+    return ctx.store.is_current(f"bib-{n}")
+
+
+def _bib_domain(ctx: Ctx, n: int) -> dict:
+    """Build, write, validate, enrich, clean and validate domain n's bib;
+    write ``bib-<n>``. Raises on any failure (no record then)."""
+    rb = _research_bib(ctx)
+    w = ctx.workdir
+    before = manifest(w, rb.bib_inputs(w, n))
+    built = rb.build_domain_bib(w, n)
+    if manifest(w, built.inputs) != before:
+        raise rb.BibStepError("an input changed while the bib was built")
+    verify_rec = ctx.store.read_record(f"verify-{n}") or {}
+    pointed = set((verify_rec.get("inputs") or {}))
+    for rel in [*built.raw, *built.captures, rb.slug_file_rel(n)]:
+        if rel in pointed or rel in before:
+            raise rb.BibStepError(f"{rel} is one of Verify's inputs; it cannot be written")
+    old = ctx.store.read_record(f"bib-{n}") or {}
+    old_made = (old.get("result") or {}).get("materialised") or []
+
+    # Materialise: the slug file, the final captures, the cleaner's raw files.
+    slug_text = json.dumps(rb.slug_union(w, n), ensure_ascii=False, indent=2) + "\n"
+    _write_bytes_atomic(w / rb.slug_file_rel(n), slug_text.encode("utf-8"))
+    made = sorted([*built.captures, *built.raw])
+    for rel, src in [*built.captures.items(), *built.raw.items()]:
+        data = Path(src).read_bytes()
+        if sha256_file(w / rel) != hashlib.sha256(data).hexdigest():
+            _write_bytes_atomic(w / rel, data)
+    for rel in old_made:
+        if isinstance(rel, str) and rel not in made and rel not in pointed:
+            _unlink(w / rel)
+    # The bib is rebuilt from scratch: no ledger of an earlier run may survive
+    # into this one (enrichment merges a prior ledger's records).
+    _unlink(w / rb.enrichment_ledger_rel(n))
+    _unlink(w / rb.cleaning_ledger_rel(n))
+    bib = w / rb.bib_rel(n)
+    _write_bytes_atomic(bib, built.text.encode("utf-8"))
+    finals = sorted(built.final_keys.values())
+    errs = bib_check(ctx, n, finals)
+    if errs:
+        raise rb.BibStepError("the built bib fails validation: " + "; ".join(errs))
+
+    rc, out, err = ctx.run(f"enrich-{n}", [str(ctx.scripts / "enrich_bibliography.py"), str(bib)])
+    enrich = pipeline_parse.parse_enrich(rc, out, err)
+    if enrich["status"] != "ok":
+        raise rb.BibStepError(f"enrich_bibliography.py: {enrich.get('reason')}")
+    if _read_json_dict(w / rb.enrichment_ledger_rel(n)) is None:
+        raise rb.BibStepError("enrich_bibliography.py wrote no ledger (it refused the bib)")
+
+    cleaner = Path(ctx.scripts).parent.parent.parent / "hooks" / "metadata_cleaner.py"
+    rc, out, err = ctx.run(f"clean-{n}", [str(cleaner), str(bib), str(w), str(w / rb.JSON_DIR)])
+    clean = pipeline_parse.parse_clean(rc, out, err)
+    if clean["status"] != "ok":
+        raise rb.BibStepError(f"metadata_cleaner.py: {clean.get('reason')}")
+    errs = bib_check(ctx, n, finals) + _ledger_errors(ctx, n)
+    if errs:
+        raise rb.BibStepError("the cleaned bib fails validation: " + "; ".join(errs))
+
+    ledger = _read_json_dict(w / rb.enrichment_ledger_rel(n)) or {}
+    has_abstract = {e["key"]: bool((e["fields"].get("abstract") or "").strip())
+                    for e in read_bib_entries(bib)}
+    basis_changed = rb.basis_changes(built.kept, ledger.get("entries") or {}, has_abstract)
+    outputs = [rb.bib_rel(n), rb.enrichment_ledger_rel(n), rb.cleaning_ledger_rel(n),
+               rb.slug_file_rel(n), *made]
+    result = {"step_status": "ok", "blocking": [], "entries": len(finals),
+              "final_keys": built.final_keys, "drops": built.drops,
+              "basis_changed": basis_changed, "materialised": made,
+              "enrichment": {k: enrich[k] for k in ("total", "enriched", "incomplete",
+                                                    "incomplete_keys")},
+              "cleaner": clean["summary"]}
+    ctx.store.write_record(f"bib-{n}", inputs=before, outputs=manifest(w, outputs),
+                           result=result)
+    ctx.store.journal("end", unit=f"bib-{n}", status="ok")
+    return result
+
+
+def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None = None
+             ) -> StepResult:
+    """The bib step: per domain whose ``annotate-<n>`` is current and whose
+    ``bib-<n>`` is not (``current``, default ``bib_current``), the ONE writer
+    of every file the barrier and Build read for that domain:
+
+    1. ``research_bib.build_domain_bib`` (kept works, final keys, drops);
+    2. writes the slug file, ``web_captures/<key>.json`` and the cleaner's
+       ``json/<source>_<n>_<key>.json`` raw files (byte copies, replaced
+       atomically when they differ; files the previous ``bib-<n>`` made and
+       this run does not are removed), removes both ledgers, writes the bib;
+    3. validates it (``bib_check``), runs ``enrich_bibliography.py`` and
+       ``metadata_cleaner.py`` through ``ctx.run`` exactly as the
+       researcher's stop hook did, and validates again, the ledgers included;
+    4. lists in ``basis_changed`` every kept work whose note basis is not the
+       abstract enrichment attested, and writes ``bib-<n>`` (inputs: what it
+       read, hashed before the build; outputs: everything it wrote).
+
+    Any failure is ``crashed`` for that domain and leaves no ``bib-<n>``: the
+    rerun starts again from the inputs. The summary record ``bib`` is
+    written on every call."""
+    unit = "bib"
+    ctx.store.journal("begin", unit=unit)
+    done = current or (lambda n: bib_current(ctx, n))
+    recorded: list[int] = []
+    crashes: list[str] = []
+    for n in range(1, n_domains + 1):
+        if not ctx.store.is_current(f"annotate-{n}") or done(n):
+            continue
+        ctx.store.journal("begin", unit=f"bib-{n}")
+        try:
+            _bib_domain(ctx, n)
+        except Exception as exc:  # noqa: BLE001 - recorded, never a silent pass
+            crashes.append(f"The bib step crashed on domain {n}: {type(exc).__name__}: {exc}")
+            ctx.store.journal("end", unit=f"bib-{n}", status="crashed")
+            continue
+        recorded.append(n)
+    lines: dict = {}
+    if crashes:
+        lines["crash"] = list(crashes)
+        step = StepResult(status="crashed", blocking=list(crashes), lines=lines)
+    else:
+        step = StepResult(status="ok", blocking=[], lines=lines)
+    return _finish(ctx, unit, inputs={}, outputs_rel=[], result={"recorded": recorded},
+                   step=step)
+
+
 # ----------------------------------------------------------------------- gaps
 
 
