@@ -345,9 +345,8 @@ class TestConflictVisibility:
     def test_settled_conflict_produces_no_warning(self, tmp_path):
         """A same-DOI disagreement that an entry-scoped record SETTLES is
         not reported: the cleaner did not abstain, so there is nothing for
-        the researcher to act on. Reporting it on every run is what fed the
-        SubagentStop loop (the identical warning, every stop, every
-        researcher)."""
+        anything to act on. Reporting it on every run is what fed a report
+        loop (the identical warning, every pass)."""
         json_dir = make_json_dir(tmp_path, {
             "s2_roff.json": S2_DUMP,
             "verify_3_sparrow2007.json": VERIFY_RESULT,
@@ -561,8 +560,8 @@ class TestMarkerCarriesForwardAcrossRuns:
     """`_apply_cleaned_marker` REPLACES the marker with this run's changes.
     On a re-clean the already-removed `journal` cannot be in
     removed_field_names, so any other change in run 2 erased the record that
-    bib_validator's @article exemption reads - and the researcher was blocked
-    one SubagentStop later for a file nobody had touched."""
+    bib_validator's @article exemption reads - and the next validation
+    failed a file nobody had touched."""
 
     def test_prior_removal_survives_a_later_year_correction(self, tmp_path):
         bib_file, json_dir = make_guard_case(tmp_path)
@@ -670,10 +669,9 @@ class TestMarkerCarriesForwardAcrossRuns:
 
 
 class TestCleanerAndValidatorAgree:
-    """The cleaner and the validator run in the SAME SubagentStop hook, in
+    """The cleaner and the validator run in the SAME bib step, in
     that order. Whatever state the cleaner leaves behind must pass the
-    validator on the next stop - otherwise the hook blocks a researcher for
-    a file it never touched, and tells it to re-add a venue the cleaner
+    validator on the next pass - otherwise it fails a file nobody touched, and tells it to re-add a venue the cleaner
     removed as unverifiable."""
 
     def test_cleaned_article_passes_every_gate(self, tmp_path):
@@ -702,7 +700,7 @@ class TestCleanerAndValidatorAgree:
         only the exemption changed the outcome. Checked against BOTH
         validators - the write gate (validate_bib_write) runs the same
         check_required_fields, so the marker's absence must block the
-        researcher's OWN Write/Edit too, not just the next SubagentStop."""
+        an agent's Write/Edit too, not just the next validation pass."""
         import bib_validator
         import validate_bib_write
 

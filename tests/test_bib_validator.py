@@ -1,6 +1,6 @@
 """Tests for bib_validator.py - BibTeX validation hook.
 
-Tests the SubagentStop hook that validates .bib files for:
+Tests the validator (used by the bib step and the write-time hook) for .bib files:
 1. UTF-8 encoding
 2. No LaTeX diacritic escapes
 3. Valid BibTeX syntax

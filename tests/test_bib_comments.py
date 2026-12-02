@@ -83,7 +83,7 @@ class TestCommentBodyIntrusions:
     def test_string_and_preamble_bodies_may_hold_an_at(self):
         # pybtex reads a @string value and a @preamble whole, braces or
         # quotes deciding their extent; only a @comment runs to the next `@`.
-        # Reporting these blocked the cleaner (and a service SubagentStop)
+        # Reporting these blocked the cleaner (and the bib step)
         # on a valid file with a false diagnosis.
         for block in ('@string{j = "Journal @ Large"}', "@string{j = {Journal @ Large}}",
                       '@preamble{"mail: foo@bar"}', "@PREAMBLE( {\\href{mailto:a@b}} )"):

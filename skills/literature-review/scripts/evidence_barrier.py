@@ -136,9 +136,8 @@ def _load_ledger(path: Path, expected_bib_name: str, kind: str,
     # bought EVIDENCE-EXISTENCE with no hash at all.
     #
     # The ENRICHMENT ledger is exempt, and the exemption is why this floor is
-    # kind-scoped rather than version-scoped. It is written at the
-    # researcher's Stage 5.5, BEFORE the cleaner rewrites the bib at
-    # SubagentStop, so any hash it took would always be of a superseded text.
+    # kind-scoped rather than version-scoped. It is written
+    # BEFORE the cleaner rewrites the bib, so any hash it took would always be of a superseded text.
     # Scoping by kind also means a future enrichment-schema bump cannot
     # silently opt that ledger into a contract it can never satisfy.
     if kind == "cleaning":

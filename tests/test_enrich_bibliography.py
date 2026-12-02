@@ -1063,7 +1063,7 @@ class TestEnrichmentLedger:
 
     @patch("enrich_bibliography.resolve_abstract_for_entry")
     def test_ledger_hash_survives_pybtex_roundtrip(self, mock_resolve, tmp_path):
-        """The attestation must still verify after the SubagentStop cleaner
+        """The attestation must still verify after the cleaner
         rewrites the file via pybtex Writer (reflow/escaping)."""
         import enrich_bibliography
         import stamp_evidence

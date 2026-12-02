@@ -2,7 +2,7 @@
 a verify JSON that was redirected `> file.json 2>&1` into intermediate_files/json/
 (stderr log lines ahead of the JSON), plus a clean search JSON at the review
 root - then run the REAL cleaning path (clean_bibtex over BOTH dirs, exactly what
-subagent_stop_bib.sh now passes). Exercises salvage + dir-union + entry-scoped
+the bib step passes). Exercises salvage + dir-union + entry-scoped
 gating together, no network. The polluted file is written in pure Python (byte
 content is what matters) so the test is portable to Windows pytest runs."""
 import json
@@ -80,8 +80,8 @@ def test_composition_salvage_union_gating(tmp_path):
         encoding="utf-8",
     )
 
-    # Run the REAL cleaning path over BOTH dirs, exactly as subagent_stop_bib.sh
-    # now passes them (the .bib's own dir = review root, AND intermediate_files/json).
+    # Run the REAL cleaning path over BOTH dirs, exactly as the bib step
+    # passes them (the .bib's own dir = review root, AND intermediate_files/json).
     result = mc.clean_bibtex(bib, [review, jdir])
 
     # Salvage happened, and both entries were seen (one matched, one not).

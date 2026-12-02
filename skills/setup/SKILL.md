@@ -25,8 +25,8 @@ only they can provide.
      and stop.
    - If uv or jq is absent, give a one-line install instruction (uv:
      https://docs.astral.sh/uv/getting-started/installation/ ; jq: `brew install jq` /
-     `apt install jq` / `choco install jq`) and stop — `jq` is required by the
-     BibTeX-validation hook and is otherwise a silent clean-install failure.
+     `apt install jq` / `choco install jq`) and stop — the trust check
+     in step 8 reads `.claude.json` with `jq`.
 3. **Preview and ask consent.** Run:
    `bash "$PHILLIT_ROOT/bin/phillit-run" skills/setup/scripts/setup_workspace.py --plugin-root "$PHILLIT_ROOT" --dry-run`
    Then summarize what will happen in 3–4 short bullets — do not dump the settings JSON

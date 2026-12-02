@@ -90,14 +90,8 @@ def test_plumbing_hooks_fail_open_with_visible_message():
             assert "systemMessage" in c, f"fallback is silent: {c}"
 
 
-def test_subagentstop_routes_to_bib_hook():
-    # No matcher: the hook fires for all SubagentStop events and self-scopes internally
-    # (.phillit marker + tolerant agent_type + an active review that workdir.py resolve
-    # locates). Robust to plugin namespacing: a matcher made only of letters, hyphens
-    # and "|" is read by Claude Code as a list of exact names, so a bare
-    # "domain-literature-researcher" would never match the type
-    # "phillit:domain-literature-researcher" and would switch the gate off.
-    entries = HOOKS["SubagentStop"]
-    assert len(entries) == 1
-    assert "matcher" not in entries[0]
-    assert "subagent_stop_bib.sh" in entries[0]["hooks"][0]["command"]
+def test_no_subagentstop_hook():
+    # The bib step validates and cleans each domain bib itself, so nothing hooks
+    # a subagent's stop: a SubagentStop entry has no caller and its
+    # additionalContext would cost every subagent extra turns.
+    assert "SubagentStop" not in HOOKS

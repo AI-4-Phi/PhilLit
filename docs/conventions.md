@@ -370,7 +370,7 @@ Nelkin, Dana Kay. 2011. "Freedom and Responsibility." In The Oxford Handbook of 
 
 ## Automated Validation
 
-Hooks validate BibTeX at write time (`validate_bib_write.py`) and when a researcher stops (`SubagentStop`, its own bib only); wiring: docs/permissions-guide.md, Hook Configuration.
+Hooks validate BibTeX at write time (`validate_bib_write.py`); the pipeline's bib step validates and cleans each domain bib itself; hook wiring: docs/permissions-guide.md, Hook Configuration.
 
 ### 1. BibTeX Syntax Validation (`bib_validator.py`)
 - UTF-8 encoding check
@@ -384,7 +384,7 @@ Hooks validate BibTeX at write time (`validate_bib_write.py`) and when a researc
 
 **Purpose**: Prevents LLM hallucination of bibliographic metadata by verifying entries against API output, removing venue values it cannot verify and detail values an identity-verified record contradicts.
 
-This is a *fix*, not a block: the cleaner removes what it cannot verify, and nothing in this pipeline blocks on metadata provenance. Its report (fields removed, years corrected, and year conflicts that made it abstain) reaches the researcher once, on the first SubagentStop pass. Claude Code continues the subagent's turn for any SubagentStop `additionalContext`, so the report costs one turn; a resumed pass sends nothing.
+This is a *fix*, not a block: the cleaner removes what it cannot verify, and nothing in this pipeline blocks on metadata provenance. Its report (fields removed, years corrected, and year conflicts that made it abstain) goes to the pipeline's bib step, which keeps it in the domain's `bib-<n>` record; no agent receives it.
 
 **Cleanable fields** — every value is compared three ways against the entry's own matched API record (MATCH / CONTRADICT / NO-EVIDENCE), and each field class has its own removal rule:
 

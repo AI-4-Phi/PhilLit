@@ -218,7 +218,7 @@ class TestSlugFileGate:
 
     def test_domain_bib_outside_reviews_is_not_slug_checked(self, tmp_path):
         # A stray root bib is its own defect with its own handling
-        # (SubagentStop validation); the slug gate must not compound it.
+        # (the bib step's validation); the slug gate must not compound it.
         bib = tmp_path / "literature-domain-1.bib"
         out, code = run_hook(write_payload(str(bib), self.DEFAULT_CONTENT))
         assert out == {}

@@ -2789,8 +2789,8 @@ _PRIOR_WEB_ENTRY = """@misc{k,
   keywords = {agency-tag, web-source, EVIDENCE-WEB}
 }"""
 # Production shape, not the `url = {...}` idiom the other fixtures in this
-# section use: the researcher template (agents/domain-literature-researcher.md)
-# emits `howpublished = {\url{...}}`, and web_evidence.extract_url falls
+# section use: domain bibs have carried web
+# sources as `howpublished = {\url{...}}`, and web_evidence.extract_url falls
 # through to `howpublished` only when `url` is absent. This pins that the
 # exclusion path handles the REAL shape, not just the convenient one.
 

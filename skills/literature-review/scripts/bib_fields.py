@@ -8,7 +8,7 @@ spans, moves author/editor into `.persons`, rewrites a single-braced
 corporate author as a person name on output, and rejects a chunk outright
 on a duplicate field, where a lenient reader should still return the rest.
 pybtex stays the STRICT gate (the barrier validates every domain bib with it
-before doing anything else, SubagentStop re-validates, `_derived_field_took`
+before doing anything else, the bib step validates, `_derived_field_took`
 re-parses a spliced chunk); this module is the lenient reader beside it.
 Every field VALUE read, edited or stripped in this directory is located
 here. Outside it, by design: the barrier's `\\b<name>\\s*=` presence counters

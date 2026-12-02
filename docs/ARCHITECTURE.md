@@ -237,12 +237,10 @@ hooks/
 ├── hooks.json                            # Hook wiring (single source of truth); events and matchers: docs/permissions-guide.md, Hook Configuration
 ├── setup-environment.sh                  # Session bootstrap: bridge PHILLIT_ROOT/PHILLIT_UV (and PHILLIT_ACTIVE inside a workspace) into CLAUDE_ENV_FILE
 ├── fast_gate.sh                          # Shell pre-filter for per-call gates: .phillit marker + stdin needle before uv starts
-├── subagent_stop_bib.sh                  # Validate researcher BibTeX and clean its metadata when a researcher stops
-├── researcher_bibs.py                    # Names the stopping researcher's own bibs from its transcript (used by subagent_stop_bib.sh)
 ├── validate_bib_write.py                 # Validate .bib files as they are written and edited
 ├── block_background_bash.py              # Block run_in_background in subagents
 ├── block_ledger_write.py                 # Refuse file-tool writes to the attestation ledgers and to the pipeline's records, state and journal
-├── bib_validator.py                      # BibTeX validation logic
+├── bib_validator.py                      # BibTeX validation logic (used by validate_bib_write.py and the pipeline's bib step)
 ├── bib_comments.py                       # NOT a hook — the one owner of the @comment/@string/@preamble block grammar (is_verbatim_block, comment_defects)
 ├── cleaning_marker.py                    # NOT a hook — the one owner of the METADATA_CLEANED marker grammar (marker_removed_fields, marker_type_changed, has_marker)
 ├── ledger_binding.py                     # NOT a hook — the one owner of the ledger-to-bib content binding (bib_sha256; the cleaning ledger's schema floor)

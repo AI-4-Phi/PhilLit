@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Metadata provenance cleaner for SubagentStop hook.
+"""Metadata provenance cleaner, run by the pipeline's bib step.
 
 Removes BibTeX bibliographic metadata that cannot be verified against API output,
 preventing hallucinated data from persisting in the bibliography.
@@ -346,7 +346,7 @@ def find_doi_year_conflicts(doi: str, index: 'MetadataIndex') -> dict:
     broad-dump years overwrite verified ones. A disagreement that makes the
     cleaner ABSTAIN is warned about in clean_bibtex; one an entry-scoped
     record settles is not, because nothing is left for the researcher to do
-    (and the SubagentStop report must not repeat it every run). A year the
+    (and the cleaner's report must not repeat it every run). A year the
     settling record then rewrites is reported in `applied_year_corrections`."""
     if not doi:
         return {}
@@ -1347,7 +1347,7 @@ def plan_entry_cleaning(entry, index: MetadataIndex, api_entry: dict) -> dict:
 def _apply_cleaned_marker(entry, plan: dict) -> None:
     """Set a single METADATA_CLEANED tag on keywords, REPLACING any existing
     marker(s) rather than appending - a re-parsed bib re-cleaned
-    on a second SubagentStop must not accumulate duplicate markers.
+    on a second pass must not accumulate duplicate markers.
 
     The replacement CARRIES FORWARD what the prior marker still attests:
     every removed name whose field is STILL absent from the entry (checked
@@ -1598,8 +1598,7 @@ def write_cleaning_ledger(bib_path: Path, ledger_entries: dict, breaker_tripped:
         # bind" -- which is the safe direction.
         #
         # The enrichment ledger is deliberately NOT on this schema. It is
-        # written during the researcher's Stage 5.5, before this cleaner runs
-        # at SubagentStop and rewrites the bib, so any hash it took would be
+        # written before this cleaner runs and rewrites the bib, so any hash it took would be
         # of a superseded text and would always fail.
         "bib_sha256": bib_file_sha256(bib_path),
         "breaker_tripped": bool(breaker_tripped),
@@ -1749,7 +1748,7 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
         "applied_fields_removed_by_name": {},
         "applied_demotions": 0,
         # One {key, old, new, source_file, year_basis} per year rewritten, so
-        # the SubagentStop report can name the rewrite instead of leaving it
+        # the cleaner's report can name the rewrite instead of leaving it
         # silent (the METADATA_CLEANED marker records it in the bib only).
         "applied_year_corrections": [],
         "skipped_files": [],
@@ -1814,8 +1813,8 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
     # header dedupe does not read (`@article(k1,`, `@my-type{`) would be
     # dropped there instead. The validator blocks on the
     # same list (bib_comments.comment_defects); this is what keeps the text
-    # intact until the researcher fixes it, since the SubagentStop hook runs
-    # the cleaner whether or not validation passed. Deliberately unconditional
+    # intact until it is fixed, since the cleaner runs
+    # whether or not validation passed. Deliberately unconditional
     # - refused even when nothing would be cleaned this pass: the text is a
     # hazard for any future rewrite, and a ledger for a file the validator
     # rejects would attest a state about to change.
@@ -1837,7 +1836,7 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
             # an entry-scoped record settled is not warned about: the cleaner
             # acted on it, and any year it rewrote is reported in
             # applied_year_corrections. (Warning on every conflict repeated
-            # the same lines in every SubagentStop report.) Both abstention
+            # the same lines in every report.) Both abstention
             # reasons imply a pooled conflict; the reason is the fallback.
             doi_value = entry.fields.get('doi', '')
             conflicts = find_doi_year_conflicts(doi_value, index)
@@ -1994,10 +1993,9 @@ def main():
     try:
         result = clean_bibtex(bib_path, json_dirs)
     except Exception as e:
-        # The contract with subagent_stop_bib.sh is JSON on stdout. A bare
-        # traceback makes the hook's `jq` fail, and the hook treats that as
-        # "nothing cleaned" — silence byte-identical to a clean run. Report
-        # the failure in-band instead.
+        # The contract with the caller is JSON on stdout. A bare traceback
+        # would read as "nothing cleaned" — silence byte-identical to a
+        # clean run. Report the failure in-band instead.
         traceback.print_exc(file=sys.stderr)
         print(json.dumps({
             "success": False,
