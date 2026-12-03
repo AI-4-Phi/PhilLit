@@ -4,6 +4,7 @@ title: 'Identity check: compound surnames and "--" subtitles lose correct DOIs'
 status: To Do
 assignee: []
 created_date: '2026-12-03T16:40:04Z'
+updated_date: '2026-12-03T22:39:43Z'
 labels: []
 dependencies: []
 type: bug
@@ -23,3 +24,9 @@ Evidence: phillit-service run 8aee228e74da405c (e9bde4d): 8 works in "Not confir
 
 Scope: with titles equal under `title_key`, accept when one surname's words are a suffix of the other's; for a `name`-only CrossRef author take its last word (check how `bib_identity` already folds names first, and route through `split_author_list` / `first_author_surname`, never a new rule); treat "--" as a subtitle separator. Each with a test that fails on e9bde4d.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Two more sites of the same compound-surname gap (found in the PL-79 reviews, 2026-12-03): `research_verify._same_people` (the PhilPapers retry's one-work test) calls "Joly Chock" (CrossRef family) and "Chock" (last word elsewhere) different people, so one work can drop as ambiguous; and the DOI ownership check (`_owns_doi` / `bib_build.identity_outcome`) compares first authors only, so a record whose sources order the authors differently (OpenAlex: Joly Chock, Matheson; CrossRef: Matheson first) can lose its DOI. Fix all three through `_same_surname`.
+<!-- SECTION:NOTES:END -->
