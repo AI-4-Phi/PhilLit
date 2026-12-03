@@ -24,7 +24,9 @@ Open:
 - The cleaner's `doi_names_another_title` abstention leaves the DOI in the bib (Verify already strips it on its own path).
 - Outline and write records bind only their briefs, not the bib-N records they read; a rebuilt bib after Outline is not caught by currency.
 - A broadened round's search outputs are not hash-checked against the earlier round's pointers (the brief now asks for `r2` labels).
-- On a call-bound host the bib step still restarts a killed domain from scratch; the abstract cache makes the restart fast, but enrichment takes no `until`.
+- On a call-bound host the bib step still restarts a killed domain from scratch; the abstract cache makes the restart fast for works with an abstract, but "no abstract" is not cached, so a domain of many books still re-asks every source, and enrichment takes no `until`.
+- A record fetched by the hint's DOI must carry the hint's title: a translated or bilingual title, or a subtitle plus a dropped article, sends it to the title search, which may not find it.
+- Surname comparison (`_same_surname`) does not fold `ł` (Łukasiewicz/Lukasiewicz; ø, ß, umlaut digraphs and particles do fold), and compares only the first author: an edited volume or a translation listed under another first name can be excluded.
 
 Comes forward when: a test run or a service run shows one of them, or Part 2 touches the code concerned.
 <!-- SECTION:DESCRIPTION:END -->
