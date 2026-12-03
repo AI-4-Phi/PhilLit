@@ -4,8 +4,9 @@ title: 'Identity check: compound surnames and "--" subtitles lose correct DOIs'
 status: To Do
 assignee: []
 created_date: '2026-12-03T16:40:04Z'
-updated_date: '2026-12-03T22:39:43Z'
-labels: []
+updated_date: '2026-12-03T23:42:00Z'
+labels:
+  - test-run
 dependencies: []
 type: bug
 project: Accuracy
@@ -29,4 +30,6 @@ Scope: with titles equal under `title_key`, accept when one surname's words are 
 
 <!-- SECTION:NOTES:BEGIN -->
 Two more sites of the same compound-surname gap (found in the PL-79 reviews, 2026-12-03): `research_verify._same_people` (the PhilPapers retry's one-work test) calls "Joly Chock" (CrossRef family) and "Chock" (last word elsewhere) different people, so one work can drop as ambiguous; and the DOI ownership check (`_owns_doi` / `bib_build.identity_outcome`) compares first authors only, so a record whose sources order the authors differently (OpenAlex: Joly Chock, Matheson; CrossRef: Matheson first) can lose its DOI. Fix all three through `_same_surname`.
+
+Agreed sequence (Johannes, 2026-12-03): fix PL-80 in a new session, then one headless test review run that checks PL-79 and PL-80 together (both change Verify identity rules), then the plugin version bump; phillit-service re-pins once after that.
 <!-- SECTION:NOTES:END -->
