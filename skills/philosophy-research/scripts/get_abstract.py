@@ -515,20 +515,25 @@ def resolve_abstract(
     step re-fetched every abstract Verify had just fetched (12 minutes for a
     200-entry domain), and a call-bound worker killed mid-enrichment started
     the domain over with nothing kept. Only a found text is cached: "no
-    abstract" and outages are asked again. This is discovery, not
+    abstract", a text the screen failed, and outages are asked again; a cached
+    text is screened again on every hit. This is discovery, not
     attestation: the evidence barrier's corroboration re-fetches each source
     live through the probe functions, never through this cache.
     """
-    key = cache_key("abstract", v=1, doi=doi, s2_id=s2_id, title=title, author=author,
-                    year=year, screened=accept is not None, core=bool(core_api_key))
+    key = cache_key("abstract", v=1, doi=(doi or "").strip().lower() or None, s2_id=s2_id,
+                    title=title, author=author, year=str(year) if year else None,
+                    screened=accept is not None, core=bool(core_api_key))
     hit = get_cache(key)
-    if isinstance(hit, list) and len(hit) == 2 and isinstance(hit[0], str) and hit[0]:
+    if isinstance(hit, list) and len(hit) == 2 and isinstance(hit[0], str) and hit[0] \
+            and (accept is None or accept(hit[0])):
         return hit[0], hit[1]
     abstract, source = _resolve_abstract_live(
         doi=doi, s2_id=s2_id, title=title, author=author, year=year,
         s2_api_key=s2_api_key, openalex_email=openalex_email,
         core_api_key=core_api_key, debug=debug, accept=accept)
-    if abstract:
+    if abstract and (accept is None or accept(abstract)):
+        # A text the screen failed (the fallback) is not kept: next time the
+        # sources are asked again.
         put_cache(key, [abstract, source])
     return abstract, source
 

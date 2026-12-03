@@ -1262,7 +1262,7 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_8():
-    assert rv.VERIFY_VERSION == 12
+    assert rv.VERIFY_VERSION == 13
 
 
 # ------------------------------------------- the pointed work, not another one
@@ -1314,6 +1314,37 @@ def test_two_works_sharing_a_doi_are_kept_apart(workdir):
     run(workdir, fake)
     v = verified(workdir)
     assert sorted(r["fields"]["title"] for r in v["records"]) == ["Chen's Paper", "Jiang's Paper"]
+    # Neither is CrossRef-matched: the disputed DOI and any abstract by it go.
+    assert all("doi" not in r["fields"] and r["abstract"] is None for r in v["records"])
+
+
+def test_a_doi_split_compares_every_member_whatever_the_order(workdir):
+    recs = [s2("A", "Chen's Paper", 2026, authors=("Li Chen",), doi="10.1/x"),
+            s2("B", "Jiang's Paper", 2025, authors=("Wei Jiang",), doi="10.1/x"),
+            s2("C", "Jiang's Paper: A Study", 2025, authors=("Wei Jiang",), doi="10.1/x")]
+    f = search_file(workdir, "s2_1_a.json", recs)
+    candidates(workdir, [ptr(f, 0), ptr(f, 1), ptr(f, 2)])
+    run(workdir, Fake(s2={r["paperId"]: r for r in recs}))
+    v = verified(workdir)
+    assert sorted(len(r["pointers"]) for r in v["records"]) == [1, 2]
+
+
+def test_a_doi_fetched_record_by_another_first_author_is_not_the_work(workdir):
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "10.1/smith", "title": "Introduction",
+                                              "authors": [{"family": "Jones", "given": "Ann"}]}])
+    candidates(workdir, [ptr(f, 0, "crossref")])
+    fake = Fake(openalex={"10.1/smith": oa("W1", "Introduction", 2018, authors=("John Smith",),
+                                           doi="10.1/smith")},
+                cr_doi={"10.1/smith": cr("Introduction", 2018, doi="10.1/smith")})
+    run(workdir, fake)
+    v = verified(workdir)
+    assert not any(r["fields"].get("doi") == "10.1/smith" for r in v["records"])
+
+
+@pytest.mark.parametrize("name,latin", [("Smith", True), ("Sørensen", True), ("Łukasiewicz", True),
+                                        ("邓", False), ("J. 邓", False), ("", False)])
+def test_latin_needs_every_letter_latin(name, latin):
+    assert rv._latin(name) is latin
 
 
 def test_a_same_title_conflict_by_another_first_author_drops_its_doi(workdir):

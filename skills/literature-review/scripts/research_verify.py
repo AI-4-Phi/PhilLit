@@ -26,8 +26,9 @@ Per API candidate (the lookup policy):
   `openalex_id` -> `openalex_record`; `core_id` -> `core_record`; a DOI ->
   `openalex_record(doi)`, then `s2_record("DOI:"+doi)`; a title ->
   `title_search`. A record fetched by the hint's DOI counts only when its
-  title is the hint's (`_near_title`): a database record can carry another
-  work's DOI, whose owner is not the pointed work. A `None` (definitive not-found) or a rejected request
+  title is the hint's and its first author does not disagree
+  (`_is_hinted_work`): a database record can carry another work's DOI, whose
+  owner is not the pointed work. A `None` (definitive not-found) or a rejected request
   (HTTP 400, `LookupRejected`) moves to the next, and so does an unavailable
   source; nothing found is `no_match` (detail "rejected request (400)" when
   a source rejected it), but only when no source of the chain was
@@ -81,7 +82,9 @@ current file; first-seen pointer wins), grouped by the fetched work's
 identity (the built DOI, never one only the hint named, else the source's
 id, else title/year/surname), so two pointers to one work share a record. Two
 records sharing a DOI whose titles and first authors both disagree
-(`bib_build.doi_names_two_works`) are two works and are not grouped, and a work kept through one pointer
+(`bib_build.doi_names_two_works`) are two works and are not grouped, and
+neither keeps that disputed DOI, or an abstract found by it, unless CrossRef
+matched it, and a work kept through one pointer
 takes every pointer to it. Keys are `derive_key` within the domain; a web
 work's is `suffixed_key("web", url)`. Raw API records are written as
 single-record envelopes (`{"status", "source", "query", "results": [rec],
@@ -129,7 +132,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 12
+VERIFY_VERSION = 13
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -617,8 +620,7 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
             rejected.append(exc)
             continue
         if isinstance(rec, dict) and rec:
-            if i >= by_doi and hint.get("title") and not _near_title(
-                    hint["title"], bib_build.normalize(source, rec).get("title") or ""):
+            if i >= by_doi and not _is_hinted_work(hint, bib_build.normalize(source, rec)):
                 continue
             return source, rec, None
     if hint.get("title"):
@@ -802,6 +804,17 @@ def resolve_candidate(hint: dict, L) -> dict:
             "identity": _identity(source, raw, src, id_doi, outcome)}
 
 
+def _is_hinted_work(hint: dict, norm: dict) -> bool:
+    """Is a record fetched by the hint's DOI the hinted work? Its title must
+    be the hint's (`_near_title`) and its first author must not disagree
+    (a generic "Introduction" by another author is another work)."""
+    if hint.get("title") and not _near_title(hint["title"], norm.get("title") or ""):
+        return False
+    sur = _surname_of(norm)
+    return not (_latin(hint.get("author")) and _latin(sur)
+                and not _same_surname(sur, hint["author"]))
+
+
 def _owns_doi(src: dict, cr: dict) -> bool:
     """Does a conflict's source record own the DOI CrossRef answered for?
     Only when the titles agree (`_same_title`) and the first-author surnames
@@ -816,9 +829,10 @@ def _owns_doi(src: dict, cr: dict) -> bool:
 
 
 def _latin(name: str | None) -> bool:
-    """Does a name fold to Latin letters (diacritics stripped)?"""
-    folded = unicodedata.normalize("NFKD", name or "")
-    return any("a" <= c.lower() <= "z" for c in folded)
+    """Is every letter of a name Latin ("J. 邓" is not)? Diacritics and
+    Latin letters NFKD does not split (ø, ł, ß) count as Latin."""
+    letters = [c for c in name or "" if c.isalpha()]
+    return bool(letters) and all("LATIN" in unicodedata.name(c, "") for c in letters)
 
 
 def _near_title(a: str, b: str) -> bool:
@@ -1002,17 +1016,30 @@ def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict
     """(verified file object, {raw rel path: envelope}) from every result."""
     groups: dict[str, list] = {}
     order: list[str] = []
-    owner: dict[str, tuple[str, str]] = {}
+    # Two works can share a DOI (a database record carrying another work's):
+    # a DOI's records split into subgroups, a record joining the first whose
+    # members it names no second work with (`doi_names_two_works`). A DOI
+    # with two subgroups is disputed: no record but a CrossRef-matched one
+    # keeps it, nor an abstract that may have been found by it.
+    subgroups: dict[str, list[tuple[str, list]]] = {}
+    disputed: set[str] = set()
     for pkey, pointer in pointers:
         res = results[pkey]
         ident = res["identity"]
         if ident.startswith("doi:") and res["kind"] == "record":
             work = _title_surname(res)
-            first = owner.setdefault(ident, work)
-            if bib_build.doi_names_two_works(first[0], first[1], work[0], work[1]):
-                # Two works share a DOI (a database record carrying another
-                # work's): each keeps its own group, never merged on it.
-                ident = "work:" + "|".join([title_key(work[0]), title_key(work[1])])
+            subs = subgroups.setdefault(ident, [])
+            for sub_ident, works in subs:
+                if not any(bib_build.doi_names_two_works(w[0], w[1], work[0], work[1])
+                           for w in works):
+                    works.append(work)
+                    ident = sub_ident
+                    break
+            else:
+                if subs:
+                    disputed.add(ident)
+                    ident = f"{ident}#{len(subs)}"
+                subs.append((ident, [work]))
         if ident not in groups:
             groups[ident] = []
             order.append(ident)
@@ -1048,6 +1075,13 @@ def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict
                 "missing": missing, "raw": {}})
             continue
         entry_type, fields, origin = _built(keep)
+        detail, text = keep["detail"], keep.get("abstract")
+        if ident.split("#")[0] in disputed and keep["outcome"] != "matched":
+            fields.pop("doi", None)
+            origin.pop("doi", None)
+            text = None
+            detail = (f"{detail}; another work in this domain carries its DOI: "
+                      "the DOI and its abstract are not kept")
         key = bib_build.derive_key(fields, taken)
         taken.add(key)
         raw_paths = {}
@@ -1055,12 +1089,12 @@ def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict
             rel = f"{raw_dir_rel(n)}/{key}-{name}.json"
             raws[rel] = _envelope(name, _source_id(name, rec) or rec.get("doi") or key, rec)
             raw_paths[name] = rel
-        text = keep.get("abstract")
         records.append({
-            "key": key, "outcome": keep["outcome"], "detail": keep["detail"],
+            "key": key, "outcome": keep["outcome"], "detail": detail,
             "entry_type": entry_type, "fields": fields, "field_sources": origin,
             "abstract": text, "abstract_sha256": _text_sha(text),
-            "abstract_source": keep.get("abstract_source"), "capture_sha256": None,
+            "abstract_source": keep.get("abstract_source") if text else None,
+            "capture_sha256": None,
             "pointers": ptrs, "web": None, "raw": raw_paths})
     verified = {"version": 1, "domain": n, "records": records, "drops": drops}
     return verified, raws

@@ -978,3 +978,14 @@ class TestResolveAbstractCache:
         get_abstract.resolve_abstract(doi="10.1/c")
         get_abstract.resolve_abstract(doi="10.1/c", accept=lambda t: True)
         assert len(calls) == 2
+
+
+    def test_a_cached_text_is_screened_again_and_a_failed_text_is_not_kept(self, monkeypatch):
+        import get_abstract
+        calls = []
+        monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
+                            lambda **kw: (calls.append(1), ("Short.", "core"))[1])
+        get_abstract.resolve_abstract(doi="10.1/d", accept=lambda t: True)
+        get_abstract.resolve_abstract(doi="10.1/d", accept=lambda t: len(t) > 100)
+        get_abstract.resolve_abstract(doi="10.1/d", accept=lambda t: len(t) > 100)
+        assert len(calls) == 3
