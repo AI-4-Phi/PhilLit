@@ -164,6 +164,7 @@ def test_domain_templates_name_the_other_domains(role):
 def test_the_broaden_note_asks_for_a_new_round_and_keeps_the_earlier_one():
     assert "new candidates file" in pb.BROADEN_NOTE
     assert "Never rewrite or copy the earlier round's files" in pb.BROADEN_NOTE
+    assert "starts with r2" in pb.BROADEN_NOTE
 
 
 def test_writer_template_carries_overrides_and_licence_rules():

@@ -317,7 +317,7 @@ def test_a_pointer_outside_the_json_dir_is_a_drop(workdir):
 
 
 def test_matrix_doi_only(workdir):
-    f = search_file(workdir, "cr_1_a.json", [{"doi": "https://doi.org/10.1/X", "title": "T"}])
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "https://doi.org/10.1/X", "title": "Free Will"}])
     candidates(workdir, [ptr(f, 0, "crossref")])
     fake = Fake(openalex={"10.1/x": oa("W1", "Free Will", 2001, doi="10.1/x")},
                 cr_doi={"10.1/x": cr("Free Will", 2001)})
@@ -1262,4 +1262,55 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_8():
-    assert rv.VERIFY_VERSION == 10
+    assert rv.VERIFY_VERSION == 11
+
+
+# ------------------------------------------- the pointed work, not another one
+
+
+def test_a_record_fetched_by_the_hints_doi_must_carry_its_title(workdir):
+    # S2's Chen record carries Jiang's DOI: the DOI's owner is not the pointed work.
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "10.1/jiang", "title": "Chen's Paper"}])
+    candidates(workdir, [ptr(f, 0, "crossref")])
+    fake = Fake(openalex={"10.1/jiang": oa("W9", "Jiang's Paper", 2025, doi="10.1/jiang")},
+                cr_doi={"10.1/jiang": cr("Jiang's Paper", 2025, doi="10.1/jiang")},
+                hits={"Chen's Paper": [("s2", s2("P1", "Chen's Paper", 2026))]})
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["fields"]["title"] == "Chen's Paper"
+    assert rec["fields"].get("doi") != "10.1/jiang"
+
+
+def test_a_title_hit_by_another_author_is_not_the_work():
+    hint = {"title": "Free Will", "author": "Williams"}
+    chosen, why = rv.choose_hit([("s2", s2("P1", "Free Will", 2001, authors=("Thomas Nagel",)))],
+                                hint)
+    assert chosen is None and why[0] == "no_match"
+    chosen, _ = rv.choose_hit([("s2", s2("P1", "Free Will", 2001, authors=("Thomas Nagel",))),
+                               ("s2", s2("P2", "Free Will: An Essay", 2001,
+                                         authors=("Bernard Williams",)))], hint)
+    assert chosen[1]["paperId"] == "P2"
+
+
+def test_a_doi_only_the_hint_named_drives_no_abstract_lookup(workdir):
+    f = search_file(workdir, "cr_1_a.json", [{"doi": "10.1/bad", "title": "Free Will"}])
+    candidates(workdir, [ptr(f, 0, "crossref")])
+    fake = Fake(hits={"Free Will": [("s2", s2("P1", "Free Will", 2001))]},
+                abstract=("An abstract of some length for the test.", "s2"))
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "source_only" and "doi" not in rec["fields"]
+    assert all(kw.get("doi") is None for kw in fake.abstract_kw)
+
+
+def test_two_works_sharing_a_doi_are_kept_apart(workdir):
+    f = search_file(workdir, "s2_1_a.json", [
+        s2("P1", "Chen's Paper", 2026, authors=("Li Chen",), doi="10.1/shared"),
+        s2("P2", "Jiang's Paper", 2025, authors=("Wei Jiang",), doi="10.1/shared")])
+    candidates(workdir, [ptr(f, 0), ptr(f, 1)])
+    fake = Fake(s2={"P1": s2("P1", "Chen's Paper", 2026, authors=("Li Chen",), doi="10.1/shared"),
+                    "P2": s2("P2", "Jiang's Paper", 2025, authors=("Wei Jiang",),
+                             doi="10.1/shared")})
+    run(workdir, fake)
+    v = verified(workdir)
+    assert sorted(r["fields"]["title"] for r in v["records"]) == ["Chen's Paper", "Jiang's Paper"]

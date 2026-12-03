@@ -293,6 +293,14 @@ def test_a_null_basis_is_required_when_the_record_has_no_text(workdir):
     assert any("basis_sha256" in e for e in rb.validate_annotations(ann, verified))
 
 
+
+@pytest.mark.parametrize("bad", [[], {}, 3])
+def test_a_basis_of_the_wrong_type_is_an_error_not_a_crash(workdir, bad):
+    _, _, verified, ann = _pair(workdir)
+    ann["works"][0]["basis_sha256"] = bad
+    assert any("not a string or null" in e for e in rb.validate_annotations(ann, verified))
+
+
 # ------------------------------------------------------------- the build
 
 

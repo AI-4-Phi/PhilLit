@@ -412,6 +412,8 @@ def validate_annotations(ann, verified) -> list[str]:
                 errs.append(f"{where}: importance is not High, Medium or Low")
             if "basis_sha256" not in w:
                 errs.append(f"{where}: a kept work has no basis_sha256")
+            elif w["basis_sha256"] is not None and not isinstance(w["basis_sha256"], str):
+                errs.append(f"{where}: basis_sha256 is not a string or null")
             elif rec is not None and w["basis_sha256"] not in _expected_basis(rec):
                 want = " or ".join(sorted(str(x) for x in _expected_basis(rec)))
                 errs.append(f"{where}: basis_sha256 is not its record's ({want})")

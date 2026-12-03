@@ -25,7 +25,9 @@ Per API candidate (the lookup policy):
 * Source record, first that answers: `paperId` or arXiv id -> `s2_record`;
   `openalex_id` -> `openalex_record`; `core_id` -> `core_record`; a DOI ->
   `openalex_record(doi)`, then `s2_record("DOI:"+doi)`; a title ->
-  `title_search`. A `None` (definitive not-found) or a rejected request
+  `title_search`. A record fetched by the hint's DOI counts only when its
+  title is the hint's (`_near_title`): a database record can carry another
+  work's DOI, whose owner is not the pointed work. A `None` (definitive not-found) or a rejected request
   (HTTP 400, `LookupRejected`) moves to the next, and so does an unavailable
   source; nothing found is `no_match` (detail "rejected request (400)" when
   a source rejected it), but only when no source of the chain was
@@ -36,8 +38,9 @@ Per API candidate (the lookup policy):
   that search counts only when its first author is that surname, and its
   title may differ from the Title by small words ("and", "in", "of", ...).
 * Title-search hits: only hits whose title equals the hint's under
-  `title_key` (or differs by a subtitle) count; they rank by title, then year,
-  then first-author surname. The top hits must describe ONE work (same title
+  `title_key` (or differs by a subtitle) count, and none whose first-author
+  surname disagrees with the hint's; they rank by title, then year, then
+  first-author surname. The top hits must describe ONE work (same title
   key, no two different years, surnames, DOIs, or ids of one source), else
   the drop `insufficient_identity` "ambiguous title". Among them S2 is
   preferred, then OpenAlex, then CrossRef, then a hit with a DOI.
@@ -75,8 +78,10 @@ no lookup (web works, bad pointers) are re-read every call.
 **Keys and files.** Results carry no key. When every candidate is resolved,
 the works are assembled in pointer order (broaden rounds first, then the
 current file; first-seen pointer wins), grouped by the fetched work's
-identity (DOI, else the source's id, else title/year/surname), so two
-pointers to one work share a record, and a work kept through one pointer
+identity (the built DOI, never one only the hint named, else the source's
+id, else title/year/surname), so two pointers to one work share a record. Two
+records sharing a DOI whose titles and first authors both disagree
+(`bib_build.doi_names_two_works`) are two works and are not grouped, and a work kept through one pointer
 takes every pointer to it. Keys are `derive_key` within the domain; a web
 work's is `suffixed_key("web", url)`. Raw API records are written as
 single-record envelopes (`{"status", "source", "query", "results": [rec],
@@ -123,7 +128,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 10
+VERIFY_VERSION = 11
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -551,6 +556,11 @@ def choose_hit(hits: list, hint: dict, near: bool = False):
             continue
         y_rank = int(bool(hint.get("year")) and norm.get("year") == hint.get("year"))
         sur = _surname_of(norm)
+        if hint.get("author") and sur and not _same_surname(sur, hint["author"]):
+            # Another author's work of the same title: a sole exact-title hit
+            # by Nagel must not stand in for Williams's. The year only ranks:
+            # a pointer's year can be a reprint's.
+            continue
         s_rank = int(bool(hint.get("author")) and bool(sur) and _same_surname(sur, hint["author"]))
         scored.append(((t_rank, y_rank, s_rank), (source, rec, norm)))
     if not scored:
@@ -588,9 +598,14 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
     if hint.get("doi"):
         chain.append(("openalex", lambda: L.openalex_record(hint["doi"])))
         chain.append(("s2", lambda: L.s2_record("DOI:" + hint["doi"])))
+    # A record fetched by the source's own id is the pointed work. One fetched
+    # by the hint's DOI is that DOI's owner, which a database record can name
+    # wrongly (S2's Chen 2026 carrying Jiang 2025's DOI): it counts only when
+    # its title is the hint's; otherwise the title search decides.
+    by_doi = len(chain) - (2 if hint.get("doi") else 0)
     down: list[LookupUnavailable] = []
     rejected: list[LookupRejected] = []
-    for source, ask in chain:
+    for i, (source, ask) in enumerate(chain):
         try:
             rec = ask()
         except LookupUnavailable as exc:
@@ -600,6 +615,9 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
             rejected.append(exc)
             continue
         if isinstance(rec, dict) and rec:
+            if i >= by_doi and hint.get("title") and not _near_title(
+                    hint["title"], bib_build.normalize(source, rec).get("title") or ""):
+                continue
             return source, rec, None
     if hint.get("title"):
         skipped: list = []
@@ -772,11 +790,18 @@ def resolve_candidate(hint: dict, L) -> dict:
         res["detail"] = f"{detail}; the source's DOI {src['doi']} is not kept"
     _type, fields, _origin = _built(res)
     # A conflict's DOI is only its source record's own (`_built`).
-    id_doi = (cr.get("doi") if matched else None) or (fields.get("doi") if conflict else doi)
+    # A DOI only the hint named drives nothing: `_built` left it out, and by it
+    # another work's abstract could be found.
+    id_doi = (cr.get("doi") if matched else None) or fields.get("doi")
     text, where, outage = _abstract(source, raw, fields, id_doi, L)
     return {**res, "abstract": text, "abstract_source": where,
             "abstract_outage": outage,
             "identity": _identity(source, raw, src, id_doi, outcome)}
+
+
+def _near_title(a: str, b: str) -> bool:
+    """`_same_title`, or equal once small words are dropped."""
+    return _same_title(a, b) or (bool(_near_title_key(a)) and _near_title_key(a) == _near_title_key(b))
 
 
 def _same_title(a: str, b: str) -> bool:
@@ -945,13 +970,27 @@ def _envelope(source: str, query, rec: dict) -> dict:
             "count": 1, "errors": []}
 
 
+def _title_surname(res: dict) -> tuple[str, str]:
+    _type, fields, _origin = _built(res)
+    return (fields.get("title") or "",
+            first_author_surname(fields.get("author") or "", fields.get("editor") or "") or "")
+
+
 def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict, dict]:
     """(verified file object, {raw rel path: envelope}) from every result."""
     groups: dict[str, list] = {}
     order: list[str] = []
+    owner: dict[str, tuple[str, str]] = {}
     for pkey, pointer in pointers:
         res = results[pkey]
         ident = res["identity"]
+        if ident.startswith("doi:") and res["kind"] == "record":
+            work = _title_surname(res)
+            first = owner.setdefault(ident, work)
+            if bib_build.doi_names_two_works(first[0], first[1], work[0], work[1]):
+                # Two works share a DOI (a database record carrying another
+                # work's): each keeps its own group, never merged on it.
+                ident = "work:" + "|".join([title_key(work[0]), title_key(work[1])])
         if ident not in groups:
             groups[ident] = []
             order.append(ident)

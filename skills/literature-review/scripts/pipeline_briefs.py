@@ -51,7 +51,11 @@ BROADEN_NOTE = ("An earlier round of this domain kept fewer than five works. The
                 "adds this round to them, so search more widely within the domain's "
                 "focus (other search terms, sources and citation chains) and write a "
                 "new candidates file, slug file and report for this round. Never "
-                "rewrite or copy the earlier round's files.")
+                "rewrite or copy the earlier round's files. The earlier round's "
+                "candidates point into its search outputs and captures, so give "
+                "every search output and capture of this round a label that "
+                "starts with r2 (s2_N_r2q1.json, web-r2q1), never a label the "
+                "earlier round may have used.")
 SUPPORT_LINES_NOTE = ("An earlier attempt at this section did not list its "
                       "support lines. Its file was set aside, so write the "
                       "section again, and list one support line for every "
