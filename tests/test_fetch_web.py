@@ -426,6 +426,8 @@ def test_fetched_with_is_refused_without_stdin(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         fw.main()
     assert exc.value.code != 0
+    # The refusal's own message: an unknown flag also exits non-zero.
+    assert "--fetched-with is only valid with --stdin" in capsys.readouterr().err
     assert not (tmp_path / "intermediate_files").exists()
 
 

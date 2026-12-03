@@ -2032,3 +2032,34 @@ def test_only_an_entry_scoped_record_of_another_title_abstains(tmp_path):
     # (The pooled 2025/2026 year conflict still abstains, as before.)
     assert ledger["entries"]["chen2026supporting"].get("cleaning_abstained") != \
         "doi_names_another_title"
+
+
+def test_a_broad_dump_naming_another_title_for_the_doi_does_not_abstain(tmp_path):
+    """The discriminating half of the test above. That test keeps the S2
+    record of the work beside the dump, so the DOI lookup never returns the
+    other-title record and the `entry_scoped` condition is not reached (a
+    mutation that drops `api.get("entry_scoped")` from the guard stays green
+    there). Here the ONLY record of the DOI is a broad dump's, carrying
+    another title: it must be matched as before, not abstained on."""
+    json_dir = make_json_dir(tmp_path, {
+        "openalex_3_q1.json": {
+            "status": "success", "source": "openalex", "query": "offloading",
+            "results": [
+                {"openalex_id": "W1", "doi": "10.1/jiang", "title": JIANG_TITLE,
+                 "publication_year": 2026, "authors": [{"name": "Wei Chen"}]},
+                {"openalex_id": "W2", "doi": "10.1/other", "title": "Another",
+                 "publication_year": 2020, "authors": [{"name": "A B"}]}],
+            "count": 2, "errors": []},
+    })
+    bib = tmp_path / "literature-domain-3.bib"
+    bib.write_text("@article{chen2026supporting,\n  author = {Wei Chen},\n"
+                   f"  title = {{{CHEN_TITLE}}},\n  year = {{2026}},\n"
+                   "  doi = {10.1/jiang},\n  keywords = {offloading, High}\n}\n",
+                   encoding="utf-8")
+    result = clean_bibtex(bib, json_dir)
+    assert result["abstained_entries"] == 0
+    ledger = json.loads((tmp_path / "intermediate_files" / "json"
+                         / "cleaning_ledger-literature-domain-3.json").read_text(encoding="utf-8"))
+    rec = ledger["entries"]["chen2026supporting"]
+    assert rec.get("cleaning_abstained") is None
+    assert rec["api_matched"] is True
