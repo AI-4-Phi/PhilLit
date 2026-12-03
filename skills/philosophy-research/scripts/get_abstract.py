@@ -56,6 +56,7 @@ from rate_limiter import (
 # most often copy as text -- so this emitter goes through the shared unescaped
 # dumper too. output.dumps owns the ensure_ascii decision; see its docstring.
 import output
+from search_cache import cache_key, get_cache, put_cache
 
 SOURCE = "get_abstract"
 
@@ -496,6 +497,43 @@ def build_source_context(s2_api_key: Optional[str] = None) -> dict:
 
 
 def resolve_abstract(
+    doi: Optional[str] = None,
+    s2_id: Optional[str] = None,
+    title: Optional[str] = None,
+    author: Optional[str] = None,
+    year: Optional[int] = None,
+    s2_api_key: Optional[str] = None,
+    openalex_email: Optional[str] = None,
+    core_api_key: Optional[str] = None,
+    debug: bool = False,
+    accept=None,
+) -> tuple[Optional[str], Optional[str]]:
+    """`_resolve_abstract_live`, with a found abstract cached (search_cache,
+    7-day TTL) under the query's identifiers.
+
+    Verify and enrichment ask for the same works; without the cache, the bib
+    step re-fetched every abstract Verify had just fetched (12 minutes for a
+    200-entry domain), and a call-bound worker killed mid-enrichment started
+    the domain over with nothing kept. Only a found text is cached: "no
+    abstract" and outages are asked again. This is discovery, not
+    attestation: the evidence barrier's corroboration re-fetches each source
+    live through the probe functions, never through this cache.
+    """
+    key = cache_key("abstract", v=1, doi=doi, s2_id=s2_id, title=title, author=author,
+                    year=year, screened=accept is not None, core=bool(core_api_key))
+    hit = get_cache(key)
+    if isinstance(hit, list) and len(hit) == 2 and isinstance(hit[0], str) and hit[0]:
+        return hit[0], hit[1]
+    abstract, source = _resolve_abstract_live(
+        doi=doi, s2_id=s2_id, title=title, author=author, year=year,
+        s2_api_key=s2_api_key, openalex_email=openalex_email,
+        core_api_key=core_api_key, debug=debug, accept=accept)
+    if abstract:
+        put_cache(key, [abstract, source])
+    return abstract, source
+
+
+def _resolve_abstract_live(
     doi: Optional[str] = None,
     s2_id: Optional[str] = None,
     title: Optional[str] = None,
