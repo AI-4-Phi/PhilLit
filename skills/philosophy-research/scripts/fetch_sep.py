@@ -146,6 +146,20 @@ def parse_bibliography_entry(raw_text: str) -> tuple[Optional[dict], str]:
     # before it is the author list, everything after is title + publisher.
     fields = [f.strip() for f in raw_text.split(',')]
     year_at = _find_year_field(fields)
+    # The text after the year, as written: a quoted title is read from it
+    # whole, commas included ("1,000 Arguments" stays intact).
+    rest = (raw_text.split(',', year_at + 1)[-1].strip()
+            if year_at is not None and year_at + 1 < len(fields) else '')
+    if year_at is not None and year_at > 0 and raw_text.endswith('.') \
+            and rest[:1] in _QUOTES:
+        # A title that opens with a quote must close cleanly with a
+        # publisher after it; a half-quoted fragment ("“Trust") is never a
+        # high-confidence title. "“What Is Knowledge?” Nous 49: 1–20." has
+        # no comma after the year's field, so this is tried first.
+        quoted = _quoted_title(rest)
+        if quoted is None:
+            return _partial_or_unparseable(raw_text)
+        return _standard_parse(', '.join(fields[:year_at]), fields[year_at], *quoted)
     # A year at position 0 leaves no author, and fewer than two fields after
     # the year leaves no title/publisher pair -- neither is the standard form.
     if year_at is not None and 0 < year_at < len(fields) - 2 and raw_text.endswith('.'):
@@ -155,9 +169,6 @@ def parse_bibliography_entry(raw_text: str) -> tuple[Optional[dict], str]:
         # entry's trailing period removed (the old regex's `(.+)\.$`).
         title = fields[year_at + 1].strip('\'"')
         publisher = ', '.join(fields[year_at + 2:]).rstrip('.').strip()
-        quoted = _quoted_title(', '.join(fields[year_at + 1:]))
-        if quoted is not None:
-            title, publisher = quoted
         if not title:
             # "Author, 1999, , Publisher." -- an empty title field is not a
             # standard-form parse. Emitting it at "high" confidence would
@@ -167,17 +178,22 @@ def parse_bibliography_entry(raw_text: str) -> tuple[Optional[dict], str]:
             # returned title=" " at "high". Both reviews assumed it fell
             # through here; it did not. This is a deliberate improvement.
             return _partial_or_unparseable(raw_text)
-        parsed = {
-            "authors": [a.strip() for a in re.split(r'\s+and\s+', authors_str)],
-            "year": year,
-            "title": title,
-            "publisher": publisher,
-        }
-        if _EDITOR_RE.search(authors_str):
-            parsed["is_edited"] = True
-        return parsed, "high"
+        return _standard_parse(authors_str, year, title, publisher)
 
     return _partial_or_unparseable(raw_text)
+
+
+def _standard_parse(authors_str: str, year: str, title: str,
+                    publisher: str) -> tuple[dict, str]:
+    parsed = {
+        "authors": [a.strip() for a in re.split(r'\s+and\s+', authors_str)],
+        "year": year,
+        "title": title,
+        "publisher": publisher,
+    }
+    if _EDITOR_RE.search(authors_str):
+        parsed["is_edited"] = True
+    return parsed, "high"
 
 
 # SEP quotes an article's title: “Title,” Journal. A comma inside the quotes
@@ -188,22 +204,61 @@ _QUOTES = {"“": "”", '"': '"'}
 
 def _quoted_title(rest: str) -> Optional[tuple[str, str]]:
     """(title, publisher) when `rest` (the text after the year) opens with a
-    quoted title that closes; else None, and the comma split stands."""
-    close = _QUOTES.get(rest[:1])
+    quoted title that closes cleanly, else None.
+
+    Curly quotes nest (“On “Knowledge” and Belief,”); a straight quote
+    closes only where no letter or digit follows it. The quote must end the
+    title: punctuation just inside it (“Title,” / “Title?”) or just after it
+    (“Title”, Journal). So “Trust” and Distrust, Journal. is None, never the
+    title "Trust". A publisher must follow."""
+    opening = rest[:1]
+    close = _QUOTES.get(opening)
     if close is None:
         return None
-    end = rest.find(close, 1)
+    end = -1
+    if opening == close:
+        i = rest.find(close, 1)
+        while i >= 0:
+            if i + 1 >= len(rest) or not rest[i + 1].isalnum():
+                end = i
+                break
+            i = rest.find(close, i + 1)
+    else:
+        depth = 0
+        for i, ch in enumerate(rest):
+            if ch == opening:
+                depth += 1
+            elif ch == close:
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
     if end < 0:
         return None
-    title = " ".join(rest[1:end].split()).rstrip(",.").strip()
-    publisher = " ".join(rest[end + 1:].split()).lstrip(",. ").rstrip(".").strip()
+    inner = " ".join(rest[1:end].split())
+    after = " ".join(rest[end + 1:].split())
+    if not (inner[-1:] in (",", ".", "?", "!") or after[:1] in (",", ".", ";", ":")):
+        return None
+    title = inner.rstrip(",.").strip()
+    publisher = after.lstrip(",.;: ").rstrip(".").strip()
     if not title or not publisher:
         return None
     return title, publisher
 
 
-# SEP's "same author(s) as the line above": three en dashes ("–––").
-_DITTO_RE = re.compile(r"^[-‒–—―]{2,}$")
+# SEP's "same author(s) as the line above": three en dashes ("–––"), also
+# with an editor mark ("––– (ed.)", "––– ed.").
+_DITTO_RE = re.compile(r"^[-‒–—―]{2,}(?:\s*\(eds?\.?\)|,?\s+eds?\.?)?$")
+
+
+def _line_authors(raw_text: str) -> list:
+    """The authors before a line's first year field ("Goldman, Alvin, 1999,
+    ..."), for a line that does not parse in full; [] when it has none."""
+    fields = [f.strip() for f in raw_text.strip()[:_MAX_ENTRY_CHARS].split(',')]
+    year_at = _find_year_field(fields)
+    if not year_at:
+        return []
+    return [a.strip() for a in re.split(r'\s+and\s+', ', '.join(fields[:year_at])) if a.strip()]
 
 
 def _partial_or_unparseable(raw_text: str) -> tuple[Optional[dict], str]:
@@ -299,16 +354,28 @@ def extract_bibliography(soup: BeautifulSoup) -> list[dict]:
         return []
 
     entries = []
-    previous_authors: list = []
+    # The authors a dash stands for: those of the last line that names its
+    # own, read before that line's year even when the line does not parse in
+    # full (many end in a DOI, not a period). A line with no readable author
+    # resets them, since the dash below it could stand for that line's
+    # author. A dash line keeps them ("–––, 2001" after "––– and Whitcomb,
+    # 1999" is still the first person).
+    base: list = []
     for li in bib_section.find_all("li"):
         raw = li.get_text(separator=" ", strip=True)
         parsed, confidence = parse_bibliography_entry(raw)
-        if parsed and parsed.get("authors"):
-            if all(_DITTO_RE.match(a) for a in parsed["authors"]):
-                # The dash names the authors of the line above; with no such
-                # line, no author (never the dash as a name).
-                parsed["authors"] = list(previous_authors)
-            previous_authors = parsed["authors"]
+        authors = (parsed or {}).get("authors") or _line_authors(raw)
+        if not authors:
+            base = []
+        elif _DITTO_RE.match(authors[0]):
+            if parsed and parsed.get("authors"):
+                # The dash takes the first author's place; co-authors stay.
+                # With nothing to stand for, no author, and never "high".
+                parsed["authors"] = list(base) + parsed["authors"][1:]
+                if not base:
+                    confidence = "low"
+        else:
+            base = authors
         entries.append({"raw": raw, "parsed": parsed, "confidence": confidence})
 
     return entries

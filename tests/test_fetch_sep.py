@@ -874,12 +874,35 @@ def test_a_quoted_title_without_a_comma_loses_its_quotes():
     assert parsed["publisher"].startswith("in Shannon Sullivan & Nancy Tuana, eds.")
 
 
-def test_an_unclosed_quote_keeps_the_comma_split():
+@pytest.mark.parametrize("raw", [
+    "Smith, Jane, 2001, “Broken, Title Here, Publisher.",          # unclosed
+    "Smith, Jane, 2001, “Trust” and Distrust, Journal.",           # quote ends no title
+    "Smith, Jane, 2001, “Trust, Reasons, and Evidence”.",          # no publisher
+    "Smith, Jane, 2001, “”, Publisher.",                           # empty title
+    'Smith, Jane, 2015, "On "Knowledge and Belief, Mind 124: 1-20.',  # straight, broken
+])
+def test_a_malformed_quoted_title_is_never_a_high_confidence_title(raw):
     import fetch_sep
-    raw = "Smith, Jane, 2001, “Broken, Title Here, Publisher."
+    parsed, confidence = fetch_sep.parse_bibliography_entry(raw)
+    assert confidence != "high"
+
+
+@pytest.mark.parametrize("raw,title,publisher", [
+    ("Smith, Jane, 2015, “What Is Knowledge?” Nous 49(1): 1–20.",
+     "What Is Knowledge?", "Nous 49(1): 1–20"),
+    ("Smith, Jane, 2015, “On “Knowledge” and Belief,” Mind 124: 1–20.",
+     "On “Knowledge” and Belief", "Mind 124: 1–20"),
+    ('Smith, Jane, 2015, "Belief, Trust, and Doubt," Mind 124: 1-20.',
+     "Belief, Trust, and Doubt", "Mind 124: 1-20"),
+    ("Smith, Jane, 2015, “1,000 Arguments”, Mind 124: 1–20.",
+     "1,000 Arguments", "Mind 124: 1–20"),
+    ("Smith, Jane, 2015, “On ‘Knowing’, Again,” Mind.", "On ‘Knowing’, Again", "Mind"),
+])
+def test_quoted_title_shapes(raw, title, publisher):
+    import fetch_sep
     parsed, confidence = fetch_sep.parse_bibliography_entry(raw)
     assert confidence == "high"
-    assert parsed["title"] == "“Broken"
+    assert (parsed["title"], parsed["publisher"]) == (title, publisher)
 
 
 def test_the_ditto_author_takes_the_previous_entrys_authors():
@@ -903,3 +926,56 @@ def test_a_ditto_author_with_no_previous_entry_has_no_author():
             "Race and Epistemologies of Ignorance, Albany: SUNY Press.</li></ul></div>")
     bib = fetch_sep.extract_bibliography(BeautifulSoup(html, "lxml"))
     assert bib[0]["parsed"]["authors"] == []
+
+
+def _bib(*lines):
+    import fetch_sep
+    html = "<div id='bibliography'><ul>" + "".join(f"<li>{x}</li>" for x in lines) + "</ul></div>"
+    return fetch_sep.extract_bibliography(BeautifulSoup(html, "lxml"))
+
+
+def test_a_ditto_after_an_unreadable_line_does_not_take_an_earlier_author():
+    bib = _bib("Smith, Jane, 2001, First Work, Press.",
+               "Jones, Anne, 2002a, Second Work, Press",          # unparseable
+               "–––, 2003, “Trust,” Journal.")
+    assert bib[1]["parsed"] is None
+    assert bib[2]["parsed"]["authors"] == [] and bib[2]["confidence"] == "low"
+
+
+def test_consecutive_dittos_and_co_authored_or_edited_dittos():
+    bib = _bib("Goldman, Alvin, 1999, Knowledge in a Social World, Oxford: OUP.",
+               "–––, 2001, “Experts,” Philosophy and Phenomenological Research.",
+               "––– and Dennis Whitcomb (eds.), 2011, Social Epistemology, Oxford: OUP.",
+               "––– ed., 2014, Essays in Collective Epistemology, Oxford: OUP.",
+               "–––, 2016, “Justified Group Belief,” Philosophical Review.")
+    authors = [b["parsed"]["authors"] for b in bib]
+    assert authors[1] == ["Goldman, Alvin"]
+    assert authors[2] == ["Goldman, Alvin", "Dennis Whitcomb (eds.)"]
+    assert authors[3] == ["Goldman, Alvin"]
+    assert authors[4] == ["Goldman, Alvin"]
+    assert all(b["confidence"] == "high" for b in bib)
+
+
+def test_the_cache_key_carries_the_parser_version(monkeypatch):
+    import fetch_sep
+    seen = {}
+
+    def fake_get(key):
+        seen["key"] = key
+        return {"cached": True}
+    monkeypatch.setattr(fetch_sep, "get_cache", fake_get)
+    assert fetch_sep.fetch_sep_article("trust", None, None) == {"cached": True}
+    assert seen["key"] == fetch_sep.cache_key(source="sep_fetch", entry="trust",
+                                              parser=fetch_sep.SEP_PARSER_VERSION)
+    assert seen["key"] != fetch_sep.cache_key(source="sep_fetch", entry="trust")
+
+
+def test_a_ditto_after_a_line_ending_in_a_doi_takes_that_line_s_author():
+    bib = _bib("Fricker, Miranda, 2007, Epistemic Injustice, Oxford: OUP.",
+               "Goldman, Alvin, 1999, Knowledge in a Social World, Oxford: OUP. "
+               "doi:10.1093/0198238207.001.0001",
+               "–––, 2001, “Experts: Which Ones Should You Trust?,” Philosophy and "
+               "Phenomenological Research, 63(1): 85–110.")
+    assert bib[1]["parsed"] is None
+    assert bib[2]["parsed"]["authors"] == ["Goldman, Alvin"]
+    assert bib[2]["confidence"] == "high"

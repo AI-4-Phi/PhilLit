@@ -438,10 +438,17 @@ def api_hint(workdir: Path, pointer: dict) -> tuple[dict | None, str | None]:
     hint = _hint_from_record(rec)
     if not any(hint.get(k) for k in ("paperId", "arxiv", "openalex_id", "core_id", "doi", "title")):
         return None, "the pointed record names no identifier and no title"
+    if data.get("source") == PHILPAPERS_SOURCE:
+        # Only a PhilPapers hit gets the "Name, Title" retry (`_fetch_source`).
+        hint["philpapers"] = True
     return hint, None
 
 
 # ------------------------------------------------------------- the lookups
+
+
+# The search envelope's source of a PhilPapers hit (brave_search.PHILPAPERS_CONFIG).
+PHILPAPERS_SOURCE = "philpapers_via_brave"
 
 
 def _surname_of(norm: dict) -> str:
@@ -508,16 +515,35 @@ def _name_title(title: str) -> tuple[str, str] | None:
     return (split[0], surname) if surname else None
 
 
+def _surnames(norm: dict) -> list[str]:
+    """Every author's surname, or the editors' when the record has no
+    author (an edited volume; as `_surname_of` falls back)."""
+    names = norm.get("authors") or norm.get("editors") or []
+    out = [first_author_surname(n, "") for n in names if isinstance(n, str)]
+    return [s for s in out if s]
+
+
+def _shared_names(norm: dict, surnames) -> int:
+    """How many of `surnames` are among the record's authors (`_surnames`).
+    PhilPapers can list the authors in another order than the record
+    (measured: Matheson & Joly Chock, Joly Chock first in OpenAlex) or a
+    name reversed ("Carel Havi" for Havi Carel, whose co-author Kidd the
+    record shares)."""
+    record = _surnames(norm)
+    return sum(1 for s in surnames if any(_same_surname(r, s) for r in record))
+
+
 def _shares_author(norm: dict, surnames) -> bool:
-    """Does any author of the record have one of `surnames`? PhilPapers can
-    list the authors in another order than the record (measured: Matheson &
-    Joly Chock, Joly Chock first in OpenAlex) or a name reversed ("Carel
-    Havi" for Havi Carel, whose co-author Kidd the record shares)."""
-    for name in norm.get("authors") or []:
-        sur = first_author_surname(name, "") if isinstance(name, str) else None
-        if sur and any(_same_surname(sur, s) for s in surnames):
-            return True
-    return False
+    return _shared_names(norm, surnames) > 0
+
+
+def _same_people(na: dict, nb: dict) -> bool:
+    """Do two records name the same people, in any order? Each surname of
+    one is among the other's, both ways."""
+    sa, sb = _surnames(na), _surnames(nb)
+    return bool(sa) and bool(sb) and \
+        all(any(_same_surname(x, y) for y in sb) for x in sa) and \
+        all(any(_same_surname(y, x) for x in sa) for y in sb)
 
 
 def _source_id(source: str, raw: dict) -> str | None:
@@ -531,18 +557,18 @@ def _source_id(source: str, raw: dict) -> str | None:
 def _one_work(a: tuple, b: tuple, any_author: bool = False) -> bool:
     """Do two title-search hits describe one work? With `any_author` (the
     "Name, Title" retry), two first authors that differ are one work when
-    the records share an author (author order differs between sources)."""
+    the records name the same people in another order (`_same_people`); a
+    shared co-author alone is not enough (a solo paper and a co-authored one
+    of one title are two works)."""
     (sa, ra, na), (sb, rb, nb) = a, b
     if title_key(na.get("title") or "") != title_key(nb.get("title") or ""):
         return False
     if na.get("year") and nb.get("year") and na["year"] != nb["year"]:
         return False
     su_a, su_b = _surname_of(na), _surname_of(nb)
-    if su_a and su_b and not _same_surname(su_a, su_b):
-        others = [first_author_surname(n, "") for n in nb.get("authors") or []
-                  if isinstance(n, str)]
-        if not (any_author and _shares_author(na, [s for s in others if s])):
-            return False
+    if su_a and su_b and not _same_surname(su_a, su_b) \
+            and not (any_author and _same_people(na, nb)):
+        return False
     if na.get("doi") and nb.get("doi") and na["doi"] != nb["doi"]:
         return False
     if sa == sb:
@@ -568,8 +594,25 @@ def _near_title_key(title: str) -> tuple:
 # phillit-service run 8aee228e74da405c): a chapter number ("14 On Silence:
 # Student Refrainment from Speech") and a trailing parenthetical
 # ("Testimonial Injustice Without Credibility Deficit (or Excess)").
-_LEADING_NUMBER = re.compile(r"^\d+\s+(?=\S)")
-_TRAILING_PAREN = re.compile(r"\s*\([^()]*\)\s*$")
+# A chapter number has one or two digits: "2019 Presidential Address" keeps
+# its year. A parenthetical that names another genre or part ("(Erratum)",
+# "(Book Review)", "(Reply to Critics)", "(Part II)") marks another work by
+# the same people and is never dropped.
+_LEADING_NUMBER = re.compile(r"^\d{1,2}\s+(?=\S)")
+_TRAILING_PAREN = re.compile(r"\s*\(([^()]*)\)\s*$")
+_OTHER_WORK = re.compile(
+    r"\b(?:review|reviews|reviewed|erratum|errata|corrigendum|corrigenda|retraction|"
+    r"retracted|reply|replies|response|responses|rejoinder|pr[eé]cis|comments?|"
+    r"commentary|discussion|symposium|abstract|summary|introduction|preface|"
+    r"part|vol|volume|chapter|edition|ed|revised|translation|translated|"
+    r"[ivxlc]+|\d+)\b", re.IGNORECASE)
+
+
+def _drop_paren(title: str) -> str:
+    m = _TRAILING_PAREN.search(title)
+    if m is None or _OTHER_WORK.search(m.group(1)):
+        return title
+    return title[:m.start()]
 
 
 def _retry_title_match(record_title: str, want: str) -> bool:
@@ -580,8 +623,7 @@ def _retry_title_match(record_title: str, want: str) -> bool:
     if not w:
         return False
     plain = _LEADING_NUMBER.sub("", record_title)
-    forms = (record_title, plain, _TRAILING_PAREN.sub("", record_title),
-             _TRAILING_PAREN.sub("", plain))
+    forms = (record_title, plain, _drop_paren(record_title), _drop_paren(plain))
     return any(_near_title_key(f) == w for f in forms)
 
 
@@ -613,9 +655,11 @@ def choose_hit(hits: list, hint: dict, near: bool = False):
         y_rank = int(bool(hint.get("year")) and norm.get("year") == hint.get("year"))
         sur = _surname_of(norm)
         if near and hint.get("names"):
-            if not _shares_author(norm, hint["names"]):
+            shared = _shared_names(norm, hint["names"])
+            if not shared:
                 continue
-            scored.append(((t_rank, y_rank, 1), (source, rec, norm)))
+            # A hit that names more of the PhilPapers authors ranks higher.
+            scored.append(((t_rank, y_rank, shared), (source, rec, norm)))
             continue
         if _latin(hint.get("author")) and _latin(sur) and not _same_surname(sur, hint["author"]):
             # Another author's work of the same title: a sole exact-title hit
@@ -687,7 +731,8 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
         chosen, why = choose_hit(hits or [], hint)
         if chosen is not None:
             return chosen[0], chosen[1], None
-        split = _name_list(hint["title"]) if why[0] == "no_match" else None
+        split = (_name_list(hint["title"])
+                 if why[0] == "no_match" and hint.get("philpapers") else None)
         names = [s for s in (first_author_surname(n, "") for n in split[1]) if s] \
             if split is not None else []
         if names and not (down or skipped):
@@ -700,6 +745,7 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
             hits = [(src, rec) for src, rec in hits or [] if isinstance(rec, dict)
                     and src in _SOURCE_PREF
                     and _shares_author(bib_build.normalize(src, rec), names)]
+            # (choose_hit checks the shared author again, for a direct caller.)
             chosen, alt_why = choose_hit(hits, alt, near=True)
             if chosen is not None:
                 return chosen[0], chosen[1], None

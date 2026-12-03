@@ -132,9 +132,9 @@ def workdir(tmp_path):
     return w
 
 
-def search_file(w, name, records):
+def search_file(w, name, records, source="x"):
     rel = f"{J}/{name}"
-    (w / rel).write_text(json.dumps({"status": "success", "source": "x", "query": "q",
+    (w / rel).write_text(json.dumps({"status": "success", "source": source, "query": "q",
                                      "results": records, "count": len(records),
                                      "errors": []}), encoding="utf-8")
     return rel
@@ -1126,7 +1126,8 @@ def test_el_kassar_title_hit_ranks_by_the_folded_surname():
 def _philpapers(workdir, title):
     f = search_file(workdir, "philpapers_1_q1.json", [
         {"title": title, "url": "https://philpapers.org/rec/TANEAA-3",
-         "philpapers_id": "TANEAA", "snippet": "This chapter argues ...", "page_age": None}])
+         "philpapers_id": "TANEAA", "snippet": "This chapter argues ...", "page_age": None}],
+        source="philpapers_via_brave")
     candidates(workdir, [ptr(f, 0, "philpapers")])
 
 
@@ -1284,11 +1285,67 @@ def test_philpapers_retry_accepts_a_hit_that_lists_another_named_author_first(wo
 def test_philpapers_retry_two_sources_in_another_author_order_are_one_work(workdir):
     _philpapers(workdir, MATHESON)
     doi = "10.1/sil"
-    hits = [("crossref", cr(MATHESON_T, 2020, family="Matheson", given="Jonathan", doi=doi)),
+    hits = [("s2", s2("S1", MATHESON_T, 2020, doi=doi, venue=None,
+                      authors=("Jonathan Matheson", "Valerie Chock"))),
             ("openalex", oa("W1", MATHESON_T, 2020, doi=doi, venue=None,
-                            authors=("Valerie Joly Chock", "Jonathan Matheson")))]
+                            authors=("Valerie Chock", "Jonathan Matheson")))]
     run(workdir, Fake(hits={MATHESON_T: hits}))
-    assert one_record(workdir)["outcome"] != "insufficient_identity"
+    rec = one_record(workdir)
+    assert rec["fields"]["title"] == MATHESON_T
+    assert rec["fields"]["author"].startswith("Jonathan Matheson")       # s2 preferred
+
+
+def _solo_and_co_authored():
+    return [("s2", s2("S1", MATHESON_T, 2020, venue=None, authors=("Jonathan Matheson",))),
+            ("openalex", oa("W1", MATHESON_T, 2020, venue=None,
+                            authors=("Valerie Chock", "Jonathan Matheson")))]
+
+
+def test_philpapers_retry_prefers_the_record_that_names_both_authors(workdir):
+    _philpapers(workdir, MATHESON)
+    run(workdir, Fake(hits={MATHESON_T: _solo_and_co_authored()}))
+    assert one_record(workdir)["fields"]["author"].startswith("Valerie Chock")
+
+
+def test_philpapers_retry_a_solo_and_a_co_authored_record_are_two_works(workdir):
+    # One PhilPapers name: both records share it, so they rank equal and
+    # are not the same people.
+    _philpapers(workdir, f"Jonathan Matheson, {MATHESON_T}")
+    run(workdir, Fake(hits={MATHESON_T: _solo_and_co_authored()}))
+    assert one_drop(workdir)["outcome"] == "insufficient_identity"
+
+
+def test_a_name_title_retry_needs_a_philpapers_hit(workdir):
+    f = search_file(workdir, "s2_1_q1.json", [
+        {"paperId": None, "title": MATHESON, "year": None, "authors": [], "doi": None}])
+    candidates(workdir, [ptr(f, 0)])
+    hit = oa("W1", MATHESON_T, 2020, authors=("Jonathan Matheson",), venue=None)
+    fake = Fake(hits={MATHESON_T: [("openalex", hit)]})
+    run(workdir, fake)
+    assert one_drop(workdir)["outcome"] == "no_match"
+    assert [c for c in fake.calls if c[0] == "title_search"] == [("title_search", MATHESON)]
+
+
+def test_the_retry_searches_by_the_first_name_and_ranks_more_shared_names_higher():
+    hint = {"title": MATHESON_T, "author": "Matheson", "names": ["Matheson", "Chock"]}
+    one = ("openalex", oa("W1", MATHESON_T, 2020, authors=("Jonathan Matheson", "Ann Lee")))
+    two = ("openalex", oa("W2", MATHESON_T, 2020, authors=("Valerie Chock", "Jonathan Matheson")))
+    assert rv.choose_hit([one, two], hint, near=True)[0] == two
+
+
+def test_choose_hit_in_the_retry_refuses_a_hit_without_a_named_author():
+    hit = ("openalex", oa("W1", MATHESON_T, 2020, authors=("Jane Smith",)))
+    hint = {"title": MATHESON_T, "author": "Matheson", "names": ["Matheson", "Chock"]}
+    assert rv.choose_hit([hit], hint, near=True)[0] is None
+
+
+def test_the_retry_falls_back_to_editors_for_an_edited_volume(workdir):
+    _philpapers(workdir, "Jonathan Matheson & Kirk Lougheed (eds.), Epistemic Autonomy")
+    hit = cr("Epistemic Autonomy", 2021, family=None, doi="10.4324/ea", kind="book")
+    hit["editors"] = [{"family": "Matheson", "given": "Jonathan"},
+                      {"family": "Lougheed", "given": "Kirk"}]
+    run(workdir, Fake(hits={"Epistemic Autonomy": [("crossref", hit)]}))
+    assert one_record(workdir)["fields"]["title"] == "Epistemic Autonomy"
 
 
 def test_philpapers_retry_accepts_a_reversed_name_through_the_co_author(workdir):
@@ -1321,7 +1378,8 @@ def test_philpapers_retry_ignores_a_chapter_number_on_the_record_title(workdir):
     hit = oa("W1", "14 On Silence: Student Refrainment from Speech", 2021,
              authors=("Shannon Dea",), venue=None)
     run(workdir, Fake(hits={"On Silence: Student Refrainment From Speech": [("openalex", hit)]}))
-    assert one_record(workdir)["outcome"] != "insufficient_identity"
+    # Accepted residual: the record's title keeps its chapter number.
+    assert one_record(workdir)["fields"]["title"] == "14 On Silence: Student Refrainment from Speech"
 
 
 def test_philpapers_retry_accepts_a_trailing_parenthetical_on_the_record_title(workdir):
@@ -1336,13 +1394,29 @@ def test_philpapers_retry_accepts_a_trailing_parenthetical_on_the_record_title(w
 
 @pytest.mark.parametrize("record_title", [
     "14 On Silence: Student Refrainment from Speech",
-    "On Silence: Student Refrainment from Speech (Revised)",
+    "On Silence: Student Refrainment from Speech (and Its Uses)",
+    "3 On Silence: Student Refrainment from Speech (and Its Uses)",
 ])
 def test_the_chapter_number_and_parenthetical_count_only_in_the_retry(record_title):
     hit = ("s2", s2("D1", record_title, 2021, authors=("Shannon Dea",)))
     hint = {"title": "On Silence: Student Refrainment From Speech", "author": "Dea"}
     assert rv.choose_hit([hit], hint)[0] is None
     assert rv.choose_hit([hit], {**hint, "names": ["Dea"]}, near=True)[0] == hit
+
+
+@pytest.mark.parametrize("record_title", [
+    "On Silence: Student Refrainment from Speech (Erratum)",
+    "On Silence: Student Refrainment from Speech (Book Review)",
+    "On Silence: Student Refrainment from Speech (Reply to Critics)",
+    "On Silence: Student Refrainment from Speech (Part II)",
+    "On Silence: Student Refrainment from Speech (2nd edition)",
+    "2019 On Silence: Student Refrainment from Speech",          # a year, not a chapter
+])
+def test_another_work_s_marks_are_never_dropped(record_title):
+    hit = ("s2", s2("D1", record_title, 2021, authors=("Shannon Dea",)))
+    hint = {"title": "On Silence: Student Refrainment From Speech", "author": "Dea",
+            "names": ["Dea"]}
+    assert rv.choose_hit([hit], hint, near=True)[0] is None
 
 
 def test_a_parenthetical_does_not_cover_another_content_word():
