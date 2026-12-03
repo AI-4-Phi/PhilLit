@@ -1265,8 +1265,8 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
     assert ("crossref_by_doi", "10.1/alias") in fake.calls
 
 
-def test_verify_version_is_8():
-    assert rv.VERIFY_VERSION == 14
+def test_verify_version_is_current():
+    assert rv.VERIFY_VERSION == 15
 
 
 # The "Name, Title" retry after phillit-service run 8aee228e74da405c: four
@@ -1319,6 +1319,31 @@ def test_philpapers_retry_a_solo_and_a_co_authored_record_are_two_works(workdir,
     drop = one_drop(workdir)
     assert drop["outcome"] == "insufficient_identity"
     assert f"retried {MATHESON_T!r} by Matheson" in drop["detail"]
+
+
+def test_same_people_folds_compound_surnames():
+    # PL-80: CrossRef's family "Joly Chock" is OpenAlex's last word "Chock".
+    oa = {"authors": ["Rebecca Joly Chock", "Jonathan Matheson"]}
+    cr = {"authors": ["Matheson, Jonathan", "Joly Chock, Rebecca"]}
+    assert rv._same_people(oa, cr) and rv._same_people(cr, oa)
+
+
+def test_one_work_folds_compound_first_author():
+    t = "Epistemic Trespassing and Expertise"
+    a = ("s2", {"paperId": "p1"}, {"title": t, "year": "2023",
+                                   "authors": ["Rebecca Joly Chock"]})
+    b = ("openalex", {"openalex_id": "W1"}, {"title": t, "year": "2023",
+                                              "authors": ["Joly Chock, Rebecca"]})
+    assert rv._one_work(a, b)
+
+
+def test_owns_doi_compound_surname_and_author_order():
+    t = "Epistemic Trespassing and Expertise"
+    cr = {"title": t, "authors": ["Matheson, Jonathan", "Joly Chock, Rebecca"]}
+    assert rv._owns_doi({"title": t, "authors": ["Rebecca Joly Chock", "Jonathan Matheson"]}, cr)
+    assert rv._owns_doi({"title": t, "authors": ["Kristin Rose"]},
+                        {"title": t, "authors": ["Gonzales Rose, Kristin"]})
+    assert not rv._owns_doi({"title": t, "authors": ["Ann Lee", "Bob Smith"]}, cr)
 
 
 def test_repeated_surnames_pair_off_one_to_one():

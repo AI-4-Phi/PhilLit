@@ -592,18 +592,21 @@ def same_work_year(year) -> str:
     return m.group(1) if m else ""
 
 
-_SUBTITLE_MARK_RE = re.compile(r"[:?.]")
+# A subtitle starts at `:`, `?`, `.`, an em dash, or two or three hyphens
+# (S2 writes an em dash as "--"; PL-80) unless they stand between digits, a
+# BibTeX range ("1900--1950").
+SUBTITLE_MARK_RE = re.compile("[:?.\u2014]|(?<![0-9])-{2,3}(?![0-9])")
 
 
 def main_title_key(title: str) -> str:
     """`title_key` of the title before its subtitle: the raw title cut at its
-    first `:`, `?` or `.` when that head keys to at least two words, else
-    the whole title's `title_key`. The boundary and the two-word gate are
-    `fulltext.title_phrase_cut`'s, the rule-A cut the full-text identity
+    first `SUBTITLE_MARK_RE` mark when that head keys to at least two words,
+    else the whole title's `title_key`. The boundary and the two-word gate
+    are `fulltext.title_phrase_cut`'s, the rule-A cut the full-text identity
     check was measured with, so "differs only by a subtitle" means one
     thing to the year-letter pass and to the full-text tier. Needs the RAW
     title: `title_key` folds the marks away, so a key cannot be cut."""
-    head = _SUBTITLE_MARK_RE.split(title or "", maxsplit=1)[0]
+    head = SUBTITLE_MARK_RE.split(title or "", maxsplit=1)[0]
     head_key = title_key(head)
     return head_key if len(head_key.split()) >= 2 else title_key(title or "")
 

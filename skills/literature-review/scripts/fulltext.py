@@ -104,7 +104,8 @@ from typing import Mapping, Optional
 _hook_dir = str(Path(__file__).resolve().parent.parent.parent.parent / "hooks")
 sys.path.insert(0, _hook_dir)
 from bib_identity import (  # noqa: E402
-    DOI_SHAPE, first_author_surname, main_title_key, normalize_doi, same_work_key, same_work_year,
+    DOI_SHAPE, SUBTITLE_MARK_RE, first_author_surname, main_title_key, normalize_doi, same_work_key,
+    same_work_year,
     split_author_list, subtitle_variant_keys, title_key)
 
 sys.path.remove(_hook_dir)
@@ -257,9 +258,10 @@ def title_phrase(title: str) -> str:
 
 
 def title_phrase_cut(title: str) -> str:
-    """Rule-A phrase: the title cut at its first `:`, `?` or `.` when that
-    part folds to at least 2 words, then the first 6 folded words."""
-    head = re.split(r"[:?.]", title or "")[0]
+    """Rule-A phrase: the title cut at its first subtitle mark
+    (`SUBTITLE_MARK_RE`) when that part folds to at least 2 words, then the
+    first 6 folded words."""
+    head = SUBTITLE_MARK_RE.split(title or "", maxsplit=1)[0]
     base = head if len(fold(head).split()) >= 2 else (title or "")
     return " ".join(fold(base).split()[:6])
 

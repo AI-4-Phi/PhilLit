@@ -585,6 +585,20 @@ class TestSubtitleVariants:
         assert bi.titles_differ_by_subtitle(short, long_)
         assert bi.titles_differ_by_subtitle(long_, short)
 
+    def test_double_hyphen_and_em_dash_mark_a_subtitle(self):
+        # PL-80: S2 renders an em dash as "--".
+        short = "Fault and No-Fault Responsibility for Implicit Prejudice"
+        assert bi.titles_differ_by_subtitle(short, short + "--A Space for Agent-regret")
+        assert bi.titles_differ_by_subtitle(short, short + " -- A Space for Agent-regret")
+        assert bi.titles_differ_by_subtitle(short, short + "—A Space for Agent-regret")
+        assert bi.titles_differ_by_subtitle(short, short + "---A Space for Agent-regret")
+
+    def test_double_hyphen_between_digits_is_a_range_not_a_subtitle(self):
+        assert not bi.titles_differ_by_subtitle("Analytic Philosophy 1900",
+                                                "Analytic Philosophy 1900--1950")
+        assert bi.main_title_key("Analytic Philosophy 1900--1950") == \
+            bi.title_key("Analytic Philosophy 1900--1950")
+
     def test_equal_titles_are_not_a_subtitle_pair(self):
         assert not bi.titles_differ_by_subtitle("A Title Here", "A Title: Here")
 

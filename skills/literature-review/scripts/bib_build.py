@@ -61,6 +61,11 @@ year has a version-of-record basis. CrossRef titles and containers are read with
 tags stripped and entities decoded (a double-escaped no-break space too).
 Surnames agree under `_same_surname`, which also folds one name written two
 ways (`El Kassar` / `Kassar`, `Al-Anezi` / `Alanezi`, `Mızrak` / `Mizrak`).
+With titles equal under `title_key`, a compound surname also agrees with
+its last word (`same_surname_same_title`: `Gonzales Rose` / `Rose`), and two
+first authors agree when each is among the other's authors
+(`first_authors_listed`); `_same_surname` itself stays strict, since
+`doi_names_two_works` binds it for DOI merges (PL-80).
 Every written value, from any source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
 except in `doi` and `url`.
 """
@@ -369,6 +374,39 @@ def _same_surname(a: str, b: str) -> bool:
             and all(w in _SURNAME_PARTICLES for w in long_[:extra]))
 
 
+def same_surname_same_title(a: str, b: str) -> bool:
+    """`_same_surname`, or, for two records whose titles are ALREADY equal
+    under `title_key`, one surname's words the tail of the other's: a
+    compound family name that another source cuts to its last word (S2's
+    `Rose`, CrossRef's `Gonzales Rose`; CrossRef's family-only `Kristie
+    Dotson`, braced as one name). Never without that title check: alone,
+    `Smith` / `Jones Smith` are two people (PL-80)."""
+    if _same_surname(a, b):
+        return True
+    wa, wb = _surname_words(a), _surname_words(b)
+    if not wa or not wb or len(wa) == len(wb):
+        return False
+    short, long_ = sorted((wa, wb), key=len)
+    return long_[-len(short):] == short
+
+
+def _author_surnames(rec: dict) -> list[str]:
+    return [s for s in (first_author_surname(n, "") for n in rec.get("authors") or []) if s]
+
+
+def first_authors_listed(a: dict, b: dict) -> bool:
+    """For two records whose titles are ALREADY equal under `title_key`:
+    does each one's first author appear among the other's authors
+    (`same_surname_same_title`)? Sources order co-authors differently
+    (OpenAlex: Joly Chock, Matheson; CrossRef: Matheson, Joly Chock; PL-80).
+    Both records need two or more authors."""
+    la, lb = _author_surnames(a), _author_surnames(b)
+    if len(la) < 2 or len(lb) < 2:
+        return False
+    return (any(same_surname_same_title(la[0], y) for y in lb)
+            and any(same_surname_same_title(lb[0], x) for x in la))
+
+
 def doi_names_two_works(title_a: str, surname_a: str, title_b: str, surname_b: str) -> bool:
     """Do two entries sharing a DOI describe two works? Only when both
     titles and both first-author surnames are present and BOTH disagree:
@@ -457,7 +495,10 @@ def identity_outcome(source: dict, crossref: dict | None,
     must agree under `title_key`, after HTML is stripped from CrossRef's.
     A pair that differs only by a subtitle (`titles_differ_by_subtitle`)
     agrees only when the year and the surname were both compared and both
-    agree. The surname is compared per `_crossref_surname`. The year agrees
+    agree. The surname is compared per `_crossref_surname`, under
+    `_same_surname`; with titles equal under `title_key`, under
+    `same_surname_same_title`, or when each first author is among the
+    other's authors (`first_authors_listed`). The year agrees
     when equal, or under `_year_relation` (reissue, reprint, online-first),
     where `others` may attest a reissue's publisher and earlier year. Any
     compared axis that disagrees is `conflict`, naming both values."""
@@ -480,7 +521,9 @@ def identity_outcome(source: dict, crossref: dict | None,
     sur_ok = None
     sur_c = _crossref_surname(source, crossref)
     if sur_s and sur_c:
-        sur_ok = _same_surname(sur_s, sur_c)
+        sur_ok = (_same_surname(sur_s, sur_c) if not title_eq
+                  else same_surname_same_title(sur_s, sur_c)
+                  or first_authors_listed(source, crossref))
         if not sur_ok:
             diffs.append(f"first author: {name_s} {sur_s} vs crossref {sur_c}")
 

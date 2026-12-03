@@ -226,6 +226,93 @@ def test_subtitle_only_difference_needs_both_year_and_surname():
     assert bb.identity_outcome(src, n("crossref", crossref()))[0] == "conflict"
 
 
+# --- PL-80: compound surnames, author order, "--" subtitles ------------------
+# Shapes from phillit-service run 8aee228e74da405c, where each lost its DOI.
+
+@pytest.mark.parametrize("short,given,family", [
+    ("Kristin Rose", "Kristin", "Gonzales Rose"),
+    ("Federico Garcia", "Federico", "Bayruns García"),
+    ("Abdul Jalloh", "Abdul", "Omar Jalloh"),
+    ("Irati Landa", "Irati", "Zubia Landa"),
+    ("Jose Arias", "Jose", "Velasco Arias"),
+])
+def test_compound_surname_matches_under_an_equal_title(short, given, family):
+    out, detail = bb.identity_outcome(n("s2", s2(authors=(short,))),
+                                      n("crossref", crossref(authors=((family, given),))))
+    assert out == "matched", detail
+
+
+def test_compound_surname_with_online_first_year_matches():
+    # tate2018contributory: OpenAlex Tate 2018, CrossRef Miller Tate 2019.
+    t = "Contributory Injustice in Psychiatry"
+    out, detail = bb.identity_outcome(
+        n("openalex", openalex(title=t, authors=("Alex Miller Tate",), year=2018,
+                               doi="10.1136/medethics-2018-104761", typ="article")),
+        n("crossref", crossref(title=t, authors=(("Miller Tate", "Alex James"),),
+                               year="2019", doi="10.1136/medethics-2018-104761")))
+    assert out == "matched" and "online-first" in detail, detail
+
+
+def test_family_only_crossref_person_matches_under_an_equal_title():
+    # dotson2012cautionary: CrossRef's only author is {"family": "Kristie Dotson"}.
+    t = "A Cautionary Tale: On Limiting Epistemic Oppression"
+    cr = crossref(title=t, year="2012")
+    cr["authors"] = [{"family": "Kristie Dotson"}]
+    out, detail = bb.identity_outcome(n("s2", s2(title=t, authors=("Kristie Dotson",), year=2012)),
+                                      n("crossref", cr))
+    assert out == "matched", detail
+
+
+def test_compound_surname_needs_an_equal_title():
+    # Under a subtitle-only title the surname rule stays strict.
+    src = n("s2", s2(title="On the Nature of Trust: A Study", authors=("Kristin Rose",)))
+    cr = n("crossref", crossref(authors=(("Gonzales Rose", "Kristin"),)))
+    assert bb.identity_outcome(src, cr)[0] == "conflict"
+
+
+def test_compound_surname_is_a_suffix_not_a_prefix():
+    out, _ = bb.identity_outcome(n("s2", s2(authors=("Kristin Rose",))),
+                                 n("crossref", crossref(authors=(("Rose Gonzales", "Kristin"),))))
+    assert out == "conflict"
+
+
+def test_same_surname_itself_stays_strict():
+    # doi_names_two_works binds it for DOI merges: no suffix rule there.
+    assert not bb._same_surname("Smith", "Jones Smith")
+    assert bb.doi_names_two_works("A", "Smith", "B", "Jones Smith")
+
+
+def test_first_authors_in_another_order_match_under_an_equal_title():
+    # OpenAlex lists Joly Chock first, CrossRef Matheson first.
+    t = "Epistemic Trespassing and Expertise"
+    src = n("openalex", openalex(title=t, authors=("Rebecca Joly Chock", "Jonathan Matheson"),
+                                 year=2023, typ="article"))
+    cr = n("crossref", crossref(title=t, year="2023",
+                                authors=(("Matheson", "Jonathan"), ("Joly Chock", "Rebecca"))))
+    out, detail = bb.identity_outcome(src, cr)
+    assert out == "matched", detail
+
+
+def test_another_order_needs_both_first_authors_in_the_other_list():
+    t = "Epistemic Trespassing and Expertise"
+    src = n("openalex", openalex(title=t, authors=("Ann Lee", "Jonathan Matheson"),
+                                 year=2023, typ="article"))
+    cr = n("crossref", crossref(title=t, year="2023",
+                                authors=(("Matheson", "Jonathan"), ("Joly Chock", "Rebecca"))))
+    assert bb.identity_outcome(src, cr)[0] == "conflict"
+
+
+def test_double_hyphen_subtitle_matches():
+    # fricker2016fault: S2 writes the em dash as "--".
+    src = n("s2", s2(title="Fault and No-fault Responsibility for Implicit Prejudice"
+                           "--A Space for Epistemic Agent-regret", authors=("Miranda Fricker",),
+                     year=2016))
+    cr = n("crossref", crossref(title="Fault and No-Fault Responsibility for Implicit Prejudice",
+                                authors=(("Fricker", "Miranda"),), year="2016"))
+    out, detail = bb.identity_outcome(src, cr)
+    assert out == "matched", detail
+
+
 def test_editor_only_work_matches_on_the_editor():
     src = n("openalex", openalex(title="The Oxford Handbook of Trust",
                                  authors=("Judith Simon",), year=2020))
