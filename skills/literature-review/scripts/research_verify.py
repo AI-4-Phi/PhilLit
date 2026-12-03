@@ -57,7 +57,7 @@ Per API candidate (the lookup policy):
   `conflict` are records (`KEPT_OUTCOMES`), the rest drops. A `conflict` is
   kept on its own record, without CrossRef's fields: built from the source
   record alone, with that record's own DOI unless CrossRef's record at it
-  has another title (`resolve_candidate`), never a DOI only the hint or
+  has another title or another first author (`_owns_doi`), never a DOI only the hint or
   CrossRef named, no CrossRef or OpenAlex raw, and grouped by
   title/year/surname (its DOI may be another work's). The run summary lists
   it under "Not confirmed by CrossRef". The insufficiency test runs BEFORE
@@ -108,6 +108,7 @@ import re
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
@@ -128,7 +129,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 11
+VERIFY_VERSION = 12
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -556,10 +557,11 @@ def choose_hit(hits: list, hint: dict, near: bool = False):
             continue
         y_rank = int(bool(hint.get("year")) and norm.get("year") == hint.get("year"))
         sur = _surname_of(norm)
-        if hint.get("author") and sur and not _same_surname(sur, hint["author"]):
+        if _latin(hint.get("author")) and _latin(sur) and not _same_surname(sur, hint["author"]):
             # Another author's work of the same title: a sole exact-title hit
-            # by Nagel must not stand in for Williams's. The year only ranks:
-            # a pointer's year can be a reprint's.
+            # by Nagel must not stand in for Williams's (names in two scripts
+            # cannot be compared, `_latin`). The year only ranks: a pointer's
+            # year can be a reprint's.
             continue
         s_rank = int(bool(hint.get("author")) and bool(sur) and _same_surname(sur, hint["author"]))
         scored.append(((t_rank, y_rank, s_rank), (source, rec, norm)))
@@ -720,10 +722,10 @@ def resolve_candidate(hint: dict, L) -> dict:
     """The checkpointable result of one hint. Raises LookupUnavailable.
 
     A kept `conflict` keeps its source record's own DOI only when CrossRef's
-    record at that DOI has the same title (`_same_title`): a same-title
-    conflict (an author spelling, a year) names the same paper, so a PDF or
-    an abstract found by that DOI is its own. Another title there means the
-    DOI names another work, and it is removed. Residual: a source record
+    record at that DOI has the same title and no other first author
+    (`_owns_doi`): such a conflict (a year) names the same paper, so a PDF or
+    an abstract found by that DOI is its own. Another title or another first
+    author there means the DOI may name another work, and it is removed. Residual: a source record
     whose title is garbled loses its DOI, and with it the DOI-corroborated
     abstract tier."""
     source, raw, why = _fetch_source(hint, L)
@@ -782,10 +784,11 @@ def resolve_candidate(hint: dict, L) -> dict:
     res = {"kind": "record", "outcome": outcome, "detail": detail, "source": source,
            "raws": raws}
     if conflict and src.get("doi") and doi == src["doi"] and cr is not None \
-            and not _same_title(src.get("title") or "", cr.get("title") or ""):
+            and not _owns_doi(src, cr):
         # CrossRef's record for the source's own DOI (asked by it, whatever
         # DOI string it returns: an alias resolves to its canonical DOI) is
-        # another title: that DOI names another work (`_built`).
+        # another title, or the same title by another first author (a generic
+        # "Introduction"): that DOI may name another work (`_built`).
         res["doi_names_another_work"] = True
         res["detail"] = f"{detail}; the source's DOI {src['doi']} is not kept"
     _type, fields, _origin = _built(res)
@@ -797,6 +800,25 @@ def resolve_candidate(hint: dict, L) -> dict:
     return {**res, "abstract": text, "abstract_source": where,
             "abstract_outage": outage,
             "identity": _identity(source, raw, src, id_doi, outcome)}
+
+
+def _owns_doi(src: dict, cr: dict) -> bool:
+    """Does a conflict's source record own the DOI CrossRef answered for?
+    Only when the titles agree (`_same_title`) and the first-author surnames
+    do not disagree: then only the year differs (online-first, a typo).
+    Another first author under one title may be another work, whose
+    abstract or PDF the DOI would fetch. Surnames in two scripts ("Deng",
+    "邓", measured) cannot be compared and do not disagree."""
+    if not _same_title(src.get("title") or "", cr.get("title") or ""):
+        return False
+    a, b = _surname_of(src), _surname_of(cr)
+    return not (_latin(a) and _latin(b) and not _same_surname(a, b))
+
+
+def _latin(name: str | None) -> bool:
+    """Does a name fold to Latin letters (diacritics stripped)?"""
+    folded = unicodedata.normalize("NFKD", name or "")
+    return any("a" <= c.lower() <= "z" for c in folded)
 
 
 def _near_title(a: str, b: str) -> bool:
@@ -812,7 +834,7 @@ def _same_title(a: str, b: str) -> bool:
 def _built(res: dict) -> tuple[str, dict, dict]:
     """build_fields of a record result. A `conflict` is built from its
     source record alone, with none of CrossRef's fields: its own DOI, if it
-    has one, unless CrossRef's record at that DOI has another title
+    has one, unless CrossRef's record at that DOI has another title or first author
     (`doi_names_another_work`); never a DOI only the hint or CrossRef named."""
     source = res["source"]
     src = bib_build.normalize(source, res["raws"][source])

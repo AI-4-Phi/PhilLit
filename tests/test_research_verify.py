@@ -1262,7 +1262,7 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_8():
-    assert rv.VERIFY_VERSION == 11
+    assert rv.VERIFY_VERSION == 12
 
 
 # ------------------------------------------- the pointed work, not another one
@@ -1314,3 +1314,18 @@ def test_two_works_sharing_a_doi_are_kept_apart(workdir):
     run(workdir, fake)
     v = verified(workdir)
     assert sorted(r["fields"]["title"] for r in v["records"]) == ["Chen's Paper", "Jiang's Paper"]
+
+
+def test_a_same_title_conflict_by_another_first_author_drops_its_doi(workdir):
+    # A generic title: Jones's record carries the DOI of Smith's "Introduction".
+    f = search_file(workdir, "s2_1_a.json", [s2("J1", "Introduction", 2020)])
+    candidates(workdir, [ptr(f, "J1")])
+    fake = Fake(s2={"J1": s2("J1", "Introduction", 2020, authors=("Ann Jones",),
+                             doi="10.1/smith")},
+                cr_doi={"10.1/smith": cr("Introduction", 2018, family="Smith",
+                                         doi="10.1/smith")},
+                abstract=(None, None))
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["outcome"] == "conflict" and "doi" not in rec["fields"]
+    assert all(kw.get("doi") != "10.1/smith" for kw in fake.abstract_kw)
