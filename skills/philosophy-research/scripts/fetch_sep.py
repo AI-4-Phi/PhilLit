@@ -52,6 +52,8 @@ def output_error(entry: str, error_type: str, message: str, exit_code: int = 2) 
 
 
 # A year field in its own comma-separated position: "1971" or "forthcoming".
+# 2: quoted titles kept whole, the ditto author resolved.
+SEP_PARSER_VERSION = 2
 _YEAR_FIELD_RE = re.compile(r'^(?:\d{4}|forthcoming)$', re.IGNORECASE)
 # Partial form: the entry opens "Surname, 1971" and nothing more is required.
 _PARTIAL_RE = re.compile(r'^([^,]+),\s*(\d{4})')
@@ -153,6 +155,9 @@ def parse_bibliography_entry(raw_text: str) -> tuple[Optional[dict], str]:
         # entry's trailing period removed (the old regex's `(.+)\.$`).
         title = fields[year_at + 1].strip('\'"')
         publisher = ', '.join(fields[year_at + 2:]).rstrip('.').strip()
+        quoted = _quoted_title(', '.join(fields[year_at + 1:]))
+        if quoted is not None:
+            title, publisher = quoted
         if not title:
             # "Author, 1999, , Publisher." -- an empty title field is not a
             # standard-form parse. Emitting it at "high" confidence would
@@ -173,6 +178,32 @@ def parse_bibliography_entry(raw_text: str) -> tuple[Optional[dict], str]:
         return parsed, "high"
 
     return _partial_or_unparseable(raw_text)
+
+
+# SEP quotes an article's title: “Title,” Journal. A comma inside the quotes
+# is part of the title (measured: “Vulnerability, ignorance, and oppression,”
+# was cut to “Vulnerability).
+_QUOTES = {"“": "”", '"': '"'}
+
+
+def _quoted_title(rest: str) -> Optional[tuple[str, str]]:
+    """(title, publisher) when `rest` (the text after the year) opens with a
+    quoted title that closes; else None, and the comma split stands."""
+    close = _QUOTES.get(rest[:1])
+    if close is None:
+        return None
+    end = rest.find(close, 1)
+    if end < 0:
+        return None
+    title = " ".join(rest[1:end].split()).rstrip(",.").strip()
+    publisher = " ".join(rest[end + 1:].split()).lstrip(",. ").rstrip(".").strip()
+    if not title or not publisher:
+        return None
+    return title, publisher
+
+
+# SEP's "same author(s) as the line above": three en dashes ("–––").
+_DITTO_RE = re.compile(r"^[-‒–—―]{2,}$")
 
 
 def _partial_or_unparseable(raw_text: str) -> tuple[Optional[dict], str]:
@@ -268,9 +299,16 @@ def extract_bibliography(soup: BeautifulSoup) -> list[dict]:
         return []
 
     entries = []
+    previous_authors: list = []
     for li in bib_section.find_all("li"):
         raw = li.get_text(separator=" ", strip=True)
         parsed, confidence = parse_bibliography_entry(raw)
+        if parsed and parsed.get("authors"):
+            if all(_DITTO_RE.match(a) for a in parsed["authors"]):
+                # The dash names the authors of the line above; with no such
+                # line, no author (never the dash as a name).
+                parsed["authors"] = list(previous_authors)
+            previous_authors = parsed["authors"]
         entries.append({"raw": raw, "parsed": parsed, "confidence": confidence})
 
     return entries
@@ -316,7 +354,9 @@ def extract_metadata(soup: BeautifulSoup) -> dict:
 def fetch_sep_article(entry_name: str, limiter, backoff: ExponentialBackoff, debug: bool = False) -> dict:
     """Fetch and parse SEP article with retry logic and caching."""
     # Check cache first (SEP articles change rarely, 7-day TTL is safe)
-    key = cache_key(source="sep_fetch", entry=entry_name)
+    # `parser` keys the cache to the bibliography parse: a cached article
+    # keeps the parse it was stored with. Bump it when the parse changes.
+    key = cache_key(source="sep_fetch", entry=entry_name, parser=SEP_PARSER_VERSION)
     cached = get_cache(key)
     if cached:
         log_progress(f"Using cached SEP article: {entry_name}")

@@ -846,3 +846,60 @@ class TestBibliographyParserValues:
         parsed, confidence = fetch_sep.parse_bibliography_entry(raw)
         assert confidence == "low"
         assert parsed["title"] == raw
+
+
+# Quoted titles and SEP's ditto author (measured, phillit-service run
+# 8aee228e74da405c, SEP "Social Epistemology"): the comma split cut a quoted
+# title at its first comma, and "–––" stayed the author, so Verify searched
+# "“Vulnerability" and dropped three works as no_match.
+
+def test_a_quoted_title_with_a_comma_is_parsed_whole():
+    import fetch_sep
+    raw = ("Gilson, Erinn, 2011, “Vulnerability, ignorance, and\noppression,” "
+           "Hypatia 26(2): 308–332.")
+    parsed, confidence = fetch_sep.parse_bibliography_entry(raw)
+    assert confidence == "high"
+    assert parsed["title"] == "Vulnerability, ignorance, and oppression"
+    assert parsed["publisher"] == "Hypatia 26(2): 308–332"
+    assert parsed["authors"] == ["Gilson, Erinn"] and parsed["year"] == "2011"
+
+
+def test_a_quoted_title_without_a_comma_loses_its_quotes():
+    import fetch_sep
+    raw = ("Mills, Charles, 2007, “White Ignorance,” in Shannon Sullivan & Nancy "
+           "Tuana, eds., Race and Epistemologies of Ignorance, Albany: SUNY Press, 11–38.")
+    parsed, confidence = fetch_sep.parse_bibliography_entry(raw)
+    assert confidence == "high"
+    assert parsed["title"] == "White Ignorance"
+    assert parsed["publisher"].startswith("in Shannon Sullivan & Nancy Tuana, eds.")
+
+
+def test_an_unclosed_quote_keeps_the_comma_split():
+    import fetch_sep
+    raw = "Smith, Jane, 2001, “Broken, Title Here, Publisher."
+    parsed, confidence = fetch_sep.parse_bibliography_entry(raw)
+    assert confidence == "high"
+    assert parsed["title"] == "“Broken"
+
+
+def test_the_ditto_author_takes_the_previous_entrys_authors():
+    import fetch_sep
+    html = ("<div id='bibliography'><ul>"
+            "<li>Mills, Charles, 1997, <em>The Racial Contract</em>, Ithaca: Cornell "
+            "University Press.</li>"
+            "<li>–––, 2007, “White Ignorance,” in Shannon Sullivan &amp; Nancy Tuana, "
+            "eds., <em>Race and Epistemologies of Ignorance</em>, Albany: SUNY Press, "
+            "11–38.</li>"
+            "</ul></div>")
+    bib = fetch_sep.extract_bibliography(BeautifulSoup(html, "lxml"))
+    assert bib[1]["parsed"]["authors"] == ["Mills, Charles"]
+    assert bib[1]["parsed"]["title"] == "White Ignorance"
+    assert bib[1]["raw"].startswith("–––")          # the raw line is kept as is
+
+
+def test_a_ditto_author_with_no_previous_entry_has_no_author():
+    import fetch_sep
+    html = ("<div id='bibliography'><ul><li>–––, 2007, “White Ignorance,” in "
+            "Race and Epistemologies of Ignorance, Albany: SUNY Press.</li></ul></div>")
+    bib = fetch_sep.extract_bibliography(BeautifulSoup(html, "lxml"))
+    assert bib[0]["parsed"]["authors"] == []
