@@ -21,6 +21,7 @@ ordinal: 1600
 **Why:** Writers check their own claims, and no agent reads the finished review as one text. Four critics, each on a stronger model and each loop limited in code: after Plan (missing positions), after Research (missing major works, one extra Find round), after each section (refute each claim against the text its tier licenses), after Build (overlap, balance, transitions).
 
 Shape in `docs/known-issues/pl13-workflow/spec.md`, Milestone 2. Add one critic at a time and measure each against the baseline.
+A fifth candidate place: an outline critic before the writers start (balance, tiers respected, one key per same-work group). Add it only if the section and whole-review critics keep finding faults that trace back to the outline.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Implementation Notes

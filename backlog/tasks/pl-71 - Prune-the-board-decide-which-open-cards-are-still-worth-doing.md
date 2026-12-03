@@ -1,9 +1,10 @@
 ---
 id: PL-71
 title: 'Prune the board: decide which open cards are still worth doing'
-status: Needs Johannes
+status: Done
 assignee: []
 created_date: '2026-12-02T18:58:03Z'
+updated_date: '2026-12-03T14:40:46Z'
 labels: []
 dependencies: []
 type: docs

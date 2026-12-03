@@ -26,5 +26,5 @@ Shape in `docs/known-issues/pl13-workflow/spec.md`, Milestone 2. Measure against
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Part 1 (Find, Verify, Annotate, bib per domain) is merged into main as 0.7.0. Next, in the approved order: PL-69, then PL-71 (prune the board, needs Johannes), then Part 2 (Merge, Describe, cross-domain links) with PL-70 and PL-77 (citation keys unique across domains) bundled in. Part 1's measurement: `docs/known-issues/pl43-research-split/comparison.md` (local). Findings from the 2026-11-25 documentation review: `docs/known-issues/pl13-workflow/docs-review.md` (local).
+Part 1 (Find, Verify, Annotate, bib per domain) is merged into main as 0.7.0. Next, in the approved order: PL-69, then Part 2 (Merge, Describe, cross-domain links) with PL-70 (corroborate a kept conflict's abstract by its database id), PL-77 (citation keys unique across domains) and PL-66 (Evidence phase never shown as active) bundled in. Part 1's measurement: `docs/known-issues/pl43-research-split/comparison.md` (local). Findings from the 2026-11-25 documentation review: `docs/known-issues/pl13-workflow/docs-review.md` (local).
 <!-- SECTION:NOTES:END -->
