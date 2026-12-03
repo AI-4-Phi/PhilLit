@@ -1,10 +1,10 @@
 ---
 id: PL-79
 title: Verify drops PhilPapers and SEP works the databases hold
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-03T16:40:03Z'
-updated_date: '2026-12-03T22:27:53Z'
+updated_date: '2026-12-03T23:00:34Z'
 labels: []
 dependencies: []
 type: bug
