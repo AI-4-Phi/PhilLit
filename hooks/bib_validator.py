@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BibTeX validator for SubagentStop hook.
+"""BibTeX validator, run by the bib step and by the write-time hook (validate_bib_write.py).
 
 Validates .bib files for:
 1. UTF-8 encoding
@@ -301,12 +301,11 @@ def check_required_fields(path):
     whose unverifiable venue was stripped but whose DOI still matches its own
     API record, because a verified DOI proves the work is identifiable and
     @article degrades cleanly to author/year/title. Without the exemption the
-    two files disagree inside one hook: `subagent_stop_bib.sh` validates,
-    then cleans, so the file the cleaner deliberately left blocks the NEXT
-    researcher to stop - for a file it never touched - and the block's
-    remedy tells that researcher to re-add a venue the cleaner removed as
-    unverifiable. `validate_bib_write.py` runs this same check, so the owning
-    researcher cannot Write or Edit its own cleaned bib either.
+    two files disagree: the bib step validates after it cleans, so the file
+    the cleaner deliberately left would fail validation, and the remedy would
+    tell the reader to re-add a venue the cleaner removed as unverifiable.
+    `validate_bib_write.py` runs this same check, so an agent cannot Write or
+    Edit a cleaned bib either.
 
     A `type:` token means the cleaner DID demote the entry; an @article
     still carrying one was edited back to @article and not re-cleaned since

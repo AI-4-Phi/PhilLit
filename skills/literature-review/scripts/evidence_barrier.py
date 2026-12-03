@@ -136,9 +136,8 @@ def _load_ledger(path: Path, expected_bib_name: str, kind: str,
     # bought EVIDENCE-EXISTENCE with no hash at all.
     #
     # The ENRICHMENT ledger is exempt, and the exemption is why this floor is
-    # kind-scoped rather than version-scoped. It is written at the
-    # researcher's Stage 5.5, BEFORE the cleaner rewrites the bib at
-    # SubagentStop, so any hash it took would always be of a superseded text.
+    # kind-scoped rather than version-scoped. It is written
+    # BEFORE the cleaner rewrites the bib, so any hash it took would always be of a superseded text.
     # Scoping by kind also means a future enrichment-schema bump cannot
     # silently opt that ledger into a contract it can never satisfy.
     if kind == "cleaning":
@@ -545,6 +544,20 @@ def _claimed_source_unprobeable(fields: dict, claimed: str) -> bool:
         return (not (fields.get("title") or "").strip()
                 or not eb.get_ndpr_surname({"fields": fields}))
     return False
+
+
+# The cleaner's abstention for an entry whose DOI's record is another work.
+DOI_NAMES_ANOTHER_TITLE = "doi_names_another_title"
+
+
+def _corroboration_fields(fields: dict, att) -> dict:
+    """The fields corroboration may use: without the DOI when the cleaner
+    found that the DOI's record is another work (`DOI_NAMES_ANOTHER_TITLE`),
+    so no abstract is attested by that DOI (s2 and openalex are then
+    unprobeable; CORE goes by title)."""
+    if att.cleaning_abstained == DOI_NAMES_ANOTHER_TITLE:
+        return {k: v for k, v in fields.items() if k != "doi"}
+    return fields
 
 
 def _corroborate_candidate(fields: dict, budget: "_CorroborationBudget",
@@ -1403,7 +1416,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
             candidate = se.attest_abstract(fields, e_rec)
             if candidate:
                 bucket = _corroborate_candidate(
-                    fields, corroboration_budget, debug=debug)
+                    _corroboration_fields(fields, att), corroboration_budget, debug=debug)
                 report["abstract_corroboration"].setdefault(
                     d["bib_name"], {})[key] = bucket
                 if bucket["outcome"] == eb.CORROBORATED:

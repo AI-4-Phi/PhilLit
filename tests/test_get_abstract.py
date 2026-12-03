@@ -950,3 +950,42 @@ class TestProgressOutput:
         output = captured.getvalue()
         assert "[get_abstract.py]" in output
         assert "Test message" in output
+
+
+class TestResolveAbstractCache:
+    """A found abstract is cached by its query; "no abstract" is asked again."""
+
+    def test_found_text_is_cached_and_empty_is_not(self, monkeypatch):
+        import get_abstract
+        calls = []
+
+        def live(**kw):
+            calls.append(kw["doi"])
+            return ("An abstract text.", "s2") if kw["doi"] == "10.1/a" else (None, None)
+
+        monkeypatch.setattr(get_abstract, "_resolve_abstract_live", live)
+        assert get_abstract.resolve_abstract(doi="10.1/a") == ("An abstract text.", "s2")
+        assert get_abstract.resolve_abstract(doi="10.1/a") == ("An abstract text.", "s2")
+        assert get_abstract.resolve_abstract(doi="10.1/b") == (None, None)
+        assert get_abstract.resolve_abstract(doi="10.1/b") == (None, None)
+        assert calls == ["10.1/a", "10.1/b", "10.1/b"]
+
+    def test_screened_and_unscreened_queries_do_not_share_an_entry(self, monkeypatch):
+        import get_abstract
+        calls = []
+        monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
+                            lambda **kw: (calls.append(1), ("Text.", "openalex"))[1])
+        get_abstract.resolve_abstract(doi="10.1/c")
+        get_abstract.resolve_abstract(doi="10.1/c", accept=lambda t: True)
+        assert len(calls) == 2
+
+
+    def test_a_cached_text_is_screened_again_and_a_failed_text_is_not_kept(self, monkeypatch):
+        import get_abstract
+        calls = []
+        monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
+                            lambda **kw: (calls.append(1), ("Short.", "core"))[1])
+        get_abstract.resolve_abstract(doi="10.1/d", accept=lambda t: True)
+        get_abstract.resolve_abstract(doi="10.1/d", accept=lambda t: len(t) > 100)
+        get_abstract.resolve_abstract(doi="10.1/d", accept=lambda t: len(t) > 100)
+        assert len(calls) == 3

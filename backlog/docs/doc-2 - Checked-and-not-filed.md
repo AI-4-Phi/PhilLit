@@ -11,9 +11,9 @@ that did not survive reading the file it concerns.
 - A lock protocol between the cleaner and the barrier. Both write the same
   workspace, and a concurrent writer could in principle swap a cleaning ledger
   between the barrier accepting it and re-pointing it. Not filed: the
-  workspace is single-writer by design - the cleaner runs at each
-  researcher's SubagentStop on that researcher's own bib only, the barrier
-  once at the Phase 3-4 boundary after every researcher has stopped - and a real
+  workspace is single-writer by design - the cleaner runs in the
+  bib step on each domain's own bib only, the barrier once at the Phase 3-4
+  boundary after every domain's bib step has finished - and a real
   fix needs a lock both participate in, which is a larger change than the
   exposure warrants. The cheap half is already done: the re-point binds the
   text the barrier AUTHORED, so the bib cannot be swapped under it. Revisit if
@@ -62,7 +62,7 @@ that did not survive reading the file it concerns.
 - The validator's required-field exemption (the DOI-retaining `@article` the
   cleaner deliberately keeps) emits nothing when it fires, so no hook-side
   incidence counter sees it; the service logs `required-fields exemption
-  applied` from its SubagentStop hook. Not mirrored: the exempted entry
+  applied` from its own SubagentStop hook. Not mirrored: the exempted entry
   already carries `METADATA_CLEANED: journal` in its keywords and the strip
   is in the cleaning ledger, so the delivered bib IS the incidence record —
   grep the marker, not the hook.
@@ -89,12 +89,6 @@ that did not survive reading the file it concerns.
   `docs/ARCHITECTURE.md` points at SKILL.md instead of repeating it, and the
   three-file delivery work updated README and SKILL.md together. Revisit if
   the two trees disagree.
-- Narrowing the SubagentStop root sweep from `literature-domain-*.bib` to
-  digits only (`literature-domain-<n>.bib`), so a user file named
-  `literature-domain-notes.bib` is never touched. Not filed: the prefix is
-  PhilLit's namespace: Phase 6's stray sweep already moves every root file
-  that matches it, so a digits-only hook would not protect such a file, and
-  the hook and the sweep would disagree about what a stray is.
 - `suggest_name` treating a name as taken when only its folder in the other
   mode exists: a local work folder during an in-place init, or the service's
   pre-created empty `reviews/<name>/`. The suggestion is then one number

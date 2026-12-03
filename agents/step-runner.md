@@ -2,8 +2,8 @@
 name: step-runner
 description: Internal to the PhilLit review workflow. Not for direct use. Runs one shell command given in its prompt and returns the command's one line of output.
 tools: Bash
-model: sonnet
-effort: low
+model: haiku
+effort: medium
 maxTurns: 6
 ---
 

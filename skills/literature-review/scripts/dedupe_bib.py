@@ -7,6 +7,9 @@ Also handles:
 - Removing INCOMPLETE flag when merged entry has abstract
 - Reporting a YEAR disagreement between two copies of one work (the merge
   goes ahead; the survivor's year is named) - see _comparison_year
+- Refusing a DOI merge of two entries whose title AND first author both
+  differ (`_two_works`, printed as `[DEDUPE-DOI-REFUSED]`): a database
+  record can carry another work's DOI
 """
 
 import argparse
@@ -29,6 +32,8 @@ sys.path.pop(0)
 # Sibling module, same insert/pop idiom so a file-path load also works.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bib_fields  # noqa: E402
+# The shared-DOI two-works rule (an alias; bib_build owns it).
+from bib_build import doi_names_two_works  # noqa: E402
 
 sys.path.pop(0)
 
@@ -595,13 +600,11 @@ def _fold_removals_into_marker(entry_text: str, removed: set[str]) -> str:
     return _insert_field_text(entry_text, "keywords", marker)
 
 
-def _fallback_key(entry_text: str) -> tuple[str, str, str] | None:
-    """Title-axis dedup key: (normalized_title, year, first-author surname).
-
-    Parsed with pybtex because the surname comes from pybtex's own name
-    split (prelast + last), which generate_bibliography also uses; the key
-    itself is built by bib_identity.fallback_key.
-    """
+def _title_year_surname(entry_text: str) -> tuple[str, str, str] | None:
+    """(title, year, first-author surname) of one raw entry, or None when
+    pybtex cannot read it. The surname is pybtex's own name split (prelast +
+    last), which generate_bibliography also uses; editors stand in for
+    authors."""
     try:
         db = parse_string(entry_text, "bibtex")
     except Exception:
@@ -616,11 +619,23 @@ def _fallback_key(entry_text: str) -> tuple[str, str, str] | None:
     surname = ""
     if persons:
         surname = " ".join(persons[0].prelast_names + persons[0].last_names)
-    return fallback_key(
-        entry.fields.get("title", "") or "",
-        entry.fields.get("year", "") or "",
-        surname,
-    )
+    return (entry.fields.get("title", "") or "", entry.fields.get("year", "") or "", surname)
+
+
+def _fallback_key(entry_text: str) -> tuple[str, str, str] | None:
+    """Title-axis dedup key: (normalized_title, year, first-author surname),
+    built by bib_identity.fallback_key."""
+    parts = _title_year_surname(entry_text)
+    return fallback_key(*parts) if parts else None
+
+
+def _two_works(a_text: str, b_text: str) -> bool:
+    """Do two raw entries sharing a DOI describe two works
+    (`bib_build.doi_names_two_works`)?"""
+    a, b = _title_year_surname(a_text), _title_year_surname(b_text)
+    if a is None or b is None:
+        return False
+    return doi_names_two_works(a[0], a[2], b[0], b[2])
 
 
 def _insert_field_text(entry_text: str, field: str, value: str) -> str:
@@ -680,6 +695,8 @@ def dedupe_by_title_key(
     substantive field the loser had and it lacked (merge_entries alone is
     winner-take-all). DOI identity is tracked per GROUP:
     a merge is refused when the two groups' non-empty DOI sets differ.
+    (The DOI pass's `_two_works` guard has no twin here: entries merged by
+    title key already share their title and first-author surname.)
     Mutates `seen` in place; returns removed keys.
 
     When `origin`/`merged_from` are given (see deduplicate_bib), contributor
@@ -851,6 +868,10 @@ def deduplicate_bib(
         if doi in seen_dois:
             existing_key = seen_dois[doi]
             existing_entry = seen[existing_key]
+            if _two_works(existing_entry, entry):
+                print(f"  [DEDUPE-DOI-REFUSED] '{key}' and '{existing_key}' share DOI {doi} "
+                      "but title and first author differ: kept both")
+                continue
             merged, reason, winner = merge_entries(existing_entry, entry)
             conflict = _year_conflict_line(
                 "DEDUPE-DOI",

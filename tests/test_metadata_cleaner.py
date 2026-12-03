@@ -1,6 +1,6 @@
 """Tests for metadata_cleaner.py - Metadata provenance cleaning hook.
 
-Tests the SubagentStop hook that removes unverifiable BibTeX metadata fields
+Tests the cleaner (run by the bib step) that removes unverifiable BibTeX metadata fields
 (hallucinated data) while preserving valid fields and identity information.
 """
 
@@ -1172,11 +1172,17 @@ class TestHelperFunctions:
         index = build_metadata_index(json_dir)
 
         matched = Entry('article')
-        matched.fields['title'] = 'Something Else Entirely'
+        matched.fields['title'] = ('Climate change, intergenerational equity '
+                                   'and the social discount rate')
         matched.fields['year'] = '1900'
         matched.fields['doi'] = '10.1177/1470594X14542566'  # matches by DOI
         api = find_api_entry_for_bib_entry(matched, index)
         assert api is not None and api["year"] == 2014
+        # An entry-scoped record of the DOI with another title abstains (PL-43).
+        other = Entry('article')
+        other.fields['title'] = 'Something Else Entirely'
+        other.fields['doi'] = '10.1177/1470594X14542566'
+        assert find_api_entry_for_bib_entry(other, index).reason == "doi_names_another_title"
 
         # No DOI and a title/year that match nothing -> None (left untouched).
         unmatched = Entry('article')
@@ -1372,7 +1378,7 @@ class TestCleaningLedger:
         assert any("ledger" in w.lower() for w in result["warnings"])
 
     def test_reclean_overwrites_ledger_with_final_pass(self, tmp_path, s2_nature_json):
-        """A re-clean run (second SubagentStop on a regenerated .bib) must
+        """A re-clean run (a second pass on a regenerated .bib) must
         OVERWRITE the ledger to reflect only the final pass - stale entries
         from a prior run must not linger."""
         bib1 = '@book{clean1,\n  author = {A},\n  title = {T},\n  year = {2000}\n}\n'
@@ -1527,8 +1533,8 @@ class TestPerFileIsolation:
         assert any("s2_bad.json" in w for w in res["warnings"])
 
     def test_cli_reports_an_unexpected_failure_as_json(self, tmp_path):
-        """The CLI's contract with subagent_stop_bib.sh is JSON on stdout: a
-        bare traceback makes the hook's `jq` fail, which reads as a clean run."""
+        """The CLI's contract with its caller is JSON on stdout: a
+        bare traceback would read as a clean run."""
         bib = tmp_path / "d.bib"
         bib.write_text('@article{a, author="A, B", title="T"}\n', encoding="utf-8")
         script = HOOKS_DIR / "metadata_cleaner.py"
@@ -2171,8 +2177,7 @@ class TestCommentBlocksGrammar:
 class TestRewriteRefusal:
     """A rewrite that would not round-trip is refused loudly and writes
     nothing: the researcher's bib stays byte-identical, the result reports
-    failure (which the SubagentStop hook surfaces as "metadata was NOT
-    verified"), and no cleaning ledger is written for a pass that did not
+    failure (which the bib step surfaces as a failed clean), and no cleaning ledger is written for a pass that did not
     happen."""
 
     def test_write_bibtex_refuses_output_that_does_not_reparse(self, tmp_path):

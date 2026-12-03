@@ -11,8 +11,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from pipeline_harness import (  # noqa: E402
-    NAME, PIPE, FakeSteps, assembler, default_agents, fake_ctx, fin, journal, pb, pl, planner,
-    ps, report, researcher, state, synthesis_planner, write, writer,
+    JSON_DIR, NAME, PIPE, RESEARCH, FakeSteps, annotator, assembler, default_agents, fake_ctx,
+    finder, fin, journal, pb, pl, planner, ps, report, state, synthesis_planner, write,
+    write_json, writer,
 )
 
 FORBIDDEN = ("phillit:", "phillit-run", "PHILLIT_ROOT", "hooks.json",
@@ -48,6 +49,33 @@ def planned(ctx, domains=2):
     assert pl.complete_unit(ctx, "plan", a["attempts"]["plan"])
 
 
+def found(ctx, units=("find-1", "find-2"), **kw):
+    a = issue(ctx, list(units))
+    for unit in units:
+        finder(ctx.workdir, unit, a["attempts"][unit], **kw)
+        assert pl.complete_unit(ctx, unit, a["attempts"][unit]), rejections(ctx.workdir)
+    return a
+
+
+def annotated(ctx, units=("annotate-1", "annotate-2"), **kw):
+    a = issue(ctx, list(units))
+    for unit in units:
+        annotator(ctx.workdir, unit, a["attempts"][unit], **kw)
+        assert pl.complete_unit(ctx, unit, a["attempts"][unit]), rejections(ctx.workdir)
+    return a
+
+
+def researched(ctx, domains=2, steps=None):
+    """Plan, then every Research unit of every domain, through the fakes."""
+    steps = steps or FakeSteps()
+    planned(ctx, domains)
+    found(ctx, [f"find-{n}" for n in range(1, domains + 1)])
+    steps.table()["verify"](ctx, {"n_domains": domains})
+    annotated(ctx, [f"annotate-{n}" for n in range(1, domains + 1)])
+    steps.table()["bib"](ctx, {"n_domains": domains})
+    return steps
+
+
 def outlined(ctx):
     a = issue(ctx, ["outline"], "Outline")
     synthesis_planner(ctx.workdir, a["attempts"]["outline"])
@@ -59,17 +87,18 @@ def outlined(ctx):
 
 def test_unit_spec_names():
     assert pl.unit_spec("plan")[1] is None
-    assert pl.unit_spec("research-3") == (pl.UNITS["research"], 3)
+    assert pl.unit_spec("find-3") == (pl.UNITS["find"], 3)
+    assert pl.unit_spec("annotate-3") == (pl.UNITS["annotate"], 3)
     assert pl.unit_spec("assemble-2")[0].agent == "review-assembler"
-    for bad in ("plan-1", "research", "write-x", "critic-1", "outline-2"):
+    for bad in ("plan-1", "find", "write-x", "critic-1", "outline-2", "research-1"):
         with pytest.raises(ValueError):
             pl.unit_spec(bad)
 
 
 def test_agents_named_without_a_plugin_prefix():
     assert {s.agent for s in pl.UNITS.values()} == {
-        "literature-review-planner", "domain-literature-researcher", "synthesis-planner",
-        "synthesis-writer", "review-assembler"}
+        "literature-review-planner", "literature-finder", "literature-annotator",
+        "synthesis-planner", "synthesis-writer", "review-assembler"}
 
 
 def test_pipeline_has_no_forbidden_literal():
@@ -89,15 +118,30 @@ def test_issue_writes_briefs_with_the_attempt_and_fills_every_field(rv):
     assert "Anchor PDFs, for scoping only: none" in brief
     planner(w, "plan-1", domains=3)
     assert pl.complete_unit(ctx, "plan", "plan-1")
-    a = issue(ctx, ["research-1", "research-2", "research-3"])
+    a = issue(ctx, ["find-1", "find-2", "find-3"])
     assert a["id"] == 2
-    brief = (w / "intermediate_files" / "briefs" / "research-2.md").read_text(encoding="utf-8")
+    brief = (w / "intermediate_files" / "briefs" / "find-2.md").read_text(encoding="utf-8")
     assert "Domain 2: Topic 2" in brief and "Focus: Focus 2" in brief and "- Question 2?" in brief
     assert "Domain 1: Topic 1. Focus: Focus 1" in brief and "Domain 3: Topic 3" in brief
     assert "Domain 2: Topic 2. Focus" not in brief
-    out = (w / "literature-domain-2.bib").resolve().as_posix()
-    assert f"Write output to: `{out}`" in brief
-    assert a["agents"][1]["prompt"].endswith(f"Write output to: `{out}`")
+    out = (w / RESEARCH / "candidates-2.json").resolve().as_posix()
+    assert f"Your candidates file, to `{out}`" in brief and '"attempt": "find-2-1"' in brief
+    assert f"Working directory: `{w.resolve().as_posix()}`" in brief
+    prompt = a["agents"][1]["prompt"]
+    assert prompt == f"Read your brief at `{(w / 'intermediate_files/briefs/find-2.md').resolve().as_posix()}` and carry it out."
+    assert [x["agent"] for x in a["agents"]] == ["literature-finder"] * 3
+    assert [x["label"] for x in a["agents"]] == [f"Domain {n}: Topic {n}" for n in (1, 2, 3)]
+
+
+def test_annotate_brief_names_the_verified_and_annotations_files(rv):
+    w, ws, run, ctx = rv
+    planned(ctx)
+    a = issue(ctx, ["annotate-2"])
+    brief = (w / "intermediate_files" / "briefs" / "annotate-2.md").read_text(encoding="utf-8")
+    assert f"`{(w / RESEARCH / 'verified-2.json').resolve().as_posix()}`" in brief
+    assert f"to `{(w / RESEARCH / 'annotations-2.json').resolve().as_posix()}`" in brief
+    assert a["agents"][0]["agent"] == "literature-annotator"
+    assert a["agents"][0]["label"] == "Domain 2: Topic 2 (notes)"
 
 
 def test_outline_brief_carries_target_length_bibs_and_overrides(rv):
@@ -113,9 +157,7 @@ def test_outline_brief_carries_target_length_bibs_and_overrides(rv):
 
 def test_writer_bibs_include_the_bib_that_holds_an_override_key(rv):
     w, ws, run, ctx = rv
-    planned(ctx)
-    for n in (1, 2):
-        researcher(w, f"research-{n}", "x")
+    researched(ctx)
     write(w / "tier-overrides.md",
           'Tier override (user request): author2x3_2020, author2x32020 (no tier)\n')
     outlined(ctx)                       # section 1 lists only domain 1
@@ -140,17 +182,23 @@ def test_retry_note_and_fresh_attempt_id_on_reissue(rv):
 def test_stale_owned_files_are_moved_aside_before_reissue(rv):
     w, ws, run, ctx = rv
     planned(ctx)
-    a = issue(ctx, ["research-1"])
-    researcher(w, "research-1", a["attempts"]["research-1"])
-    write(w / "literature-domain-2.bib", "other domain\n")
-    a2 = issue(ctx, ["research-1"], notes=[("research-1", "retry")])
-    stale = w / PIPE / "stale" / a2["attempts"]["research-1"]
-    assert (stale / "literature-domain-1.bib").is_file()
-    assert (stale / PIPE / "reports" / "research-1.json").is_file()
-    assert not (w / "literature-domain-1.bib").exists()
-    assert (w / "literature-domain-2.bib").read_text(encoding="utf-8") == "other domain\n"
-    moved = [e["moved"] for e in journal(w) if e["event"] == "issue" and e["unit"] == "research-1"]
-    assert moved[-1] == ["literature-domain-1.bib", f"{PIPE}/reports/research-1.json"]
+    a = issue(ctx, ["find-1"])
+    finder(w, "find-1", a["attempts"]["find-1"])
+    write(w / RESEARCH / "captures-1" / "page.json", "{}")
+    write(w / RESEARCH / "candidates-2.json", "other domain\n")
+    a2 = issue(ctx, ["find-1"], notes=[("find-1", "retry")])
+    stale = w / PIPE / "stale" / a2["attempts"]["find-1"]
+    owned = [f"{RESEARCH}/candidates-1.json", f"{RESEARCH}/slugs-1.json",
+             f"{PIPE}/reports/find-1.json"]
+    for rel in owned:
+        assert (stale / rel).is_file() and not (w / rel).exists()
+    # The captures and the search outputs stay: an earlier round points at them.
+    assert (w / RESEARCH / "captures-1" / "page.json").is_file()
+    assert (w / JSON_DIR / "s2_1_find-1-1.json").is_file()
+    assert (w / RESEARCH / "candidates-2.json").read_text(encoding="utf-8") == "other domain\n"
+    moved = [e["moved"] for e in journal(w) if e["event"] == "issue" and e["unit"] == "find-1"]
+    assert moved[-1] == owned
+    assert not list((w / RESEARCH).glob("*.r1.*"))       # a retry keeps no round
 
 
 def test_the_assembler_reissue_moves_only_its_report(rv):
@@ -198,13 +246,13 @@ def test_a_report_with_another_attempts_id_is_rejected(rv):
 def test_a_report_pointing_at_another_units_file_is_rejected(rv):
     w, ws, run, ctx = rv
     planned(ctx)
-    a = issue(ctx, ["research-1", "research-2"])
-    researcher(w, "research-2", a["attempts"]["research-2"])
-    data = json.loads((w / PIPE / "reports" / "research-2.json").read_text(encoding="utf-8"))
-    report(w, "research-1", dict(data, attempt=a["attempts"]["research-1"]))
-    assert not pl.complete_unit(ctx, "research-1", a["attempts"]["research-1"])
+    a = issue(ctx, ["find-1", "find-2"])
+    finder(w, "find-2", a["attempts"]["find-2"])
+    data = json.loads((w / PIPE / "reports" / "find-2.json").read_text(encoding="utf-8"))
+    report(w, "find-1", dict(data, attempt=a["attempts"]["find-1"]))
+    assert not pl.complete_unit(ctx, "find-1", a["attempts"]["find-1"])
     assert "not the file this unit was asked to write" in rejections(w)[-1][1]
-    assert pl.complete_unit(ctx, "research-2", a["attempts"]["research-2"])
+    assert pl.complete_unit(ctx, "find-2", a["attempts"]["find-2"])
 
 
 def test_a_plan_whose_side_file_disagrees_is_rejected(rv):
@@ -219,35 +267,127 @@ def test_a_plan_whose_side_file_disagrees_is_rejected(rv):
     assert "Renamed" in rejections(w)[-1][1]
 
 
-@pytest.mark.parametrize("bib,why", [
-    ("", "no entries"),
-    ("@book{k,\n  title = {T}\n", "does not validate"),
-    (None, "missing"),
+def _cands(w, n=1):
+    path = w / RESEARCH / f"candidates-{n}.json"
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _break_file_pointer(w):
+    path, data = _cands(w)
+    data["candidates"][0]["file"] = "elsewhere/s2.json"
+    write_json(path, data)
+
+
+def _break_missing_output(w):
+    path, data = _cands(w)
+    data["candidates"][0]["file"] = f"{JSON_DIR}/s2_1_gone.json"
+    write_json(path, data)
+
+
+def _break_web_capture(w):
+    path, data = _cands(w)
+    data["candidates"].append({"stage": "web", "url": "https://x.org/p", "capture": "p.json",
+                               "why": "x"})
+    write_json(path, data)
+
+
+def _break_listed(w):
+    rep = w / PIPE / "reports" / "find-1.json"
+    data = json.loads(rep.read_text(encoding="utf-8"))
+    data["listed_per_search"][f"{JSON_DIR}/s2_1_empty.json"] = 0
+    write_json(rep, data)
+
+
+def _break_slugs(w):
+    write_json(w / RESEARCH / "slugs-1.json", {"sep_entries": ["ok"]})
+
+
+def _break_shape(w):
+    write_json(w / RESEARCH / "candidates-1.json", {"version": 1, "domain": 1})
+
+
+@pytest.mark.parametrize("damage, why", [
+    (_break_file_pointer, "file must be a path under intermediate_files/json/"),
+    (_break_missing_output, "file intermediate_files/json/s2_1_gone.json is missing"),
+    (_break_web_capture, "capture intermediate_files/research/captures-1/p.json is missing"),
+    (_break_listed, "listed_per_search names intermediate_files/json/s2_1_empty.json, which is missing"),
+    (_break_slugs, "malformed encyclopedia slug file"),
+    (_break_shape, "not a candidates file"),
 ])
-def test_a_research_bib_must_validate_and_have_entries(rv, bib, why):
+def test_a_finder_attempt_must_leave_its_files(rv, damage, why):
     w, ws, run, ctx = rv
     planned(ctx)
-    a = issue(ctx, ["research-1"])
-    researcher(w, "research-1", a["attempts"]["research-1"])
-    path = w / "literature-domain-1.bib"
-    if bib is None:
-        path.unlink()
-    else:
-        path.write_text(bib, encoding="utf-8")
-    assert not pl.complete_unit(ctx, "research-1", a["attempts"]["research-1"])
+    a = issue(ctx, ["find-1"])
+    finder(w, "find-1", a["attempts"]["find-1"])
+    damage(w)
+    assert not pl.complete_unit(ctx, "find-1", a["attempts"]["find-1"])
     assert why in rejections(w)[-1][1]
 
 
-def test_a_research_record_counts_entries(rv):
+def test_a_find_record_binds_its_files_and_the_captures(rv):
     w, ws, run, ctx = rv
     planned(ctx)
-    a = issue(ctx, ["research-1"])
-    researcher(w, "research-1", a["attempts"]["research-1"], entries=3)
-    assert pl.complete_unit(ctx, "research-1", a["attempts"]["research-1"])
-    rec = ps.Store(w).read_record("research-1")
-    assert rec["result"]["entries"] == 3 and rec["result"]["attempt"] == "research-1-1"
-    assert set(rec["outputs"]) == {"literature-domain-1.bib", f"{PIPE}/reports/research-1.json"}
-    assert set(rec["inputs"]) == {"intermediate_files/briefs/research-1.md", f"{PIPE}/plan.json"}
+    a = issue(ctx, ["find-1"])
+    finder(w, "find-1", a["attempts"]["find-1"], works=3)
+    path, data = _cands(w)
+    data["candidates"].append({"stage": "web", "url": "https://x.org/p", "capture": "p.json",
+                               "why": "x"})
+    write_json(path, data)
+    write(w / RESEARCH / "captures-1" / "p.json", "{}")
+    assert pl.complete_unit(ctx, "find-1", a["attempts"]["find-1"])
+    rec = ps.Store(w).read_record("find-1")
+    assert rec["result"]["candidates"] == 4 and rec["result"]["attempt"] == "find-1-1"
+    assert set(rec["outputs"]) == {f"{RESEARCH}/candidates-1.json", f"{RESEARCH}/slugs-1.json",
+                                   f"{PIPE}/reports/find-1.json", f"{RESEARCH}/captures-1/p.json"}
+    assert set(rec["inputs"]) == {"intermediate_files/briefs/find-1.md", f"{PIPE}/plan.json"}
+    (w / RESEARCH / "captures-1" / "p.json").write_text("{ }", encoding="utf-8")
+    assert not pl.gather_facts(ctx, state(w)).find_ok
+
+
+def test_an_annotator_attempt_is_checked_against_the_verified_file(rv):
+    w, ws, run, ctx = rv
+    planned(ctx, 1)
+    found(ctx, ["find-1"])
+    FakeSteps().table()["verify"](ctx, {"n_domains": 1})
+    a = issue(ctx, ["annotate-1"])
+    annotator(w, "annotate-1", a["attempts"]["annotate-1"])
+    path = w / RESEARCH / "annotations-1.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    good = json.loads(json.dumps(data))
+    data["works"][0]["basis_sha256"] = "0" * 64
+    write_json(path, data)
+    assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
+    assert "basis_sha256 is not its record's" in rejections(w)[-1][1]
+    good["works"][1] = {"key": good["works"][1]["key"], "decision": "drop", "reason": "a review"}
+    write_json(path, good)
+    assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
+    rec = ps.Store(w).read_record("annotate-1")
+    assert rec["result"]["kept"] == 5 and rec["result"]["dropped"] == 1
+    assert set(rec["inputs"]) == {"intermediate_files/briefs/annotate-1.md",
+                                  f"{RESEARCH}/verified-1.json"}
+
+
+def test_an_annotate_record_binds_the_captures_its_web_records_name(rv):
+    w, ws, run, ctx = rv
+    planned(ctx, 1)
+    write_json(w / RESEARCH / "verified-1.json", {"version": 1, "domain": 1, "drops": [], "records": [
+        {"key": "webx", "web": {"url": "https://x.org/p", "capture": "p.json", "meta": {}},
+         "abstract_sha256": None, "capture_sha256": "c" * 64}]})
+    write(w / RESEARCH / "captures-1" / "p.json", "{}")
+    write(w / RESEARCH / "captures-1" / "unrelated.json", "{}")
+    a = issue(ctx, ["annotate-1"])
+    apath = w / RESEARCH / "annotations-1.json"
+    write_json(apath, {"version": 1, "domain": 1, "overview": {
+        "DOMAIN_OVERVIEW": "O.", "KEY_POSITIONS": "K.", "NOTABLE_GAPS": "G.",
+        "SYNTHESIS_GUIDANCE": "S.", "RELEVANCE_TO_PROJECT": "R."}, "works": [
+        {"key": "webx", "decision": "keep", "reason": "r", "note": "n", "importance": "Low",
+         "tags": [], "web_span": ["a span"], "basis_sha256": "c" * 64}]})
+    report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
+                             "annotations_path": str(apath), "kept": 1, "dropped": 0})
+    assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"]), rejections(w)
+    rec = ps.Store(w).read_record("annotate-1")
+    assert f"{RESEARCH}/captures-1/p.json" in rec["inputs"]
+    assert f"{RESEARCH}/captures-1/unrelated.json" not in rec["inputs"]
 
 
 @pytest.mark.parametrize("kw,ok,why", [
@@ -304,21 +444,22 @@ def test_an_assembler_round_counts_only_while_its_report_is_current(rv):
 def test_an_output_changed_during_validation_fails_the_attempt(rv, monkeypatch):
     w, ws, run, ctx = rv
     planned(ctx)
-    a = issue(ctx, ["research-1"])
-    researcher(w, "research-1", a["attempts"]["research-1"])
+    a = issue(ctx, ["find-1"])
+    finder(w, "find-1", a["attempts"]["find-1"])
+    write(w / RESEARCH / "captures-1" / "p.json", "{}")
     real = pl._semantic_errors
 
     def late_write(ctx_, unit, spec, n, data, result):
         out = real(ctx_, unit, spec, n, data, result)
-        bib = w / "literature-domain-1.bib"
-        bib.write_text(bib.read_text(encoding="utf-8") + "\n% late\n", encoding="utf-8")
+        cap = w / RESEARCH / "captures-1" / "p.json"       # a bound output, not an owned one
+        cap.write_text("{ }", encoding="utf-8")
         return out
 
     monkeypatch.setattr(pl, "_semantic_errors", late_write)
-    assert not pl.complete_unit(ctx, "research-1", a["attempts"]["research-1"])
-    assert rejections(w)[-1] == ("research-1",
+    assert not pl.complete_unit(ctx, "find-1", a["attempts"]["find-1"])
+    assert rejections(w)[-1] == ("find-1",
                                  "an output of the unit changed while it was being validated")
-    assert ps.Store(w).read_record("research-1") is None
+    assert ps.Store(w).read_record("find-1") is None
 
 
 def test_issue_saves_the_counters_before_it_moves_files_or_writes_briefs(rv, monkeypatch):
@@ -330,50 +471,98 @@ def test_issue_saves_the_counters_before_it_moves_files_or_writes_briefs(rv, mon
 
     monkeypatch.setattr(pl.briefs, "write_brief", crash)
     with pytest.raises(RuntimeError):
-        issue(ctx, ["research-1", "research-2"])
+        issue(ctx, ["find-1", "find-2"])
     s = state(w)
-    assert s["issued"] == {"plan": 1, "research-1": 1, "research-2": 1}
-    assert s["attempts"]["research-1"] == 1 and s["next_id"] == 2
+    assert s["issued"] == {"plan": 1, "find-1": 1, "find-2": 1}
+    assert s["attempts"]["find-1"] == 1 and s["next_id"] == 2
     monkeypatch.undo()
-    a = issue(ctx, ["research-1", "research-2"])
-    assert a["attempts"] == {"research-1": "research-1-2", "research-2": "research-2-2"}
+    a = issue(ctx, ["find-1", "find-2"])
+    assert a["attempts"] == {"find-1": "find-1-2", "find-2": "find-2-2"}
     assert a["id"] == 3
 
 
 # ----------------------------------------------------------- gather_facts
 
 
-def _researched(ctx):
-    planned(ctx)
-    a = issue(ctx, ["research-1", "research-2"])
-    for unit in a["units"]:
-        researcher(ctx.workdir, unit, a["attempts"][unit])
-        assert pl.complete_unit(ctx, unit, a["attempts"][unit])
-
-
-def test_research_stays_done_after_the_barrier_stamps_the_bibs(rv):
+def test_research_facts_follow_each_unit(rv):
     w, ws, run, ctx = rv
-    _researched(ctx)
+    steps = FakeSteps()
+    planned(ctx)
+    found(ctx)
+    f = pl.gather_facts(ctx, state(w))
+    assert f.find_ok == {1, 2} and not f.verify_ok and not f.annotate_ok and not f.research_ok
+    steps.table()["verify"](ctx, {"n_domains": 2})
+    assert pl.gather_facts(ctx, state(w)).verify_ok == {1, 2}
+    annotated(ctx)
+    assert pl.gather_facts(ctx, state(w)).annotate_ok == {1, 2}
+    steps.table()["bib"](ctx, {"n_domains": 2})
+    f = pl.gather_facts(ctx, state(w))
+    assert f.research_ok == {1, 2} and not f.research_thin and not f.research_empty
+
+
+def test_thin_and_empty_domains_come_from_the_bib_record(rv):
+    w, ws, run, ctx = rv
+    planned(ctx)
+    a = issue(ctx, ["find-1", "find-2"])
+    finder(w, "find-1", a["attempts"]["find-1"], works=3)
+    finder(w, "find-2", a["attempts"]["find-2"], works=2)
+    for u in ("find-1", "find-2"):
+        assert pl.complete_unit(ctx, u, a["attempts"][u])
+    FakeSteps().table()["verify"](ctx, {"n_domains": 2})
+    a = issue(ctx, ["annotate-1", "annotate-2"])
+    annotator(w, "annotate-1", a["attempts"]["annotate-1"])
+    annotator(w, "annotate-2", a["attempts"]["annotate-2"], drop=("author2x12020", "author2x22020"))
+    for u in ("annotate-1", "annotate-2"):
+        assert pl.complete_unit(ctx, u, a["attempts"][u])
+    FakeSteps().table()["bib"](ctx, {"n_domains": 2})
+    f = pl.gather_facts(ctx, state(w))
+    assert f.research_thin == {1, 2} and f.research_empty == {2}
+
+
+def test_research_stays_done_after_the_barrier_stamps_the_bibs_and_ledgers(rv):
+    w, ws, run, ctx = rv
+    researched(ctx)
     f = pl.gather_facts(ctx, state(w))
     assert f.research_ok == {1, 2} and f.barrier == "none"
+    before = {n: ps.Store(w).read_record(f"bib-{n}") for n in (1, 2)}
     FakeSteps().table()["barrier"](ctx, {"n_domains": 2})
+    ledger = w / JSON_DIR / "cleaning_ledger-literature-domain-1.json"
+    assert ps.sha256_file(ledger) != before[1]["outputs"][
+        f"{JSON_DIR}/cleaning_ledger-literature-domain-1.json"]      # the barrier re-pointed it
     f = pl.gather_facts(ctx, state(w))
     assert f.research_ok == {1, 2} and f.barrier == "ok"
+    assert all(pl.bib_current(ctx, n) for n in (1, 2))
 
 
-def test_a_late_write_to_a_bib_redoes_the_unit_and_the_barrier(rv):
+def test_the_real_bib_step_does_not_rebuild_a_bib_the_barrier_stamped(rv):
+    """step_bib with the pipeline's currency: after the barrier stamped the
+    bib and re-pointed the ledger, the domain is done and nothing runs."""
     w, ws, run, ctx = rv
-    _researched(ctx)
+    researched(ctx)
+    FakeSteps().table()["barrier"](ctx, {"n_domains": 2})
+    calls = []
+    bctx = fake_ctx(w, ws, calls=calls)
+    res = pl.default_steps()["bib"](bctx, {"n_domains": 2})
+    assert res["status"] == "ok" and calls == []
+    assert ps.Store(w).read_record("bib")["result"]["recorded"] == []
+
+
+def test_a_late_write_to_a_bib_or_ledger_redoes_the_bib_and_the_barrier(rv):
+    w, ws, run, ctx = rv
+    researched(ctx)
     FakeSteps().table()["barrier"](ctx, {"n_domains": 2})
     bib = w / "literature-domain-2.bib"
     bib.write_text(bib.read_text(encoding="utf-8") + "\n% late\n", encoding="utf-8")
     f = pl.gather_facts(ctx, state(w))
     assert f.research_ok == {1} and f.barrier == "none"
+    ledger = w / JSON_DIR / "cleaning_ledger-literature-domain-1.json"
+    ledger.write_text(ledger.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    assert pl.gather_facts(ctx, state(w)).research_ok == set()
 
 
 def test_a_failed_barrier_blocks_with_its_line(rv):
     w, ws, run, ctx = rv
-    _researched(ctx)
+    researched(ctx)
     ps.Store(w).write_record("barrier", inputs={}, outputs={}, result={
         "step_status": "blocked", "blocking": ['"error": "S2 unreachable"']})
     f = pl.gather_facts(ctx, state(w))
@@ -519,20 +708,19 @@ def test_a_refs_record_that_is_not_ok_is_never_current(rv):
 def test_init_run_resets_the_attempts_of_a_stale_unit_and_drops_its_record(rv):
     w, ws, run, ctx = rv
     planned(ctx)
-    a = issue(ctx, ["research-1", "research-2"])
-    for unit in a["units"]:
-        researcher(w, unit, a["attempts"][unit])
-        assert pl.complete_unit(ctx, unit, a["attempts"][unit])
-    bib = w / "literature-domain-2.bib"
-    bib.write_text(bib.read_text(encoding="utf-8") + "\n% late\n", encoding="utf-8")
+    found(ctx)
+    cands = w / RESEARCH / "candidates-2.json"
+    cands.write_text(cands.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with ps.Store(w).state_lock():
         s = state(w)
-        s["attempts"] = {"plan": 1, "research-1": 2, "research-2": 2}
+        s["attempts"] = {"plan": 1, "find-1": 2, "find-2": 2}
+        s["verify_stalls"] = 2
         ps.Store(w).save_state(s)
     pl.init_run(w, ws, NAME)
-    assert state(w)["attempts"] == {"plan": 1, "research-1": 2, "research-2": 0}
-    assert ps.Store(w).read_record("research-2") is None
-    assert ps.Store(w).read_record("research-1") is not None
+    assert state(w)["attempts"] == {"plan": 1, "find-1": 2, "find-2": 0}
+    assert "verify_stalls" not in state(w)        # a new start gives Verify its calls again
+    assert ps.Store(w).read_record("find-2") is None
+    assert ps.Store(w).read_record("find-1") is not None
 
 
 def test_init_run_keeps_stale_unit_records_once_deliver_has_started(rv):
@@ -597,16 +785,47 @@ def test_init_run_refuses_while_a_publish_holds_the_lock(rv, monkeypatch):
 def test_init_run_settles_an_action_that_was_out(rv):
     w, ws, run, ctx = rv
     planned(ctx)
-    a = issue(ctx, ["research-1", "research-2"])
-    researcher(w, "research-1", a["attempts"]["research-1"])        # one finished, one died
+    a = issue(ctx, ["find-1", "find-2"])
+    finder(w, "find-1", a["attempts"]["find-1"])        # one finished, one died
     run2 = pl.init_run(w, ws, NAME)
     assert state(w)["action"]["settled"] is True
     pl.run_worker(fake_ctx(w, ws), run2, steps=FakeSteps().table())
     s = state(w)
-    assert s["action"]["units"] == ["research-2"]
-    assert s["action"]["attempts"] == {"research-2": "research-2-2"}
-    assert s["attempts"]["research-2"] == 1                         # the lost attempt did not count
-    assert ps.Store(w).read_record("research-1") is not None
+    assert s["action"]["units"] == ["find-2"]
+    assert s["action"]["attempts"] == {"find-2": "find-2-2"}
+    assert s["attempts"]["find-2"] == 1                         # the lost attempt did not count
+    assert ps.Store(w).read_record("find-1") is not None
+
+
+def test_a_review_started_before_the_switch_runs_research_again(rv):
+    """A review whose researcher action was out when this pipeline took
+    over: the old units are rejected, their records ignored, and Research
+    starts with the finders."""
+    w, ws, run, ctx = rv
+    planned(ctx)
+    store = ps.Store(w)
+    for n in (1, 2):
+        write(w / f"literature-domain-{n}.bib", "@book{old,\n  title = {T}\n}\n")
+        store.write_record(f"research-{n}", inputs={}, outputs={}, result={"entries": 6})
+    with store.state_lock():
+        s = state(w)
+        s["attempts"].update({"research-1": 1, "research-2": 1})
+        s["issued"].update({"research-1": 1, "research-2": 1})
+        s["broadened"] = ["research-2"]
+        s["action"] = {"id": 9, "kind": "agents", "phase": "Research",
+                       "units": ["research-1", "research-2"],
+                       "attempts": {"research-1": "research-1-1", "research-2": "research-2-1"},
+                       "agents": [], "settled": False}
+        s["next_id"] = 9
+        store.save_state(s)
+    run2 = pl.init_run(w, ws, NAME)
+    pl.run_worker(fake_ctx(w, ws), run2, steps=FakeSteps().table())
+    s = state(w)
+    assert "done" not in s
+    assert s["action"]["units"] == ["find-1", "find-2"] and s["phase"] == "Research"
+    assert [r for r in rejections(w) if r[0].startswith("research-")] == [
+        ("research-1", "the unit is not one this pipeline knows"),
+        ("research-2", "the unit is not one this pipeline knows")]
 
 
 def test_a_worker_never_reissues_an_action_that_is_still_out(rv):
@@ -635,6 +854,7 @@ def test_the_full_flow_with_default_agents_reaches_ready(rv):
             s = state(w)
             s["action"]["settled"] = True
             ps.Store(w).save_state(s)
-    assert issued == [("plan",), ("research-1", "research-2"), ("outline",),
-                      ("write-1", "write-2"), ("assemble-1",)]
+    assert issued == [("plan",), ("find-1", "find-2"), ("annotate-1", "annotate-2"),
+                      ("outline",), ("write-1", "write-2"), ("assemble-1",)]
+    assert [c for c in steps.calls if c in ("verify", "bib")] == ["verify", "bib"]
     assert state(w)["ready_to_publish"] is True

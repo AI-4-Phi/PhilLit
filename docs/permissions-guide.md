@@ -75,7 +75,7 @@ therefore still load-bearing on their own.
 
 **Why `Edit(reviews/**)` and no `Write(reviews/**)`?** Claude Code matches file permission checks against `Edit(path)` rules only — an `Edit` rule covers all file-editing tools (Write, Edit, NotebookEdit). A `Write(path)` rule is never consulted and triggers a startup warning in every session (verified in Claude Code 2.1.210). Earlier PhilLit versions shipped `Write(reviews/**)` alongside; `/phillit:setup` now removes it on re-run (`OBSOLETE_RULES` in `setup_workspace.py`).
 
-**Why `Bash` (all commands)?** Domain researcher subagents construct multi-line scripts with variable prefixes (setting variables, then invoking the `bin/phillit-run` wrapper) that no finite set of prefix patterns can enumerate, causing persistent permission prompts. (Note: current Claude Code splits compound commands — `&&`, `;`, pipes, newlines — and matches each subcommand against rules independently, and wildcards may appear at any position. That makes patterns more capable than when this design was chosen, but enumerating every command shape agents generate remains fragile — this design decision stands; see CLAUDE.md "Do not revert to enumerated Bash patterns".) Using bare `Bash` allows all commands, but the `deny` and `ask` rules still provide safety (see evaluation order below).
+**Why `Bash` (all commands)?** Research subagents (the finder) construct multi-line scripts with variable prefixes (setting variables, then invoking the `bin/phillit-run` wrapper) that no finite set of prefix patterns can enumerate, causing persistent permission prompts. (Note: current Claude Code splits compound commands — `&&`, `;`, pipes, newlines — and matches each subcommand against rules independently, and wildcards may appear at any position. That makes patterns more capable than when this design was chosen, but enumerating every command shape agents generate remains fragile — this design decision stands; see CLAUDE.md "Do not revert to enumerated Bash patterns".) Using bare `Bash` allows all commands, but the `deny` and `ask` rules still provide safety (see evaluation order below).
 
 ### Ask Rules (Require Approval)
 ```json
@@ -119,23 +119,25 @@ Beyond permissions, `hooks/hooks.json` configures hooks that run automatically (
 | PreToolUse (`Edit`) | Before any Edit tool call | `block_ledger_write.py` (same wiring) | Same two guards (each with its own `hooks.json` entry and needle) for the Edit-tool spelling; blocking needs PreToolUse, so this cannot live in the PostToolUse `Edit` row below |
 | PreToolUse (`NotebookEdit`) | Before any NotebookEdit tool call | `block_ledger_write.py` (same wiring) | Same two guards for the third file-editing tool — the deny rules are written `Edit(...)`, which Claude Code applies to the whole Write/Edit/NotebookEdit family, but a hook matcher names one tool and so needs its own row |
 | PostToolUse (`Edit`) | After any Edit tool call | `validate_bib_write.py` (via `fast_gate.sh`, needle `.bib`, then `phillit-run`) | Validate `.bib` files after edits (block with reasons) |
-| SubagentStop (no matcher) | After any subagent finishes | `subagent_stop_bib.sh` | Validate BibTeX, clean metadata: the stopping researcher's OWN bibs (named by `researcher_bibs.py` from its transcript: the dispatch prompt's `literature-domain-*.bib` plus every `.bib` it wrote with a file tool), in the review folder or as a stray in the workspace root (`literature-domain-*.bib` only, PhilLit's namespace; any other root `.bib` is treated as the user's own and never touched). Siblings still writing are left alone; when the owner cannot be told, every bib is processed and a `systemMessage` says so, and an own bib that is not on disk is reported the same way. Self-scopes via `.phillit` + `agent_type`, and additionally requires `jq` (absent → emits a `systemMessage` and SKIPS validation for the run), and an active review that `workdir.py resolve` locates (a resolver crash blocks; a resolver error, or a resolved folder that does not exist, emits a `systemMessage` and SKIPS validation for that researcher). The cleaning report goes out as `additionalContext` on the first pass only, since Claude Code continues the subagent's turn for it. A resumed pass (`stop_hook_active` true) still validates and cleans, but never blocks again and sends no report (a cleaner failure becomes a `systemMessage`) |
 
 ## Agent-Specific Configuration
 
 Agents specify `model`, `effort` and `tools` in their frontmatter (see `agents/`); none inherits a model. All are internal to the review workflow, which starts them by qualified name.
 
-| Agent | Model | Tools |
+| Agent | Model, effort | Tools |
 |-------|-------|-------|
-| `literature-review-planner` | `sonnet` | Read, Write |
-| `domain-literature-researcher` | `sonnet` | Bash, Edit, Glob, Grep, Read, Write, WebFetch, WebSearch |
-| `synthesis-planner` | `opus` | Glob, Grep, Read, Write |
-| `synthesis-writer` | `sonnet` | Glob, Grep, Read, Write |
-| `review-assembler` | `opus` | Read, Edit, Write, Grep, Glob |
-| `step-runner` | `sonnet` | Bash |
+| `literature-review-planner` | `opus`, medium | Read, Write |
+| `literature-finder` | `sonnet`, medium | Bash, Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, ToolSearch and the two verbatim fetch tools (`web_evidence.VERBATIM_FETCHERS`; skipped when a user lacks them) |
+| `literature-annotator` | `sonnet`, medium | Read, Write, Glob, Grep |
+| `synthesis-planner` | `opus`, medium | Glob, Grep, Read, Write |
+| `synthesis-writer` | `sonnet`, high | Glob, Grep, Read, Write |
+| `review-assembler` | `sonnet`, medium | Read, Edit, Write, Grep |
+| `step-runner` | `haiku`, medium | Bash |
+
+The finder's effort level sets how much literature a review finds: at high effort a finder searches markedly longer and returns many more candidate works than at medium, and the review's cost rises with it. The finder stays at medium (Johannes's ruling) until it is configurable (PL-72, "Configurable effort level for the literature finder"); do not raise it without his word.
 
 The assembler has no shell, so a bib edit it makes goes through the `.bib` Write/Edit gates. The step-runner runs one `pipeline.py next` per turn; the broad `Bash` allow rule covers it, and its command may never be moved to the background.
 
 **`permissionMode` does not apply in the plugin.** Claude Code ignores `permissionMode` (and `hooks` and `mcpServers`) in plugin subagents, so no agent sets it. Every agent runs in the session's permission mode. Where that mode lets edits through at all (plan mode does not), the `Edit` rules that `/phillit:setup` merges approve an agent's file edits without a prompt (`Edit(reviews/**)`, `Edit(~/.local/state/phillit/reviews/**)`).
 
-Agents inherit the project-level `allow`/`deny`/`ask` rules from the workspace settings. The `Bash` allow rule is inherited by all subagents, so the `domain-literature-researcher` can run multi-line Bash scripts without prompts. The `deny` and `ask` rules are also inherited, maintaining safety.
+Agents inherit the project-level `allow`/`deny`/`ask` rules from the workspace settings. The `Bash` allow rule is inherited by all subagents, so the `literature-finder` can run multi-line Bash scripts without prompts. The `deny` and `ask` rules are also inherited, maintaining safety.

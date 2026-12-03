@@ -345,9 +345,8 @@ class TestConflictVisibility:
     def test_settled_conflict_produces_no_warning(self, tmp_path):
         """A same-DOI disagreement that an entry-scoped record SETTLES is
         not reported: the cleaner did not abstain, so there is nothing for
-        the researcher to act on. Reporting it on every run is what fed the
-        SubagentStop loop (the identical warning, every stop, every
-        researcher)."""
+        anything to act on. Reporting it on every run is what fed a report
+        loop (the identical warning, every pass)."""
         json_dir = make_json_dir(tmp_path, {
             "s2_roff.json": S2_DUMP,
             "verify_3_sparrow2007.json": VERIFY_RESULT,
@@ -561,8 +560,8 @@ class TestMarkerCarriesForwardAcrossRuns:
     """`_apply_cleaned_marker` REPLACES the marker with this run's changes.
     On a re-clean the already-removed `journal` cannot be in
     removed_field_names, so any other change in run 2 erased the record that
-    bib_validator's @article exemption reads - and the researcher was blocked
-    one SubagentStop later for a file nobody had touched."""
+    bib_validator's @article exemption reads - and the next validation
+    failed a file nobody had touched."""
 
     def test_prior_removal_survives_a_later_year_correction(self, tmp_path):
         bib_file, json_dir = make_guard_case(tmp_path)
@@ -670,10 +669,9 @@ class TestMarkerCarriesForwardAcrossRuns:
 
 
 class TestCleanerAndValidatorAgree:
-    """The cleaner and the validator run in the SAME SubagentStop hook, in
+    """The cleaner and the validator run in the SAME bib step, in
     that order. Whatever state the cleaner leaves behind must pass the
-    validator on the next stop - otherwise the hook blocks a researcher for
-    a file it never touched, and tells it to re-add a venue the cleaner
+    validator on the next pass - otherwise it fails a file nobody touched, and tells it to re-add a venue the cleaner
     removed as unverifiable."""
 
     def test_cleaned_article_passes_every_gate(self, tmp_path):
@@ -702,7 +700,7 @@ class TestCleanerAndValidatorAgree:
         only the exemption changed the outcome. Checked against BOTH
         validators - the write gate (validate_bib_write) runs the same
         check_required_fields, so the marker's absence must block the
-        researcher's OWN Write/Edit too, not just the next SubagentStop."""
+        an agent's Write/Edit too, not just the next validation pass."""
         import bib_validator
         import validate_bib_write
 
@@ -1699,7 +1697,7 @@ RAWLS_DOI = "10.2307/j.ctv1pncngc"
 
 
 def _verify_book_record(year, suggested_bibtex_type="book",
-                        crossref_type="monograph"):
+                        crossref_type="monograph", title="The Law of Peoples"):
     """Entry-scoped CrossRef verify record for a book, verify_paper.py shape.
 
     The live failure: JSTOR registered this DOI against the 2001 paperback of
@@ -1712,7 +1710,7 @@ def _verify_book_record(year, suggested_bibtex_type="book",
         "status": "success",
         "source": "crossref",
         "results": [{
-            "title": "The Law of Peoples",
+            "title": title,
             "year": year,
             "year_basis": "published-print",
             "doi": RAWLS_DOI,
@@ -1793,7 +1791,8 @@ class TestBookYearDirectionBound:
         Bookness on EITHER side (record type or bib entry type) triggers the
         bound, so this test keeps both sides article-typed."""
         record = _verify_book_record(2012, suggested_bibtex_type="article",
-                                     crossref_type="journal-article")
+                                     crossref_type="journal-article",
+                                     title="Prescribing Institutions Without Ideal Theory")
         json_dir = make_json_dir(tmp_path, {
             "verify_1_wiens.json": record,
         })
@@ -1904,7 +1903,7 @@ class TestDirectionBoundCoverage:
         """The entry-type fallback must not over-block: an @article whose
         record lacks the field keeps the pre-bound behavior (year may move
         later - the online-first class)."""
-        record = _verify_book_record(2012)
+        record = _verify_book_record(2012, title="Prescribing Institutions Without Ideal Theory")
         del record["results"][0]["suggested_bibtex_type"]
         del record["results"][0]["type"]
         json_dir = make_json_dir(tmp_path, {
@@ -1943,3 +1942,93 @@ class TestDeclineReasonReporting:
         assert result["years_declined"][0][3] == "book-year-direction-unknown"
         assert any("could not be compared" in w for w in result["warnings"])
         assert not any("moved LATER" in w for w in result["warnings"])
+
+
+# --- PL-43: a work Verify kept although CrossRef names another work by its DOI
+
+CHEN_TITLE = ("Supporting or Replacing Students'Reasoning? Cognitive Offloading in "
+              "AI-Assisted Proof Learning")
+JIANG_TITLE = ("AI-based cognitive offloading by students in higher education: "
+               "Factors influencing cognitive delegation to AI")
+
+
+def _kept_conflict_case(tmp_path, bib_title=CHEN_TITLE, api_title=JIANG_TITLE):
+    """Measured shape (run pl43-t1, cites_3_seed3.json): S2's record carries
+    a DOI whose CrossRef record is another work (Jiang 2025). Verify keeps
+    the S2 work on its own record; another entry kept the Jiang record, so
+    its entry-scoped CrossRef envelope is in the same json dir."""
+    json_dir = make_json_dir(tmp_path, {
+        "s2_3_chen2026supporting.json": {
+            "status": "success", "source": "semantic_scholar", "query": "211a",
+            "results": [{"paperId": "211a", "title": CHEN_TITLE, "year": 2026,
+                         "doi": "10.1/jiang", "authors": [{"name": "Wei Chen"}],
+                         "venue": "Computers & Education",
+                         "journal": {"name": "Computers & Education", "volume": "9",
+                                     "pages": "1-9"},
+                         "publicationTypes": ["JournalArticle"]}],
+            "count": 1, "errors": []},
+        "verify_1_jiang2025aibased.json": {
+            "status": "success", "source": "crossref", "query": "10.1/jiang",
+            "results": [{"verified": True, "doi": "10.1/jiang", "title": api_title,
+                         "authors": [{"family": "Jiang", "given": "Li"}], "editors": [],
+                         "year": 2025, "year_basis": "published",
+                         "container_title": "Social Sciences & Humanities Open",
+                         "volume": "12", "issue": "3", "page": "100-120",
+                         "publisher": "Elsevier", "suggested_bibtex_type": "article"}],
+            "count": 1, "errors": []},
+    })
+    bib = tmp_path / "literature-domain-3.bib"
+    bib.write_text("@article{chen2026supporting,\n  author = {Wei Chen},\n"
+                   f"  title = {{{bib_title}}},\n  journal = {{Computers \\& Education}},\n"
+                   "  year = {2026},\n  volume = {9},\n  pages = {1--9},\n"
+                   "  doi = {10.1/jiang},\n  keywords = {offloading, High}\n}\n",
+                   encoding="utf-8")
+    return bib, json_dir
+
+
+def test_a_doi_record_of_another_work_does_not_clean_the_entry(tmp_path):
+    bib, json_dir = _kept_conflict_case(tmp_path)
+    before = bib.read_text(encoding="utf-8")
+    result = clean_bibtex(bib, json_dir)
+    assert result["abstained_entries"] == 1 and result["years_corrected"] == 0
+    assert result["cleaned_entries"] == {}
+    assert bib.read_text(encoding="utf-8") == before
+    assert any("has another title" in w for w in result["warnings"])
+    ledger = json.loads((tmp_path / "intermediate_files" / "json"
+                         / "cleaning_ledger-literature-domain-3.json")
+                        .read_text(encoding="utf-8"))
+    rec = ledger["entries"]["chen2026supporting"]
+    assert rec["cleaning_abstained"] == "doi_names_another_title"
+    # The DOI names another work: nothing about this entry is attested.
+    assert rec["api_matched"] is False
+    assert rec["verified_identifier"] is None and rec["verified_identifier_value"] is None
+
+
+@pytest.mark.parametrize("api_title", [
+    CHEN_TITLE,                                    # the same work: cleaned as before
+    "<i>Supporting or Replacing Students'Reasoning?</i> Cognitive Offloading in "
+    "AI-Assisted Proof Learning",                  # CrossRef markup
+    "Supporting or Replacing Students'Reasoning? Cognitive Offloading in "
+    "AI-Assisted Proof Learning&amp;nbsp;",       # double-escaped no-break space
+])
+def test_a_doi_record_of_the_same_work_still_cleans(tmp_path, api_title):
+    bib, json_dir = _kept_conflict_case(tmp_path, api_title=api_title)
+    result = clean_bibtex(bib, json_dir)
+    assert result["abstained_entries"] == 0 and result["years_corrected"] == 1
+
+
+def test_only_an_entry_scoped_record_of_another_title_abstains(tmp_path):
+    """A broad dump's record of the DOI with another title is matched as
+    before (measured on pl43-t1: an OpenAlex survey title with its full
+    subtitle was the only such hit, 1 of 1141 entries)."""
+    bib, json_dir = _kept_conflict_case(tmp_path)
+    verify = json_dir / "verify_1_jiang2025aibased.json"
+    data = json.loads(verify.read_text(encoding="utf-8"))
+    data["results"].append(dict(data["results"][0], doi="10.1/other", title="Another"))
+    verify.write_text(json.dumps(data), encoding="utf-8")     # now a broad dump
+    clean_bibtex(bib, json_dir)
+    ledger = json.loads((tmp_path / "intermediate_files" / "json"
+                         / "cleaning_ledger-literature-domain-3.json").read_text(encoding="utf-8"))
+    # (The pooled 2025/2026 year conflict still abstains, as before.)
+    assert ledger["entries"]["chen2026supporting"].get("cleaning_abstained") != \
+        "doi_names_another_title"

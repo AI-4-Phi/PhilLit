@@ -488,6 +488,14 @@ class TestBibliography:
         assert len(res["cited"]) == 118 and res["cited"][0] == "alonbarkat2023human"
         assert res["nothing_cited"] is False and res["lines"] == {}
 
+    def test_a_refused_doi_merge_is_information_not_a_failure(self):
+        out, err = fx("bibliography_clean")
+        err += ("  [DEDUP] refused: chen2026supporting and jiang2025aibased share DOI "
+                "10.1/jiang but title and first author differ: kept both\n")
+        res = pp.parse_bibliography(0, out, err)
+        assert res["status"] == "ok"
+        assert lines_of(res, "dedup")[-1].startswith("  [DEDUP] refused: chen2026supporting")
+
     def test_nothing_cited_is_ok_and_flagged(self):
         res = run(pp.parse_bibliography, "bibliography_nothing_cited", 0)
         assert res["status"] == "ok" and res["nothing_cited"] is True and res["references"] == 0

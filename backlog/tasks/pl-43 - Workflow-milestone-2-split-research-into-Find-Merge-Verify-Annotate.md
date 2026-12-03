@@ -1,10 +1,10 @@
 ---
 id: PL-43
 title: 'Workflow milestone 2: split research into Find, Merge, Verify, Annotate'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-11-25T21:20:00Z'
+updated_date: '2026-12-03T11:27:03Z'
 labels:
   - agents
   - test-run
@@ -12,7 +12,7 @@ dependencies:
   - PL-13
 type: feature
 project: Accuracy
-ordinal: 2100
+ordinal: 1000
 ---
 
 ## Description
@@ -26,5 +26,5 @@ Shape in `docs/known-issues/pl13-workflow/spec.md`, Milestone 2. Measure against
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Findings from the 2026-11-25 documentation review that bear on this card: `docs/known-issues/pl13-workflow/docs-review.md` (local).
+Part 1 (Find, Verify, Annotate, bib per domain) is released in 0.7.0. Next, in the approved order: PL-69, then PL-71 (prune the board, needs Johannes), then Part 2 (Merge, Describe, cross-domain links) with PL-70 bundled in. Part 1's measurement: `docs/known-issues/pl43-research-split/comparison.md` (local). Findings from the 2026-11-25 documentation review: `docs/known-issues/pl13-workflow/docs-review.md` (local).
 <!-- SECTION:NOTES:END -->

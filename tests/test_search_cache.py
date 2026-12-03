@@ -257,3 +257,35 @@ class TestCacheEdgeCases:
         key = cache_key(source="test", query="free will & moral responsibility")
         assert key.startswith("test_")
         assert len(key) > 5
+
+
+def test_a_truncated_pickle_is_a_miss_and_is_removed():
+    key = cache_key("t", q="truncated")
+    put_cache(key, {"value": 1})
+    path = search_cache.cache_dir() / f"{key}.pkl"
+    path.write_bytes(path.read_bytes()[:3])
+    assert get_cache(key) is None
+    assert not path.exists()
+    assert put_cache(key, {"value": 2}) and get_cache(key) == {"value": 2}
+
+
+def test_put_cache_uses_a_temp_file_of_its_own(monkeypatch):
+    """Two writers of one key must not share (and truncate) one temp file;
+    the temp file is never a *.pkl, and none is left behind."""
+    import tempfile as _tempfile
+
+    names = []
+    real = _tempfile.mkstemp
+
+    def spy(*a, **k):
+        fd, name = real(*a, **k)
+        names.append(name)
+        return fd, name
+
+    monkeypatch.setattr(search_cache.tempfile, "mkstemp", spy)
+    key = cache_key("t", q="tmp")
+    put_cache(key, 1)
+    put_cache(key, 2)
+    assert len(set(names)) == 2 and all(n.endswith(".tmp") for n in names)
+    assert sorted(p.name for p in search_cache.cache_dir().iterdir()) == [f"{key}.pkl"]
+    assert get_cache(key) == 2

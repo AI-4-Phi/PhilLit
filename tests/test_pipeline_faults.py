@@ -278,7 +278,7 @@ def test_a_section_without_a_report_is_reissued_once_then_blocks(tmp_path):
     assert rejected == [("write-1-1", "no report file"), ("write-1-2", "no report file")]
     # the first attempt's plausible section was set aside before the retry
     assert (r.w / PIPE / "stale" / "write-1-2" / "synthesis-section-1.md").is_file()
-    assert r.steps.calls == ["gaps", "barrier", "overrides"]
+    assert r.steps.calls == ["verify", "bib", "gaps", "barrier", "overrides"]
 
 
 def test_a_writer_without_support_lines_is_reissued_with_the_note_then_blocks(tmp_path):
@@ -474,7 +474,7 @@ def test_a_fabricated_done_is_not_a_publish(tmp_path):
     r = Review(tmp_path)
     agents = default_agents()
     reply, settled = None, 0
-    for _ in range(4):                                  # Plan, Research, Outline, Write
+    for _ in range(5):                                  # Plan, Find, Annotate, Outline, Write
         reply = r.next(settled)
         settled = play(r.w, agents)
     assert reply["phase"] == "Write"

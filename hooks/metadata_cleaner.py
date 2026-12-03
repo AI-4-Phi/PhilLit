@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Metadata provenance cleaner for SubagentStop hook.
+"""Metadata provenance cleaner, run by the pipeline's bib step.
 
 Removes BibTeX bibliographic metadata that cannot be verified against API output,
 preventing hallucinated data from persisting in the bibliography.
 
 This is a fix, not a block: it automatically removes unverifiable fields while
-preserving verified data, and lets the subagent finish.
+preserving verified data, and lets the bib step go on.
 
 Features:
 1. Removes unverifiable fields (journal, booktitle, volume, number, pages, publisher, doi)
@@ -23,6 +23,7 @@ Output: JSON to stdout with cleaning summary
 Exit codes: 0 = success, 2 = file not found/read error
 """
 
+import html
 import io
 import json
 import os
@@ -46,6 +47,7 @@ from bib_identity import (
     normalize_journal,
     normalize_pages,
     title_key,
+    titles_differ_by_subtitle,
     venue_key,
     year_key,
 )
@@ -346,7 +348,7 @@ def find_doi_year_conflicts(doi: str, index: 'MetadataIndex') -> dict:
     broad-dump years overwrite verified ones. A disagreement that makes the
     cleaner ABSTAIN is warned about in clean_bibtex; one an entry-scoped
     record settles is not, because nothing is left for the researcher to do
-    (and the SubagentStop report must not repeat it every run). A year the
+    (and the cleaner's report must not repeat it every run). A year the
     settling record then rewrites is reported in `applied_year_corrections`."""
     if not doi:
         return {}
@@ -901,10 +903,44 @@ def _record_completeness(record: dict) -> int:
     return len(_supplied_fields(record))
 
 
+# Markup an API title may carry (CrossRef serves HTML), and a no-break space
+# entity left after one decoding (a double-escaped `&amp;nbsp;`).
+_TITLE_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>")
+_TITLE_NBSP_RE = re.compile(r"&(?:nbsp|#160|#x0*a0);", re.IGNORECASE)
+
+
+def _plain_title(value) -> str:
+    text = value if isinstance(value, str) else ""
+    return _TITLE_NBSP_RE.sub(" ", html.unescape(_TITLE_TAG_RE.sub("", text)))
+
+
+def _doi_names_another_title(entry, api_entry: dict) -> bool:
+    """Does the record found by this entry's DOI carry another work's title?
+    Both titles present, unequal under `title_key` and not one a subtitle of
+    the other, and not the entry's `booktitle` (a chapter may carry its
+    book's DOI). Measured (PL-43): a work Verify kept on its own record because
+    CrossRef's record for its DOI is another work's; that work's entry-scoped
+    CrossRef record, kept by another entry, would otherwise rewrite this
+    entry's year and strip its details. Asked of an ENTRY-SCOPED record
+    only (the one class that may rewrite a year): on the pl43-t1 bibs a broad
+    dump's longer title for the same work (an OpenAlex survey title with its
+    full subtitle) was the only other hit, 1 of 1141 entries."""
+    bib_title = entry.fields.get('title') or ''
+    api_title = _plain_title(api_entry.get('title'))
+    if not title_key(bib_title) or not title_key(api_title):
+        return False
+    if title_key(api_title) == title_key(entry.fields.get('booktitle') or ''):
+        return False        # a chapter whose DOI is its book's
+    return (title_key(bib_title) != title_key(api_title)
+            and not titles_differ_by_subtitle(bib_title, api_title))
+
+
 class CleaningAbstention:
     """Third outcome of find_api_entry_for_bib_entry: this entry's DOI matched
     indexed records - its existence is confirmed - but the year evidence is
-    contradictory, so the cleaner declines to clean. Falsy on purpose: for
+    contradictory, so the cleaner declines to clean. (Reason
+    `doi_names_another_title`: the DOI's record is another work, so the
+    ledger attests nothing for the entry.) Falsy on purpose: for
     every cleaning decision an abstention behaves exactly like no-match; only
     the cleaning ledger records the difference (api_matched: True +
     cleaning_abstained), so a year-scoped refusal is never converted into an
@@ -912,7 +948,8 @@ class CleaningAbstention:
     __slots__ = ("reason", "normalized_doi")
 
     def __init__(self, reason: str, normalized_doi: str):
-        self.reason = reason  # "scoped_year_disagreement" | "pooled_year_conflict"
+        # "scoped_year_disagreement" | "pooled_year_conflict" | "doi_names_another_title"
+        self.reason = reason
         self.normalized_doi = normalized_doi
 
     def __bool__(self) -> bool:
@@ -926,6 +963,9 @@ def find_api_entry_for_bib_entry(entry, index: MetadataIndex):
     affirmative match exists, or a CleaningAbstention - in both of the
     latter cases the entry is left completely untouched by the cleaner.
 
+    A DOI whose record carries another work's title
+    (`_doi_names_another_title`) returns a CleaningAbstention too.
+
     A DOI whose pooled evidence CONFLICTS on year, with no entry-scoped
     verify_* record to settle it, returns a CleaningAbstention - and does so
     without trying the title+year fallback (see the inline comment on that
@@ -937,10 +977,19 @@ def find_api_entry_for_bib_entry(entry, index: MetadataIndex):
     Note the conflict test is EXISTENCE-based, not plurality-based: two
     records saying 2007 and one saying 2019 still abstain. That is
     intentional for a destructive fixer - do not "optimize" it into majority
-    rule without evidence that the majority is right."""
+    rule without evidence that the majority is right.
+
+    Residual: the title+year fallback checks no author, so a DOI-less entry
+    can match another same-title, same-year work's record."""
     doi_value = entry.fields.get('doi')
     if doi_value:
         api = find_api_entry_by_doi(doi_value, index)
+        if (api is not None and api.get("entry_scoped")
+                and _doi_names_another_title(entry, api)):
+            # The DOI found a record of another work: it cannot correct
+            # this one. Abstain, without the title+year fallback (the DOI
+            # did match; see the pooled-conflict comment below).
+            return CleaningAbstention("doi_names_another_title", normalize_doi(doi_value))
         if api is not None:
             # An entry-scoped verify_* record is a direct CrossRef lookup on
             # this DOI: it carries correction authority and settles a
@@ -1347,7 +1396,7 @@ def plan_entry_cleaning(entry, index: MetadataIndex, api_entry: dict) -> dict:
 def _apply_cleaned_marker(entry, plan: dict) -> None:
     """Set a single METADATA_CLEANED tag on keywords, REPLACING any existing
     marker(s) rather than appending - a re-parsed bib re-cleaned
-    on a second SubagentStop must not accumulate duplicate markers.
+    on a second pass must not accumulate duplicate markers.
 
     The replacement CARRIES FORWARD what the prior marker still attests:
     every removed name whose field is STILL absent from the entry (checked
@@ -1598,8 +1647,7 @@ def write_cleaning_ledger(bib_path: Path, ledger_entries: dict, breaker_tripped:
         # bind" -- which is the safe direction.
         #
         # The enrichment ledger is deliberately NOT on this schema. It is
-        # written during the researcher's Stage 5.5, before this cleaner runs
-        # at SubagentStop and rewrites the bib, so any hash it took would be
+        # written before this cleaner runs and rewrites the bib, so any hash it took would be
         # of a superseded text and would always fail.
         "bib_sha256": bib_file_sha256(bib_path),
         "breaker_tripped": bool(breaker_tripped),
@@ -1749,7 +1797,7 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
         "applied_fields_removed_by_name": {},
         "applied_demotions": 0,
         # One {key, old, new, source_file, year_basis} per year rewritten, so
-        # the SubagentStop report can name the rewrite instead of leaving it
+        # the cleaner's report can name the rewrite instead of leaving it
         # silent (the METADATA_CLEANED marker records it in the bib only).
         "applied_year_corrections": [],
         "skipped_files": [],
@@ -1814,8 +1862,8 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
     # header dedupe does not read (`@article(k1,`, `@my-type{`) would be
     # dropped there instead. The validator blocks on the
     # same list (bib_comments.comment_defects); this is what keeps the text
-    # intact until the researcher fixes it, since the SubagentStop hook runs
-    # the cleaner whether or not validation passed. Deliberately unconditional
+    # intact until it is fixed, since the cleaner runs
+    # whether or not validation passed. Deliberately unconditional
     # - refused even when nothing would be cleaned this pass: the text is a
     # hazard for any future rewrite, and a ledger for a file the validator
     # rejects would attest a state about to change.
@@ -1837,16 +1885,21 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
             # an entry-scoped record settled is not warned about: the cleaner
             # acted on it, and any year it rewrote is reported in
             # applied_year_corrections. (Warning on every conflict repeated
-            # the same lines in every SubagentStop report.) Both abstention
+            # the same lines in every report.) Both abstention
             # reasons imply a pooled conflict; the reason is the fallback.
             doi_value = entry.fields.get('doi', '')
-            conflicts = find_doi_year_conflicts(doi_value, index)
-            detail = "; ".join(
-                f"{year} ({', '.join(files)})"
-                for year, files in sorted(conflicts.items())) or api_entry.reason
-            result["warnings"].append(
-                f"{entry_key}: indexed sources disagree on year for DOI "
-                f"{api_entry.normalized_doi}: {detail}")
+            if api_entry.reason == "doi_names_another_title":
+                result["warnings"].append(
+                    f"{entry_key}: the record found by DOI {api_entry.normalized_doi} "
+                    "has another title; not cleaned")
+            else:
+                conflicts = find_doi_year_conflicts(doi_value, index)
+                detail = "; ".join(
+                    f"{year} ({', '.join(files)})"
+                    for year, files in sorted(conflicts.items())) or api_entry.reason
+                result["warnings"].append(
+                    f"{entry_key}: indexed sources disagree on year for DOI "
+                    f"{api_entry.normalized_doi}: {detail}")
             # The DOI matched - existence is confirmed - but the year
             # evidence is contradictory, so cleaning declines. The
             # ledger attests existence with an additive refusal reason;
@@ -1855,6 +1908,15 @@ def clean_bibtex(bib_path: Path, json_dirs) -> dict:
             # re-checks the DOI, so no extra trust is granted downstream.
             result["unmatched_entries"] += 1
             result["abstained_entries"] += 1
+            if api_entry.reason == "doi_names_another_title":
+                # The DOI's record is ANOTHER work: the match proves only
+                # that the DOI exists, never this entry. Nothing is attested,
+                # so no tier and no DOI-bound evidence path comes from it.
+                ledger_entries[entry_key] = {
+                    **_ledger_entry_for_unmatched(entry),
+                    "cleaning_abstained": api_entry.reason,
+                }
+                continue
             ledger_entries[entry_key] = {
                 "api_matched": True,
                 "verified_identifier": "doi",
@@ -1994,10 +2056,9 @@ def main():
     try:
         result = clean_bibtex(bib_path, json_dirs)
     except Exception as e:
-        # The contract with subagent_stop_bib.sh is JSON on stdout. A bare
-        # traceback makes the hook's `jq` fail, and the hook treats that as
-        # "nothing cleaned" — silence byte-identical to a clean run. Report
-        # the failure in-band instead.
+        # The contract with the caller is JSON on stdout. A bare traceback
+        # would read as "nothing cleaned" — silence byte-identical to a
+        # clean run. Report the failure in-band instead.
         traceback.print_exc(file=sys.stderr)
         print(json.dumps({
             "success": False,

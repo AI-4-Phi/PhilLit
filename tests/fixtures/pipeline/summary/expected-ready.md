@@ -85,11 +85,11 @@ Full-text pass: rejected: identity_mismatch 1; 1 stored PDFs matched no entry.
 ## Source issues during literature search
 
 ```
-Domain Epistemic trust: Semantic Scholar: HTTP 429 after 3 retries
+Domain Epistemic trust: CORE:  no API key set
 ```
 
 ```
-Domain Epistemic trust: CORE:  no API key set
+Domain Epistemic trust: Semantic Scholar: HTTP 429 after 3 retries
 ```
 
 Domain Machine testimony reported no source issues; its NOTABLE_GAPS text:
@@ -97,6 +97,36 @@ Domain Machine testimony reported no source issues; its NOTABLE_GAPS text:
 ```
 Stage 1 fetch failed: testimony (status: 503)
 Little work on  machine testimony in law.
+```
+
+## Candidates not kept
+
+Domain Epistemic trust, dropped by Verify:
+
+```
+intermediate_files/json/s2_1_main.json record 3: no_match (no source found the work)
+```
+
+```
+https://example.org/post: insufficient_identity
+```
+
+Domain Epistemic trust, dropped by the annotator:
+
+```
+k1: a book review, not the book
+```
+
+Domain Epistemic trust, dropped by the bib step:
+
+```
+webx: fill not in capture (title 'Gone')
+```
+
+Domain Epistemic trust, kept works whose note was not written from the attested abstract:
+
+```
+smith2019deep: no attested abstract
 ```
 
 ## Sections
@@ -257,16 +287,18 @@ The Markdown and DOCX files keep the characters the PDF lacks.
 
 ## Agents
 
+annotator: 2 unit(s), 2 attempt(s).
+
 assembler: 3 unit(s), 3 attempt(s).
 
-planner: 1 unit(s), 1 attempt(s).
+finder: 2 unit(s), 3 attempt(s); find-1 took 2 attempts.
 
-researcher: 2 unit(s), 3 attempt(s); research-2 took 2 attempts.
+planner: 1 unit(s), 1 attempt(s).
 
 synthesis-planner: 1 unit(s), 1 attempt(s).
 
 writer: 2 unit(s), 3 attempt(s); write-2 took 2 attempts.
 
-Domains given a broadened attempt: research-2.
+Domains given a broadened attempt: find-1.
 
 The pipeline worker was restarted 1 time(s).

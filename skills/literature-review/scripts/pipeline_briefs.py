@@ -37,7 +37,7 @@ BRIEFS_DIR = Path(__file__).resolve().parent.parent / "briefs"
 BRIEF_OUT_DIR = "intermediate_files/briefs"
 REPORTS_DIR = PIPELINE_DIR + "/reports"
 
-ROLES = ("planner", "researcher", "synthesis-planner", "writer", "assembler")
+ROLES = ("planner", "finder", "annotator", "synthesis-planner", "writer", "assembler")
 
 # Fields a template may use without the caller supplying them.
 OPTIONAL_FIELDS = {"attempt_note": "", "round_note": ""}
@@ -46,9 +46,16 @@ OPTIONAL_FIELDS = {"attempt_note": "", "round_note": ""}
 RETRY_NOTE = ("An earlier attempt at this task ended without a valid report. "
               "Its files were set aside, so do the whole task again and write "
               "the report last.")
-BROADEN_NOTE = ("An earlier attempt at this domain found fewer than five works. "
-                "Its file was set aside, so write the whole bibliography again "
-                "and broaden your search terms within the domain's focus.")
+BROADEN_NOTE = ("An earlier round of this domain kept fewer than five works. The "
+                "pipeline keeps that round's candidates, slug file and report and "
+                "adds this round to them, so search more widely within the domain's "
+                "focus (other search terms, sources and citation chains) and write a "
+                "new candidates file, slug file and report for this round. Never "
+                "rewrite or copy the earlier round's files. The earlier round's "
+                "candidates point into its search outputs and captures, so give "
+                "every search output and capture of this round a label that "
+                "starts with r2 (s2_N_r2q1.json, web-r2q1), never a label the "
+                "earlier round may have used.")
 SUPPORT_LINES_NOTE = ("An earlier attempt at this section did not list its "
                       "support lines. Its file was set aside, so write the "
                       "section again, and list one support line for every "
@@ -137,21 +144,11 @@ def write_brief(store, unit: str, role: str, fields: dict) -> str:
     return _posix(path)
 
 
-def dispatch_prompt(role: str, brief_path: str, output_path: str | None) -> str:
-    """The one-line prompt an agent is started with.
-
-    A researcher's prompt also carries the line ``hooks/researcher_bibs.py``
-    reads to learn which bib the researcher owns: "Write output to: `<bib>`".
-    That hook reads the dispatch prompt, never the brief.
-    """
+def dispatch_prompt(role: str, brief_path: str) -> str:
+    """The one-line prompt an agent is started with."""
     if role not in ROLES:
         raise ValueError(f"unknown role: {role!r}")
-    prompt = f"Read your brief at `{brief_path}` and carry it out."
-    if role == "researcher":
-        if not output_path:
-            raise ValueError("a researcher's prompt needs its output path")
-        prompt += f" Write output to: `{output_path}`"
-    return prompt
+    return f"Read your brief at `{brief_path}` and carry it out."
 
 
 # --- small helpers for the callers' fields -----------------------------------------
@@ -215,6 +212,15 @@ def _reason_list_ok(v) -> str | None:
     return None
 
 
+def _listed_ok(v) -> str | None:
+    if not isinstance(v, dict):
+        return "must be an object"
+    for k, n in v.items():
+        if not (isinstance(k, str) and k.strip() and _is_int(n) and n >= 0):
+            return "must map each search output file to a whole number, 0 or more"
+    return None
+
+
 def _retracted_ok(v) -> str | None:
     if not isinstance(v, list):
         return "must be a list"
@@ -229,8 +235,11 @@ def _retracted_ok(v) -> str | None:
 # carries "attempt", the attempt id its brief gave (R11): a late report from
 # an older attempt of the same unit is never accepted.
 _SCHEMAS: dict[str, dict[str, Callable]] = {
-    "researcher": {"bib_path": _str_ok, "sources": _count_ok,
-                   "source_issues": _str_list_ok},
+    "finder": {"candidates_path": _str_ok, "sources": _count_ok,
+               "source_issues": _str_list_ok, "gaps": _str_list_ok,
+               "listed_per_search": _listed_ok, "search_date": _str_ok,
+               "search_sources": _str_list_ok},
+    "annotator": {"annotations_path": _str_ok, "kept": _count_ok, "dropped": _count_ok},
     "planner": {"plan_path": _str_ok, "domains": _positive_ok},
     "synthesis-planner": {"outline_path": _str_ok, "sections": _positive_ok},
     "writer": {"section_path": _str_ok, "claims_checked": _count_ok,
@@ -244,7 +253,8 @@ for _schema in _SCHEMAS.values():
     _schema["attempt"] = _str_ok
 
 # role -> the report field naming the file the unit was asked to write.
-_PATH_FIELD = {"researcher": "bib_path", "planner": "plan_path",
+_PATH_FIELD = {"finder": "candidates_path", "annotator": "annotations_path",
+               "planner": "plan_path",
                "synthesis-planner": "outline_path", "writer": "section_path"}
 
 

@@ -336,3 +336,116 @@ def test_cli_refusal_resolves_the_cross_skill_import_in_a_clean_process(tmp_path
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
     assert out["error"] == "excluded-host:iep.utm.edu"
+
+
+# ---------------------------------------------------------------------------
+# page metadata, --fetched-with, --capture-dir (PL-43 part 1)
+# ---------------------------------------------------------------------------
+
+def _run_main(monkeypatch, argv, stdin_text=""):
+    import io
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_text))
+    monkeypatch.setattr(sys, "argv", ["fetch_web.py", *argv])
+    assert fw.main() == 0
+
+
+def test_meta_precedence():
+    html = (
+        "<html><head><title>Page Title</title>"
+        '<meta name="DC.title" content="DC Title">'
+        '<meta name="citation_title" content="Citation Title">'
+        '<meta name="DC.creator" content="Dc, Person">'
+        '<meta name="citation_author" content="Omohundro, Steve">'
+        '<meta name="citation_author" content="Second, Author">'
+        '<meta name="author" content="Plain Author">'
+        '<meta name="DC.date" content="2001-01-01">'
+        '<meta name="citation_date" content="2002-02-02">'
+        '<meta name="citation_publication_date" content="2008/09/01">'
+        '<meta property="og:title" content="OG Title">'
+        "</head><body><p>body</p></body></html>")
+    meta = fw.extract_meta(html)
+    assert meta == {"title": "Citation Title",
+                    "authors": ["Omohundro, Steve", "Second, Author"],
+                    "date": "2008/09/01"}
+    # lower tiers win only when the higher ones are absent
+    html2 = ('<html><head><title>Page Title</title>'
+             '<meta name="DC.title" content="DC Title">'
+             '<meta name="DC.creator" content="Dc, Person">'
+             '<meta name="author" content="Plain Author">'
+             '<meta name="citation_date" content="2002-02-02">'
+             '<meta name="DC.date" content="2001-01-01">'
+             "</head><body>x</body></html>")
+    assert fw.extract_meta(html2) == {
+        "title": "DC Title", "authors": ["Dc, Person"], "date": "2002-02-02"}
+    html3 = ('<html><head><meta name="author" content="Plain Author">'
+             '<meta name="DC.date" content="2001-01-01"></head>'
+             "<body><h1>Heading</h1></body></html>")
+    assert fw.extract_meta(html3) == {
+        "title": "Heading", "authors": ["Plain Author"], "date": "2001-01-01"}
+
+
+def test_title_only_page():
+    meta = fw.extract_meta("<html><head><title>Only A Title</title></head>"
+                           "<body><p>x</p></body></html>")
+    assert meta == {"title": "Only A Title", "authors": [], "date": None}
+
+
+def test_html_capture_record_carries_meta():
+    body = ('<html><head><title>T</title>'
+            '<meta name="citation_author" content="Smith, Ann">'
+            "</head><body><p>" + "word " * 50 + "</p></body></html>").encode()
+    rec = fw.build_record_from_response(
+        "https://a.example/x", "https://a.example/x", 200, "text/html", body)
+    assert rec["meta"] == {"title": "T", "authors": ["Smith, Ann"], "date": None}
+
+
+def test_pdf_capture_record_carries_meta_from_the_pdf_title(monkeypatch):
+    monkeypatch.setattr(fw, "extract_pdf", lambda data: ("PDF Title", "real pdf text"))
+    rec = fw.build_record_from_response(
+        "https://a.example/x", "https://a.example/x", 200,
+        "application/pdf", b"%PDF-1.7 stuff")
+    assert rec["meta"] == {"title": "PDF Title", "authors": [], "date": None}
+
+
+def test_stdin_fetched_with_is_recorded(monkeypatch, tmp_path):
+    _run_main(monkeypatch, [
+        "--stdin", "--url", "https://a.example/x", "--citekey", "k",
+        "--review-dir", str(tmp_path), "--fetched-with", "mcp__fetch__fetch"],
+        "page text " * 30)
+    rec = json.loads((tmp_path / "intermediate_files" / "web_captures"
+                      / "k.json").read_text(encoding="utf-8"))
+    assert rec["fetched_with"] == "mcp__fetch__fetch"
+    assert rec["provenance"] == "agent"
+
+
+def test_fetched_with_is_refused_without_stdin(monkeypatch, tmp_path, capsys):
+    import pytest
+    monkeypatch.setattr(sys, "argv", [
+        "fetch_web.py", "--url", "https://a.example/x", "--citekey", "k",
+        "--review-dir", str(tmp_path), "--fetched-with", "mcp__fetch__fetch"])
+    with pytest.raises(SystemExit) as exc:
+        fw.main()
+    assert exc.value.code != 0
+    assert not (tmp_path / "intermediate_files").exists()
+
+
+def test_capture_dir(monkeypatch, tmp_path):
+    cap_dir = tmp_path / "elsewhere"
+    review = tmp_path / "review"
+    _run_main(monkeypatch, [
+        "--stdin", "--url", "https://a.example/x", "--citekey", "k",
+        "--review-dir", str(review), "--capture-dir", str(cap_dir),
+        "--fetched-with", "mcp__fetch__fetch"], "page text " * 30)
+    assert (cap_dir / "k.json").is_file()
+    assert not (review / "intermediate_files" / "web_captures" / "k.json").exists()
+
+
+def test_capture_dir_keeps_the_never_clobber_rule(monkeypatch, tmp_path):
+    cap_dir = tmp_path / "elsewhere"
+    good = {"url": "https://a.example/x", "text": "good"}
+    fw.write_capture(cap_dir, "k", good)
+    monkeypatch.setattr(fw, "MAX_BYTES", 10)
+    _run_main(monkeypatch, [
+        "--stdin", "--url", "https://a.example/x", "--citekey", "k",
+        "--capture-dir", str(cap_dir)], "x" * 50)
+    assert json.loads((cap_dir / "k.json").read_text(encoding="utf-8")) == good

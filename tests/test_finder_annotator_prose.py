@@ -1,0 +1,325 @@
+"""The finder and annotator agents and their briefs (PL-43, part 1).
+
+The two agents replace the domain researcher: the finder writes pointers,
+Verify and the bib step own every bibliographic field, the annotator writes
+the notes. These tests pin the prose contract the pipeline's checks rely on.
+"""
+
+import argparse
+import importlib
+import json
+import re
+import string
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT / "skills" / "literature-review" / "scripts"))
+sys.path.insert(0, str(ROOT / "skills" / "philosophy-research" / "scripts"))
+import research_bib  # noqa: E402
+import research_notes  # noqa: E402
+
+AGENTS = ROOT / "agents"
+BRIEFS = ROOT / "skills" / "literature-review" / "briefs"
+
+FORBIDDEN = ("phillit:", "phillit-run", "PHILLIT_ROOT", "hooks.json",
+             "fast_gate", "SessionStart", ".claude-plugin")
+
+COMMON = {"workdir", "domain_n", "domain_name", "focus", "key_questions", "topic",
+          "other_domains", "attempt_note", "attempt", "report_path"}
+PLACEHOLDERS = {
+    "finder": COMMON | {"candidates_path"},
+    "annotator": COMMON | {"verified_path", "annotations_path"},
+}
+
+
+def _agent(name):
+    return (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+
+
+def _frontmatter(name):
+    head = _agent(name).split("\n---\n", 1)[0]
+    assert head.startswith("---\n")
+    fields = {}
+    for line in head.splitlines()[1:]:
+        key, _, value = line.partition(":")
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+# --- frontmatter ------------------------------------------------------------
+
+
+def test_finder_frontmatter_lists_its_tools_with_the_verbatim_fetchers():
+    import web_evidence
+    fields = _frontmatter("literature-finder")
+    tools = {t.strip() for t in fields["tools"].split(",")}
+    # The verbatim fetchers by name: a user without those MCP servers simply
+    # lacks them (an absent MCP tool in a tools line is skipped, measured).
+    assert web_evidence.VERBATIM_FETCHERS <= tools
+    assert {"Bash", "Read", "Write", "WebSearch", "ToolSearch"} <= tools
+    # No background or orchestration tools: the finder runs in the foreground.
+    assert not tools & {"Monitor", "TaskStop", "Agent", "Workflow"}
+    assert fields["model"] == "sonnet"
+    assert fields["effort"] == "medium"
+
+
+def test_annotator_frontmatter_has_no_bash():
+    fields = _frontmatter("literature-annotator")
+    assert {t.strip() for t in fields["tools"].split(",")} == {"Read", "Write", "Edit", "Glob", "Grep"}
+    assert fields["model"] == "sonnet"
+    assert fields["effort"] == "medium"
+
+
+@pytest.mark.parametrize("name", ["literature-finder", "literature-annotator"])
+def test_agents_read_a_brief_and_write_a_report(name):
+    text = _agent(name)
+    assert text.count("## Your brief and your report") == 1
+    assert "report is the only sign" in text
+
+
+# --- the finder ---------------------------------------------------------------
+
+
+def test_every_finder_stage_is_required_with_a_checklist_row_and_a_report_line():
+    text = _agent("literature-finder")
+    headings = re.findall(r"^### Stage (\d+): .+$", text, flags=re.M)
+    assert headings == ["1", "2", "3", "4", "5"]
+    for n in headings:
+        heading = re.search(rf"^### Stage {n}: .+$", text, flags=re.M).group(0)
+        assert heading.endswith("(REQUIRED)"), heading
+        assert f"- [ ] Stage {n} ran" in text, n
+        section = text.split(heading, 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
+        assert "Report line:" in section, n
+        assert "Failure exit" in section, n
+
+
+def test_finder_writes_no_bibtex_and_runs_no_crossref_or_enrichment():
+    text = _agent("literature-finder")
+    for literal in ("@article", "verify_paper.py", "enrich_bibliography.py"):
+        assert literal not in text, literal
+    assert "run_in_background" in text
+
+
+def test_finder_states_the_file_contracts():
+    text = _agent("literature-finder")
+    assert '--output "$JSON_DIR/<source>_<N>_<label>.json"' in text
+    assert "research/slugs-N.json" in text
+    assert '--capture-dir "$RESEARCH_DIR/captures-N"' in text
+    # A verbatim fetcher's text goes through --stdin with the tool named;
+    # WebFetch output never does.
+    assert "--stdin --fetched-with mcp__fetch__fetch" in text
+    assert "Never pipe WebFetch output" in text
+    for name in ("mcp__fetch__fetch", "mcp__fetch-doc__fetch_document"):
+        assert name in text
+    # The candidate pointer and the stages Verify knows.
+    assert '"file": "intermediate_files/json/' in text
+    for stage in ("sep", "philpapers", "academic", "chaining", "web"):
+        assert f"`{stage}`" in text, stage
+    # A bibliography-only work is searched for, not pointed at.
+    assert "search for it and point at the search hit" in text
+    # Every report field.
+    for key in ("attempt", "candidates_path", "sources", "source_issues", "gaps",
+                "listed_per_search", "search_date", "search_sources"):
+        assert f'"{key}"' in text, key
+
+
+def test_finder_names_verbatim_fetchers_the_barrier_accepts():
+    import web_evidence
+    text = _agent("literature-finder")
+    for name in web_evidence.VERBATIM_FETCHERS:
+        assert name in text
+
+
+# --- the annotator ------------------------------------------------------------
+
+
+def test_annotator_names_every_overview_label_and_the_basis():
+    text = _agent("literature-annotator")
+    for label in research_notes.IN_LABELS:
+        assert f"`{label}`" in text, label
+    assert "basis_sha256" in text
+    assert "abstract_sha256" in text and "capture_sha256" in text
+
+
+def test_annotator_states_the_validation_rules():
+    text = _agent("literature-annotator")
+    for marker in research_bib.FORBIDDEN_TAG_PARTS:
+        assert marker in text, marker
+    for value in research_bib.IMPORTANCE:
+        assert f"`{value}`" in text, value
+    assert "`missing`" in text
+    assert "`||`" in text
+    assert "web_span" in text
+    # Abstention and the whole-note web discipline.
+    assert "Abstain where you have no text" in text
+    assert "the whole note is held to the capture" in text
+    assert "A doubt about metadata is always a drop" in text
+
+
+def test_annotator_example_validates_against_a_matching_verified_file():
+    """A filled-in copy of the worked example passes validate_annotations."""
+    text = _agent("literature-annotator")
+    block = text.split("## The annotations file", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
+    ann = json.loads(block)
+    abstract_sha, capture_sha = "a" * 64, "c" * 64
+    for w in ann["works"]:
+        if w.get("basis_sha256") == "<the record's abstract_sha256>":
+            w["basis_sha256"] = abstract_sha
+        elif w.get("basis_sha256") == "<the record's capture_sha256>":
+            w["basis_sha256"] = capture_sha
+    api = {"abstract_sha256": abstract_sha, "capture_sha256": None, "web": None}
+    verified = {"version": 1, "domain": 3, "records": [
+        dict(api, key="sosa2007virtue"),
+        {"key": "webpositionpaper3f2a1c", "abstract_sha256": None,
+         "capture_sha256": capture_sha, "missing": ["date"],
+         "web": {"url": "https://example.org/post", "capture": "web-q1.json",
+                 "meta": {"title": "Position paper", "authors": ["A Group"], "date": None}}},
+        dict(api, key="smith2019ethics"),
+    ]}
+    assert research_bib.validate_annotations(ann, verified) == []
+    # Every key validate_annotations accepts appears in the example.
+    for key in research_bib._WORK_KEYS:
+        assert f'"{key}"' in block, key
+
+
+# --- the briefs ---------------------------------------------------------------
+
+
+def _brief(role):
+    return (BRIEFS / f"{role}.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("role", sorted(PLACEHOLDERS))
+def test_brief_carries_no_plugin_internals(role):
+    text = _brief(role)
+    for literal in FORBIDDEN:
+        assert literal not in text, literal
+
+
+@pytest.mark.parametrize("role", sorted(PLACEHOLDERS))
+def test_brief_formats_with_exactly_its_placeholders(role):
+    text = _brief(role)
+    names = {name for _, name, _, _ in string.Formatter().parse(text) if name}
+    assert names == PLACEHOLDERS[role]
+    values = {name: f"<{name} {{x}}>" for name in names}
+    out = text.format_map(values)
+    assert "{x}" in out
+    for name in names:
+        assert "{" + name + "}" not in out
+    assert "{{" not in out and "}}" not in out
+    for heading in ("## Objective", "## Inputs", "## Output", "## Boundaries"):
+        assert heading in out
+
+
+@pytest.mark.parametrize("role", sorted(PLACEHOLDERS))
+def test_brief_raises_on_a_missing_placeholder(role):
+    text = _brief(role)
+    for name in sorted(PLACEHOLDERS[role]):
+        values = {n: "v" for n in PLACEHOLDERS[role] if n != name}
+        with pytest.raises(KeyError):
+            text.format_map(values)
+
+
+# --- the encyclopedia and PhilPapers scripts take --output ---------------------
+
+
+class _Parsed(Exception):
+    pass
+
+
+@pytest.mark.parametrize("module_name", ["search_sep", "search_iep", "search_philpapers"])
+def test_search_script_accepts_output(module_name, monkeypatch):
+    module = importlib.import_module(module_name)
+    # main() loads the workspace .env before argparse; keep it (and the
+    # network) out of the test.
+    monkeypatch.setattr(module, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(module, "find_dotenv", lambda *a, **k: "")
+    seen = {}
+    real = argparse.ArgumentParser.parse_args
+
+    def parse_args(self, args=None, namespace=None):
+        ns = real(self, args, namespace)
+        seen["output"] = ns.output
+        raise _Parsed
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse_args)
+    monkeypatch.setattr(sys, "argv", [f"{module_name}.py", "virtue", "--output", "x.json"])
+    with pytest.raises(_Parsed):
+        module.main()
+    assert seen["output"] == "x.json"
+
+
+# --- search discipline carried over from the domain researcher ----------------
+# These rules were pinned on the researcher's prose; the finder carries them
+# in its own words. Whitespace is flattened, so a re-wrap cannot fail them.
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def _between(text, start, end):
+    tail = text[text.index(start):]
+    return tail[:tail.index(end)]
+
+
+FINDER = _agent("literature-finder")
+FLAT = _flat(FINDER)
+
+
+def test_finder_captures_output_with_the_flag_never_a_redirect():
+    assert "Capture results with `--output`**, never with `>` and never with `2>&1`" in FLAT
+
+
+def test_finder_forbids_probing_and_no_script_bash_calls():
+    assert "Do not probe it: no `echo`, no `ls`." in FLAT
+    assert "make no Bash call that runs no script" in FLAT
+    assert "Never set `run_in_background`" in FLAT
+
+
+def test_finder_stage4_has_an_evidenced_line_for_every_case():
+    stage4 = _flat(_between(FINDER, "### Stage 4: Citation chaining (REQUIRED)",
+                            "### Stage 5:"))
+    for line in ("Stage 4: <N> candidates inspected, <K> seeds chained",
+                 "Stage 4: one seed available (candidates inspected: <N>)",
+                 "Stage 4 skipped: no resolvable seeds (S2 status:",
+                 "Stage 4 attempted: chaining incomplete"):
+        assert line in stage4, line
+
+
+def test_finder_stage4_inventories_its_holdings_before_any_case():
+    stage4 = _flat(_between(FINDER, "### Stage 4: Citation chaining (REQUIRED)",
+                            "### Stage 5:"))
+    assert "First inventory your holdings" in stage4
+    assert "Count distinct works" in stage4
+    assert "do not discard one as tangential" in stage4
+    assert "a hit whose `paperId` is `null` is not a seed" in stage4
+    assert stage4.index("First inventory your holdings") < stage4.index("two or more usable seeds")
+
+
+def test_finder_stage1_double_fetch_failure_has_an_evidenced_line():
+    stage1 = _flat(_between(FINDER, "### Stage 1", "### Stage 2"))
+    assert "Stage 1 fetch failed: <slug> (status:" in stage1
+    assert "keep the slug listed" in stage1
+    assert "never another slug's status" in stage1
+    checklist = _flat(FINDER[FINDER.index("## Before you write the report"):])
+    assert "Stage 1 fetch failed" in checklist
+
+
+def test_every_finder_output_path_goes_through_its_dir_variable():
+    """Every `--output` writes under "$JSON_DIR/" and every capture under
+    "$RESEARCH_DIR/": one form only, so no example teaches a second one."""
+    outputs = re.findall(r'--output\s+(\S+)', FINDER)
+    assert outputs
+    for value in outputs:
+        assert value.startswith('"$JSON_DIR/'), value
+    captures = re.findall(r'--capture-dir\s+(\S+)', FINDER)
+    assert captures and all(c.startswith('"$RESEARCH_DIR/captures-N"') for c in captures)
+    # No bash block spells the long json path instead of the variable.
+    for block in re.findall(r"```bash\n(.*?)```", FINDER, re.S):
+        for line in block.splitlines():
+            if "intermediate_files/json/" in line:
+                assert line.startswith("JSON_DIR="), line

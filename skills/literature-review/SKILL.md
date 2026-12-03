@@ -30,7 +30,7 @@ Where a run that asks nothing reaches one of them, take the default the step nam
 
   Run /phillit:setup in this directory, then make sure uv and jq are installed and your API keys are set (in .env or your environment).
   ```
-  Without a working environment the researchers' search scripts fail and the review falls back to unstructured web searches.
+  Without a working environment the finders' search scripts fail and the review falls back to unstructured web searches.
 - The review needs the Workflow tool (Claude Code 2.1.332 or later). If it is not among your tools (a deferred tool counts; load it), stop and tell the user to update Claude Code, or, on a Pro plan, to turn on "Dynamic workflows" in `/config`.
 - Read `.claude/settings.json`. If its `permissions.allow` list lacks `Workflow(phillit:review-pipeline)`, offer `/phillit:setup` again, which adds the rule; without it the workflow call is denied or prompts. In a run that asks nothing, say so in one sentence and continue: the Workflow call's own result then decides.
 - If you have a tool named `advisor`, the workflow's agents have it too: each sends its whole context to the advisor model once or twice, which raises the review's usage by about half. Say so in one sentence and name the fix: run `/phillit:setup` again, then start a new session in this folder. Do not ask; continue with the review.

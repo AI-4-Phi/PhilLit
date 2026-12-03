@@ -50,6 +50,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, TypedDict
@@ -195,6 +196,482 @@ def _verbatim(rc: int, out: str, err: str) -> str:
     """A failed command's own output, unclipped, for the summary."""
     parts = [s.strip() for s in (out, err) if s.strip()]
     return "\n".join(parts) if parts else f"exit code {rc} with no output"
+
+
+# --------------------------------------------------------------------- verify
+
+VERIFY_STALL_LIMIT = 3
+# A stall counts only this long after the previous counted one, so an outage
+# that fails fast still gets time to clear before the step blocks.
+VERIFY_STALL_MIN_INTERVAL = 120.0
+
+
+def _research_verify(ctx: Ctx):
+    """``research_verify``, imported on first use from ``ctx.scripts`` (it
+    pulls in the network lookups, which no other step needs)."""
+    scripts = str(Path(ctx.scripts))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import research_verify  # noqa: PLC0415
+
+    return research_verify
+
+
+def verify_current(ctx: Ctx, n: int) -> bool:
+    """``verify-<n>`` is current: its record's files have their hashes, it
+    finished ok, and it was made by today's ``VERIFY_VERSION`` (which lives
+    in the result: an ``inputs`` entry is hashed as a path)."""
+    rv = _research_verify(ctx)
+    unit = f"verify-{n}"
+    if not ctx.store.is_current(unit):
+        return False
+    res = (ctx.store.read_record(unit) or {}).get("result") or {}
+    return res.get("step_status") == "ok" and res.get("verify_version") == rv.VERIFY_VERSION
+
+
+def _verify_one(ctx: Ctx, rv, n: int, until, lookups, allow_first: bool, call: dict,
+                crashes: list, pending: list, recorded: list) -> dict | None:
+    """One domain of ``step_verify``: verify it and write ``verify-<n>`` when
+    it finished with its inputs unchanged. Returns verify_domain's answer, or
+    None when it raised (the crash is appended)."""
+    before = manifest(ctx.workdir, rv.domain_inputs(ctx.workdir, n))
+    try:
+        out = rv.verify_domain(ctx.workdir, n, until=until,
+                               lookups=lookups if lookups is not None else rv.record_lookup,
+                               allow_first=allow_first, call=call)
+    except Exception as exc:  # noqa: BLE001 - recorded, never a silent pass
+        crashes.append(f"Verify crashed on domain {n}: {type(exc).__name__}: {exc}")
+        return None
+    after = manifest(ctx.workdir, rv.domain_inputs(ctx.workdir, n))
+    if out.get("status") != "ok" or out.get("unavailable") or after != before:
+        pending.append(n)
+        return out
+    ctx.store.write_record(
+        f"verify-{n}", inputs=after, outputs=manifest(ctx.workdir, out["outputs"]),
+        result={"step_status": "ok", "blocking": [],
+                "verify_version": rv.VERIFY_VERSION, "new": out.get("new"),
+                "records": out.get("records"), "drops": out.get("drops")})
+    ctx.store.journal("end", unit=f"verify-{n}", status="ok")
+    recorded.append(n)
+    return out
+
+
+def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
+                lookups=None, clock: Callable[[], float] = time.time) -> StepResult:
+    """Verify every domain whose ``find-<n>`` is current and whose
+    ``verify-<n>`` is not (``research_verify.verify_domain``, in process).
+
+    A domain that resolved every candidate, with no source unavailable and
+    its inputs unchanged during the run, gets the record ``verify-<n>``
+    (inputs: every candidates round, every pointed search output, the
+    captures; outputs: the verified file and its raw files; ``result``
+    carries ``verify_version``). A domain left ``partial`` (an outage, or
+    ``until``) gets none and is retried on the next call, from its
+    checkpoint. The summary record ``verify`` is written on every call, ok
+    while domains are pending, so the worker can call the step again;
+    ``result.progress`` counts the candidates resolved by a lookup.
+    ``state["verify_stalls"]`` counts consecutive pipeline calls (at most one
+    per ``call_ends_at``, and at least ``VERIFY_STALL_MIN_INTERVAL`` seconds
+    after the previous counted one) with a pending domain, no progress, and
+    a lookup that met an outage (a call that only retried abstracts and ran
+    out of time is not a stall); at ``VERIFY_STALL_LIMIT`` the step blocks.
+    Past ``until`` only the first domain with work starts a lookup. The
+    whole call runs inside one ``record_lookup.circuit_breaker()``: after
+    one outage of a source, its further lookups in the call fail at once,
+    so an outage costs one backoff per call, not one per candidate. A domain
+    whose verify raised is ``crashed`` and has no record."""
+    unit = "verify"
+    ctx.store.journal("begin", unit=unit)
+    rv = _research_verify(ctx)
+    progress = 0
+    pending: list[int] = []
+    recorded: list[int] = []
+    unavailable: set[str] = set()
+    crashes: list[str] = []
+    attempted = False
+    failed = 0
+    call: dict = {}
+    with rv.record_lookup.circuit_breaker():
+        for n in range(1, n_domains + 1):
+            if not ctx.store.is_current(f"find-{n}") or verify_current(ctx, n):
+                continue
+            out = _verify_one(ctx, rv, n, until, lookups, not attempted, call,
+                              crashes, pending, recorded)
+            if out is None:
+                continue
+            attempted = attempted or bool(out.get("attempted"))
+            progress += int(out.get("new") or 0)
+            failed += int(out.get("failed") or 0)
+            unavailable.update(out.get("unavailable") or [])
+    with ctx.store.state_lock():
+        state = ctx.store.load_state()
+        stalls = int(state.get("verify_stalls") or 0)
+        call = state.get("call_ends_at")
+        last_at = state.get("verify_stall_at")
+        now = clock()
+        if not (pending and progress == 0 and failed and not crashes):
+            stalls = 0
+            state.pop("verify_stall_at", None)
+        elif (call is None or call != state.get("verify_stall_call")) and (
+                not isinstance(last_at, (int, float))
+                or now - last_at >= VERIFY_STALL_MIN_INTERVAL):
+            # At most one stall per pipeline call (``call_ends_at`` is
+            # written once per ``next``), and none sooner than the interval
+            # after the last: a worker that runs the step again, or calls
+            # that fail fast, must not use up the limit in seconds.
+            stalls += 1
+            state["verify_stall_call"] = call
+            state["verify_stall_at"] = now
+        state["verify_stalls"] = stalls
+        ctx.store.save_state(state)
+    lines: dict = {}
+    if crashes:
+        lines["crash"] = list(crashes)
+        step = StepResult(status="crashed", blocking=list(crashes), lines=lines)
+    elif stalls >= VERIFY_STALL_LIMIT:
+        names = ", ".join(sorted(unavailable)) or "none"
+        reason = (f"Verify made no progress in {VERIFY_STALL_LIMIT} calls; "
+                  f"unavailable: {names}")
+        step = StepResult(status="blocked", blocking=[reason], lines=lines)
+    else:
+        step = StepResult(status="ok", blocking=[], lines=lines)
+    result = {"progress": progress, "pending": pending, "recorded": recorded,
+              "unavailable": sorted(unavailable), "verify_stalls": stalls}
+    return _finish(ctx, unit, inputs={}, outputs_rel=[], result=result, step=step)
+
+
+# ------------------------------------------------------------------------ bib
+
+
+def _research_bib(ctx: Ctx):
+    """``research_bib``, imported on first use from ``ctx.scripts``."""
+    scripts = str(Path(ctx.scripts))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import research_bib  # noqa: PLC0415
+
+    return research_bib
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def bib_check(ctx: Ctx, n: int, final_keys) -> list[str]:
+    """Why ``literature-domain-<n>.bib`` is not a finished domain bib, or []:
+    ``bib_validator.validate_bib`` reports nothing, it holds exactly one
+    research ``@comment`` block that ``research_notes.parse_or_withhold``
+    does not withhold, and its entry keys are exactly ``final_keys``."""
+    rb = _research_bib(ctx)
+    from bib_validator import validate_bib  # noqa: PLC0415
+
+    path = ctx.workdir / rb.bib_rel(n)
+    res = validate_bib(path)
+    if not res.get("valid"):
+        return [f"bib_validator: {e}" for e in res.get("errors") or ["invalid"]]
+    text = path.read_text(encoding="utf-8")
+    blocks = [c for c in split_entries(text) if rb.research_notes.is_research_block(c)]
+    if len(blocks) != 1:
+        return [f"{len(blocks)} research @comment blocks, not one"]
+    notes = rb.research_notes.parse_or_withhold(blocks[0])
+    if notes.withheld is not None:
+        return [f"the notes block would be withheld: {notes.withheld.reader_summary()}"]
+    keys = [e["key"] for e in read_bib_entries(path)]
+    if sorted(keys) != sorted(final_keys):
+        return [f"the bib's keys {sorted(keys)} are not the kept works' {sorted(final_keys)}"]
+    return []
+
+
+def _ledger_errors(ctx: Ctx, n: int) -> list[str]:
+    """Both ledgers exist, name this bib, and the cleaning ledger is bound
+    to the bib's current text."""
+    rb = _research_bib(ctx)
+    from ledger_binding import (BINDING_SCHEMA_VERSION,  # noqa: PLC0415
+                                ENRICHMENT_SCHEMA_VERSION, binding_holds)
+
+    errs = []
+    bib = ctx.workdir / rb.bib_rel(n)
+    for rel, version in ((rb.enrichment_ledger_rel(n), ENRICHMENT_SCHEMA_VERSION),
+                         (rb.cleaning_ledger_rel(n), BINDING_SCHEMA_VERSION)):
+        data = _read_json_dict(ctx.workdir / rel)
+        if data is None:
+            errs.append(f"{rel} was not written")
+            continue
+        if data.get("schema_version") != version or data.get("bib_file") != bib.name \
+                or not isinstance(data.get("entries"), dict):
+            errs.append(f"{rel} is not a ledger of {bib.name} (schema {version})")
+        elif version == BINDING_SCHEMA_VERSION and not binding_holds(data.get("bib_sha256"), bib):
+            errs.append(f"{rel} is not bound to the bib's text")
+    return errs
+
+
+def bib_current(ctx: Ctx, n: int) -> bool:
+    """``bib-<n>`` is current by the store's plain rule (a step that runs
+    before the barrier; the pipeline's own currency rule also accepts the
+    hashes the barrier leaves)."""
+    return ctx.store.is_current(f"bib-{n}")
+
+
+# A cleaned entry can fail validation (an editor-only @book whose publisher a
+# contradicting record strips is demoted to a @misc without an author): such
+# an entry is dropped and the bib rebuilt, at most this many times.
+BIB_CLEAN_PASSES = 3
+
+
+def _entry_error_keys(errs: list[str], finals) -> set[str] | None:
+    """The final keys a post-clean ``bib_check`` names, or None when an error
+    is not one entry's ``bib_validator`` error (then it is a code bug)."""
+    keys: set[str] = set()
+    for e in errs:
+        if not e.startswith("bib_validator: "):
+            return None
+        key = e[len("bib_validator: "):].split(":", 1)[0].strip()
+        if key not in finals:
+            return None
+        keys.add(key)
+    return keys
+
+
+def _finder_search_outputs(ctx: Ctx, n: int) -> set[str]:
+    """Domain n's search outputs: every file a candidate of any round points
+    at, and every file a find report of any round lists."""
+    rb = _research_bib(ctx)
+    rv = _research_verify(ctx)
+    w = ctx.workdir
+    out = {rel for rel in rv.domain_inputs(w, n) if rel.startswith(rb.JSON_DIR + "/")}
+    for rel in rb.report_round_rels(w, n):
+        listed = (_read_json_dict(w / rel) or {}).get("listed_per_search")
+        if isinstance(listed, dict):
+            out.update(r for r in map(rv._json_rel, listed) if r)
+    return out
+
+
+def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str]) -> tuple:
+    """One write-enrich-clean pass over ``built``. Returns (enrich, clean,
+    post-clean errors). Raises on everything but entry errors after the
+    cleaner."""
+    rb = _research_bib(ctx)
+    w = ctx.workdir
+    # Materialise: the slug file, the final captures, the cleaner's raw files.
+    slug_text = json.dumps(rb.slug_union(w, n), ensure_ascii=False, indent=2) + "\n"
+    _write_bytes_atomic(w / rb.slug_file_rel(n), slug_text.encode("utf-8"))
+    made = sorted([*built.captures, *built.raw])
+    for rel, src in [*built.captures.items(), *built.raw.items()]:
+        data = Path(src).read_bytes()
+        if sha256_file(w / rel) != hashlib.sha256(data).hexdigest():
+            _write_bytes_atomic(w / rel, data)
+    for rel in previous:
+        if isinstance(rel, str) and rel not in made and rel not in pointed:
+            _unlink(w / rel)
+    # A run killed after materialising left raw files no record lists: any
+    # file of the cleaner's raw names for this domain that this run did not
+    # make goes, unless it is one of the finder's search outputs (pointed at
+    # by a candidate of any round, or listed in a find report).
+    keep = set(made) | set(pointed) | _finder_search_outputs(ctx, n)
+    for prefix in sorted(set(rb.RAW_PREFIX.values())):
+        for path in sorted((w / rb.JSON_DIR).glob(f"{prefix}_{n}_*.json")):
+            if path.is_file() and f"{rb.JSON_DIR}/{path.name}" not in keep:
+                _unlink(path)
+    # The bib is rebuilt from scratch: no ledger of an earlier run may survive
+    # into this one (enrichment merges a prior ledger's records).
+    _unlink(w / rb.enrichment_ledger_rel(n))
+    _unlink(w / rb.cleaning_ledger_rel(n))
+    bib = w / rb.bib_rel(n)
+    _write_bytes_atomic(bib, built.text.encode("utf-8"))
+    finals = sorted(built.final_keys.values())
+    errs = bib_check(ctx, n, finals)
+    if errs:
+        raise rb.BibStepError("the built bib fails validation: " + "; ".join(errs))
+
+    rc, out, err = ctx.run(f"enrich-{n}", [str(ctx.scripts / "enrich_bibliography.py"), str(bib)])
+    enrich = pipeline_parse.parse_enrich(rc, out, err)
+    if enrich["status"] != "ok":
+        raise rb.BibStepError(f"enrich_bibliography.py: {enrich.get('reason')}")
+    if _read_json_dict(w / rb.enrichment_ledger_rel(n)) is None:
+        raise rb.BibStepError("enrich_bibliography.py wrote no ledger (it refused the bib)")
+
+    cleaner = Path(ctx.scripts).parent.parent.parent / "hooks" / "metadata_cleaner.py"
+    rc, out, err = ctx.run(f"clean-{n}", [str(cleaner), str(bib), str(w), str(w / rb.JSON_DIR)])
+    clean = pipeline_parse.parse_clean(rc, out, err)
+    if clean["status"] != "ok":
+        raise rb.BibStepError(f"metadata_cleaner.py: {clean.get('reason')}")
+    ledger_errs = _ledger_errors(ctx, n)
+    if ledger_errs:
+        raise rb.BibStepError("the cleaned bib's ledgers: " + "; ".join(ledger_errs))
+    return enrich, clean, bib_check(ctx, n, finals)
+
+
+def _bib_domain(ctx: Ctx, n: int) -> dict:
+    """Build, write, validate, enrich, clean and validate domain n's bib;
+    write ``bib-<n>``. An entry the cleaner leaves invalid is dropped and the
+    bib rebuilt without it (``BIB_CLEAN_PASSES``). Raises on any other
+    failure (no record then)."""
+    rb = _research_bib(ctx)
+    w = ctx.workdir
+    before = manifest(w, rb.bib_inputs(w, n))
+    verify_rec = ctx.store.read_record(f"verify-{n}") or {}
+    pointed = set((verify_rec.get("inputs") or {}))
+    old = ctx.store.read_record(f"bib-{n}") or {}
+    previous = list((old.get("result") or {}).get("materialised") or [])
+    excluded: dict[str, str] = {}
+    for _ in range(BIB_CLEAN_PASSES):
+        built = rb.build_domain_bib(w, n, exclude=excluded)
+        if manifest(w, built.inputs) != before:
+            raise rb.BibStepError("an input changed while the bib was built")
+        for rel in [*built.raw, *built.captures, rb.slug_file_rel(n)]:
+            if rel in pointed or rel in before:
+                raise rb.BibStepError(f"{rel} is one of Verify's inputs; it cannot be written")
+        enrich, clean, errs = _bib_pass(ctx, n, built, pointed, previous)
+        previous = sorted(set(previous) | set(built.captures) | set(built.raw))
+        if not errs:
+            break
+        finals = set(built.final_keys.values())
+        bad = _entry_error_keys(errs, finals)
+        if not bad:
+            raise rb.BibStepError("the cleaned bib fails validation: " + "; ".join(errs))
+        for prov, final in built.final_keys.items():
+            if final in bad:
+                excluded[prov] = "; ".join(e[len("bib_validator: "):] for e in errs
+                                           if e[len("bib_validator: "):].startswith(final + ":"))
+    else:
+        raise rb.BibStepError(f"the cleaned bib still fails validation after "
+                              f"{BIB_CLEAN_PASSES} passes: " + "; ".join(errs))
+
+    made = sorted([*built.captures, *built.raw])
+    bib = w / rb.bib_rel(n)
+    ledger = _read_json_dict(w / rb.enrichment_ledger_rel(n)) or {}
+    has_abstract = {e["key"]: bool((e["fields"].get("abstract") or "").strip())
+                    for e in read_bib_entries(bib)}
+    basis_changed = rb.basis_changes(built.kept, ledger.get("entries") or {}, has_abstract)
+    outputs = [rb.bib_rel(n), rb.enrichment_ledger_rel(n), rb.cleaning_ledger_rel(n),
+               rb.slug_file_rel(n), *made]
+    result = {"step_status": "ok", "blocking": [], "entries": len(built.final_keys),
+              "final_keys": built.final_keys, "drops": built.drops,
+              "basis_changed": basis_changed, "materialised": made,
+              "enrichment": {k: enrich[k] for k in ("total", "enriched", "incomplete",
+                                                    "incomplete_keys")},
+              "cleaner": clean["summary"]}
+    ctx.store.write_record(f"bib-{n}", inputs=before, outputs=manifest(w, outputs),
+                           result=result)
+    ctx.store.journal("end", unit=f"bib-{n}", status="ok")
+    retire_pre_split_units(ctx)
+    return result
+
+
+def retire_pre_split_units(ctx: Ctx) -> list[str]:
+    """A review started before Research was split into find, verify,
+    annotate and bib keeps its ``research-<n>`` records. Its outline and
+    sections cite the old bibs' keys, and their records bind only their
+    briefs, so they would stay current on the new bibs: once a new
+    ``bib-<n>`` is recorded, the outline, every ``write-<n>`` and the
+    ``research-<n>`` records are dropped in one journalled act (so it
+    happens once), their attempt counts are cleared, and Outline and Write
+    run again (the worker also clears ``build_done`` after new bibs).
+    Returns the dropped units."""
+    records = ctx.store.root / "records"
+    if not records.is_dir():
+        return []
+    names = sorted(p.stem for p in records.glob("*.json") if p.is_file())
+    legacy = [u for u in names if re.fullmatch(r"research-[0-9]+", u)]
+    if not legacy:
+        return []
+    dropped = [u for u in names if u == "outline" or re.fullmatch(r"write-[0-9]+", u)]
+    for unit in [*dropped, *legacy]:
+        ctx.store.drop_record(unit)
+    with ctx.store.state_lock():
+        # The redone units start their attempt limit again.
+        state = ctx.store.load_state()
+        attempts = state.get("attempts")
+        if isinstance(attempts, dict):
+            for unit in dropped:
+                attempts.pop(unit, None)
+            ctx.store.save_state(state)
+    ctx.store.journal("pre_split_units_retired", dropped=dropped, legacy=legacy,
+                      reason="new domain bibs: the outline and sections cite the old keys")
+    return [*dropped, *legacy]
+
+
+# The bib step starts no domain after the first past ``until`` minus this:
+# one domain's enrichment and cleaning. Provisional, unmeasured (Task 9's
+# box run sets it).
+BIB_UNTIL_MARGIN = 60.0
+
+
+def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None = None,
+             until: float | None = None, clock: Callable[[], float] = time.time
+             ) -> StepResult:
+    """The bib step: per domain whose ``annotate-<n>`` is current and whose
+    ``bib-<n>`` is not (``current``, default ``bib_current``), the ONE writer
+    of every file the barrier and Build read for that domain:
+
+    1. ``research_bib.build_domain_bib`` (kept works, final keys, drops);
+    2. writes the slug file, ``web_captures/<key>.json`` and the cleaner's
+       ``json/<source>_<n>_<key>.json`` raw files (byte copies, replaced
+       atomically when they differ; files the previous ``bib-<n>`` made and
+       this run does not are removed), removes both ledgers, writes the bib;
+    3. validates it (``bib_check``), runs ``enrich_bibliography.py`` and
+       ``metadata_cleaner.py`` through ``ctx.run`` exactly as the
+       researcher's stop hook did, and validates again, the ledgers included;
+    4. lists in ``basis_changed`` every kept work whose note basis is not the
+       abstract enrichment attested, and writes ``bib-<n>`` (inputs: what it
+       read, hashed before the build; outputs: everything it wrote).
+
+    Any failure is ``crashed`` for that domain and leaves no ``bib-<n>``: the
+    rerun starts again from the inputs. With ``until`` (a call-bound
+    worker), the first domain with work always runs and no later one starts
+    past ``until - BIB_UNTIL_MARGIN``: those stay ``pending`` for the next
+    call (the step is still ok). The summary record ``bib`` is written on
+    every call."""
+    unit = "bib"
+    ctx.store.journal("begin", unit=unit)
+    done = current or (lambda n: bib_current(ctx, n))
+    recorded: list[int] = []
+    pending: list[int] = []
+    crashes: list[str] = []
+    started = False
+    for n in range(1, n_domains + 1):
+        if not ctx.store.is_current(f"annotate-{n}") or done(n):
+            continue
+        if started and until is not None and clock() > until - BIB_UNTIL_MARGIN:
+            pending.append(n)
+            continue
+        started = True
+        ctx.store.journal("begin", unit=f"bib-{n}")
+        try:
+            _bib_domain(ctx, n)
+        except Exception as exc:  # noqa: BLE001 - recorded, never a silent pass
+            crashes.append(f"The bib step crashed on domain {n}: {type(exc).__name__}: {exc}")
+            ctx.store.journal("end", unit=f"bib-{n}", status="crashed")
+            continue
+        recorded.append(n)
+    lines: dict = {}
+    if crashes:
+        lines["crash"] = list(crashes)
+        step = StepResult(status="crashed", blocking=list(crashes), lines=lines)
+    else:
+        step = StepResult(status="ok", blocking=[], lines=lines)
+    return _finish(ctx, unit, inputs={}, outputs_rel=[],
+                   result={"recorded": recorded, "pending": pending}, step=step)
 
 
 # ----------------------------------------------------------------------- gaps

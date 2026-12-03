@@ -2496,7 +2496,8 @@ def test_no_existence_is_its_own_bucket(tmp_path, monkeypatch):
 
 def test_agent_provenance_is_counted_separately(tmp_path, monkeypatch):
     eb_mod = _stub_net(monkeypatch)
-    cap = dict(_WEB_CAPTURE, provenance="agent", http_status=None)
+    cap = dict(_WEB_CAPTURE, provenance="agent", http_status=None,
+               fetched_with="mcp__fetch__fetch")
     rd = _web_review(tmp_path, capture=cap)
     report, _, _texts = eb_mod.run_barrier(rd, 1)
     assert report["web_sources"]["gate_passed"] == {"script": 0, "agent": 1}
@@ -2788,8 +2789,8 @@ _PRIOR_WEB_ENTRY = """@misc{k,
   keywords = {agency-tag, web-source, EVIDENCE-WEB}
 }"""
 # Production shape, not the `url = {...}` idiom the other fixtures in this
-# section use: the researcher template (agents/domain-literature-researcher.md)
-# emits `howpublished = {\url{...}}`, and web_evidence.extract_url falls
+# section use: domain bibs have carried web
+# sources as `howpublished = {\url{...}}`, and web_evidence.extract_url falls
 # through to `howpublished` only when `url` is absent. This pins that the
 # exclusion path handles the REAL shape, not just the convenient one.
 
@@ -5538,3 +5539,56 @@ def test_the_article_fetch_gets_only_its_share_of_the_window(tmp_path, monkeypat
     assert eb_mod.execute(tmp_path, 1, until=_t.time() + 1000) == 0
     window = 1000 - eb_mod.UNTIL_TAIL_SECONDS
     assert 0 < seen["d"] <= eb_mod.UNTIL_FETCH_SHARE * window + 1
+
+
+def test_a_kept_conflict_with_its_own_doi_reaches_the_abstract_tier(tmp_path, monkeypatch):
+    """PL-43: Verify keeps a same-title work CrossRef does not confirm on
+    its own record, with its source record's own DOI. The cleaner matched
+    the entry's own source record by it, and its abstract is corroborated by
+    that DOI like any other entry's."""
+    eb_mod = _barrier(monkeypatch)
+    doi = "10.1/deng"
+    record = {"api_matched": True, "verified_identifier": "doi",
+              "verified_identifier_value": doi, "entry_type": "article"}
+    key = _corroboration_domain(tmp_path, source="s2", doi=doi, author="Deng, Yu",
+                                year="2023", key="deng2023epistemic",
+                                title="Epistemic Self-Trust and Its Limits",
+                                cleaning_entries={"deng2023epistemic": record})
+    calls = []
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    report = _report(tmp_path)
+    assert report["stamps"]["literature-domain-1.bib"][key] == "EVIDENCE-ABSTRACT"
+    assert calls and calls[0]["fields"]["doi"] == doi
+
+
+def test_a_doi_naming_another_work_opens_no_tier_by_that_doi(tmp_path, monkeypatch):
+    """PL-43: the cleaner abstained because the record at the entry's DOI is
+    another work (Chen's title, Jiang's DOI). Its ledger attests nothing,
+    and corroboration may not use that DOI: an s2 claim is unprobeable, so
+    no abstract is attested by it and no existence is granted."""
+    eb_mod = _barrier(monkeypatch)
+    doi = "10.1/jiang"
+    record = {"api_matched": False, "verified_identifier": None,
+              "verified_identifier_value": None, "entry_type": "article",
+              "cleaning_abstained": "doi_names_another_title"}
+    key = _corroboration_domain(tmp_path, source="s2", doi=doi, author="Chen, Wei",
+                                year="2026", key="chen2026supporting",
+                                title="Supporting or Replacing Students'Reasoning?",
+                                cleaning_entries={"chen2026supporting": record})
+    calls = []
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    report = _report(tmp_path)
+    bib = "literature-domain-1.bib"
+    assert report["abstract_corroboration"][bib][key]["outcome"] == "probe_unavailable"
+    assert report["stamps"][bib][key] == "EVIDENCE-NONE"
+    assert calls == []
+    # A CORE claim goes by title, never by that DOI.
+    monkeypatch.setenv("CORE_API_KEY", "sk-core")
+    key = _corroboration_domain(tmp_path, source="core", doi=doi, author="Chen, Wei",
+                                year="2026", key="chen2026supporting",
+                                title="Supporting or Replacing Students'Reasoning?",
+                                cleaning_entries={"chen2026supporting": record})
+    assert eb_mod.execute(tmp_path, 1) == 0
+    assert calls and "doi" not in calls[0]["fields"]

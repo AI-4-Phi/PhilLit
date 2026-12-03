@@ -10,16 +10,15 @@ behaviour, where the review works in `reviews/<name>/` itself;
 phillit-service pins it.
 
 This module is the only code that decides the mode, resolves the working
-directory or touches the pointer `reviews/.active-review`. The SubagentStop
-hook calls `resolve` instead of parsing the pointer. Every subcommand prints
-one JSON object on stdout: exit 2 on a refusal, exit 1 on a crash (still one
-JSON object, `{"error": "workdir.py crashed: ..."}`); a `resolve` refusal
-about the review exits 0, while a configuration error (ConfigError) exits 1,
-so the hook fails closed on it as on a crash.
+directory or touches the pointer `reviews/.active-review`; code that needs
+the directory asks it (`current_pointer`, `locate`) instead of parsing the
+pointer. Every subcommand prints one JSON object on stdout: exit 2 on a
+refusal, exit 1 on a crash (still one JSON object,
+`{"error": "workdir.py crashed: ..."}`).
 The one exception is an argparse usage error (an unknown subcommand or a
 missing argument): argparse prints its own message to stderr and exits 2
 with no JSON. Every caller treats output that is not one JSON object as a
-crash (the hook fails closed; the front-door skill reports and stops).
+crash (a caller fails closed; the front-door skill reports and stops).
 
 The location is fixed (`XDG_STATE_HOME` is ignored), so one permission-rule
 string works on every machine. `ws-key` only NAMES a folder: ownership is
@@ -44,9 +43,6 @@ Decided, do not reopen:
 - A linked root is accepted: dotfile managers link `~/.local`.
 - A delivered review is revised only as a NEW review: `revise` seeds one
   from it by copying, and never writes into the delivered folder.
-- A configuration error fails the SubagentStop hook closed; a review-state
-  error allows the stop with a user-visible systemMessage, since the
-  researcher cannot repair it.
 
 Design and rationale: docs/ARCHITECTURE.md, "Working directory".
 """
@@ -119,10 +115,7 @@ class Refusal(Exception):
 
 class ConfigError(Refusal):
     """A configuration error: a bad PHILLIT_WORKDIR, or the inplace pin
-    meeting a local review. `resolve` reports it as a CRASH (exit 1), so the
-    SubagentStop gate fails closed instead of silently skipping validation
-    for a review whose files are here. Every other command treats it as an
-    ordinary refusal (exit 2)."""
+    meeting a local review. Every command treats it as a refusal (exit 2)."""
 
 
 # --- location ---------------------------------------------------------------
@@ -1008,30 +1001,6 @@ def cmd_demote(workspace: Path) -> dict:
             "destination": dest.as_posix(), "reason": DEMOTE_REASON}
 
 
-def cmd_resolve(workspace: Path) -> dict:
-    """For the SubagentStop hook: {workdir} with ownership proven, else
-    {error}. main() prints it and exits 0 either way, except for a
-    configuration error, which exits 1 like a crash."""
-    try:
-        ptr = current_pointer(workspace)
-        if ptr is None:
-            return {"error": "no active review"}
-        if ptr["form"] == "inplace":
-            d = destination(workspace, ptr["name"])
-            return {"workdir": d.as_posix()} if d.is_dir() else {"error": f"{d.as_posix()} does not exist"}
-        workdir, _ = locate(workspace, ptr)
-        if workdir is None:
-            return {"error": "the review's working files are not on this machine "
-                             f"(last worked on {ptr['host'] or 'an unnamed host'})"}
-        return {"workdir": workdir.as_posix()}
-    except ConfigError:
-        raise  # main() prints it and exits 1: the hook's fail-closed crash branch
-    except Refusal as e:
-        return {"error": str(e)}
-
-
-# --- publish ------------------------------------------------------------------------
-
 def _copy_file(src: Path, dst: Path) -> None:
     """Copy src over dst, fsync it, then copy its metadata (mode included).
     copyfile first and copystat LAST: copy2 would make a read-only source's
@@ -1466,7 +1435,7 @@ def cmd_revise(workspace: Path, name: str, new_name: str | None = None) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     """--workspace does not move .env discovery; a caller passing it runs
-    from the workspace (the hook cd's there)."""
+    from the workspace."""
     load_dotenv(find_dotenv(usecwd=True), override=True)
     parser = argparse.ArgumentParser(
         description="Owner of the review working directory (see the module docstring).")
@@ -1479,7 +1448,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("demote", help="turn a fresh local review into an in-place one")
     p = sub.add_parser("publish", help="copy the review into reviews/<name>/ and clear the pointer")
     p.add_argument("--abandon", action="store_true", help="set an unfinished review aside")
-    sub.add_parser("resolve", help="print the active working directory (for hooks; exits 0)")
     p = sub.add_parser("revise", help="start a new review seeded from a delivered one")
     p.add_argument("name", help="the delivered review in reviews/<name>/ (only read)")
     p.add_argument("--as", dest="new_name", default=None,
@@ -1498,14 +1466,9 @@ def main(argv: list[str] | None = None) -> int:
             result = cmd_demote(workspace)
         elif args.command == "publish":
             result = cmd_publish(workspace, args.abandon)
-        elif args.command == "revise":
-            result = cmd_revise(workspace, args.name, args.new_name)
         else:
-            result = cmd_resolve(workspace)
+            result = cmd_revise(workspace, args.name, args.new_name)
     except Refusal as e:
-        if args.command == "resolve":
-            print(dumps({"error": str(e)}))
-            return 1 if isinstance(e, ConfigError) else 0
         print(dumps({"error": str(e), **e.extra}))
         return 2
     except Exception as e:  # still one JSON object; exit 1 reads as a crash

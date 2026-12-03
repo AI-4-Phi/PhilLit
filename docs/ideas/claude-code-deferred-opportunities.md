@@ -11,11 +11,11 @@ This document records improvement opportunities identified in the audit that wer
 
 ### 1. `memory` field on agents (persistent cross-session learning)
 
-Agent frontmatter now supports `memory: user | project | local`, giving the agent a persistent directory across sessions. `domain-literature-researcher` with `memory: project` could accumulate the operational knowledge that is currently relearned every review — PhilPapers rate-limit behavior, SEP slugs that 404/hang, NDPR enrichment patterns — or else written into script comments by hand. Risk: memory quality is uncurated; agents may persist wrong conclusions. Worth a small experiment on one agent.
+Agent frontmatter now supports `memory: user | project | local`, giving the agent a persistent directory across sessions. `literature-finder` with `memory: project` could accumulate the operational knowledge that is currently relearned every review — PhilPapers rate-limit behavior, SEP slugs that 404/hang, NDPR enrichment patterns — or else written into script comments by hand. Risk: memory quality is uncurated; agents may persist wrong conclusions. Worth a small experiment on one agent.
 
 ### 2. Prompt-based hooks (`"type": "prompt"`) for annotation quality
 
-Hooks can now be LLM-judged instead of `"type": "command"`. Scripts validate BibTeX *syntax*; nothing mechanically enforces the *annotation quality* rules in `domain-literature-researcher.md` (no superlatives, no generic phrases, substantive CORE ARGUMENT/RELEVANCE/POSITION notes). A prompt-type SubagentStop hook could judge the researcher's `last_assistant_message` (now provided in SubagentStop input) or sampled `.bib` note fields. Cost: every researcher completion incurs an LLM evaluation; failure modes need a loop guard (`stop_hook_active`).
+Hooks can now be LLM-judged instead of `"type": "command"`. Scripts validate BibTeX *syntax*; nothing mechanically enforces the *annotation quality* rules in `literature-annotator.md` (no superlatives, no generic phrases, substantive CORE ARGUMENT/RELEVANCE/POSITION notes). A prompt-type SubagentStop hook could judge the annotator's `last_assistant_message` (now provided in SubagentStop input) or sampled note fields. Cost: every annotator completion incurs an LLM evaluation; failure modes need a loop guard (`stop_hook_active`).
 
 ### 3. `disallowedTools` on agents
 
