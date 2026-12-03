@@ -473,11 +473,12 @@ BASH_MAX_DEFAULT_MS = 600_000
 CALL_BOUND_ENV = "PHILLIT_CALL_BOUND"
 # Seconds of the call a step needs left to start, measured over 11 local run
 # journals (2026-12-01): barrier max 393 s, gaps max 139 s, every other step
-# 6 s or less. Verify's floor is set like the gap pass's, not yet measured;
-# Verify stops near ``until`` (one lookup may still start) and resumes from
-# its checkpoint.
-# The bib step's 120 s is provisional and unmeasured (Task 9's box run sets
-# it); it starts no further domain near ``until`` (BIB_UNTIL_MARGIN).
+# 6 s or less. Verify and bib measured on one call-bound box run
+# (2026-12-03, 7 domains): Verify max 130 s per domain (1.5-2.7 s per new
+# work, so 180 s covers about 65 works at the slow rate), bib max 82 s per
+# domain (58 entries). Verify stops near ``until`` (one lookup may still
+# start) and resumes from its checkpoint; the bib step starts no further
+# domain near ``until`` (BIB_UNTIL_MARGIN).
 STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0, "verify": 180.0, "bib": 120.0}
 STEP_FLOOR_DEFAULT = 30.0
 # With a longer wait the barrier asks for more: its tail
