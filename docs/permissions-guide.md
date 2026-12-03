@@ -134,6 +134,8 @@ Agents specify `model`, `effort` and `tools` in their frontmatter (see `agents/`
 | `review-assembler` | `sonnet`, medium | Read, Edit, Write, Grep |
 | `step-runner` | `haiku`, medium | Bash |
 
+The finder's effort level sets how much literature a review finds: at high effort a finder searches markedly longer and returns many more candidate works than at medium, and the review's cost rises with it. The finder stays at medium (Johannes's ruling) until it is configurable (PL-72, "Configurable effort level for the literature finder"); do not raise it without his word.
+
 The assembler has no shell, so a bib edit it makes goes through the `.bib` Write/Edit gates. The step-runner runs one `pipeline.py next` per turn; the broad `Bash` allow rule covers it, and its command may never be moved to the background.
 
 **`permissionMode` does not apply in the plugin.** Claude Code ignores `permissionMode` (and `hooks` and `mcpServers`) in plugin subagents, so no agent sets it. Every agent runs in the session's permission mode. Where that mode lets edits through at all (plan mode does not), the `Edit` rules that `/phillit:setup` merges approve an agent's file edits without a prompt (`Edit(reviews/**)`, `Edit(~/.local/state/phillit/reviews/**)`).

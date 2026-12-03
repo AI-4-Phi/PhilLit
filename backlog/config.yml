@@ -2,7 +2,7 @@ project_name: "PhilLit"
 default_status: "To Do"
 statuses: ["Later", "To Do", "In Progress", "Needs Johannes", "Done"]
 labels: ["barrier", "hooks", "agents", "notes", "workdir", "test-run"]
-projects: ["Accuracy", "Delivery", "Safety", "Consistency", "Platform"]
+projects: ["Accuracy", "Coverage", "Delivery", "Safety", "Consistency", "Platform"]
 types: ["bug", "guard", "feature", "docs", "decision", "verify"]
 date_format: yyyy-mm-dd
 max_column_width: 20
