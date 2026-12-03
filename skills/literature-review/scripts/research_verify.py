@@ -34,10 +34,13 @@ Per API candidate (the lookup policy):
   a source rejected it), but only when no source of the chain was
   unavailable: then the candidate stays pending.
 * A PhilPapers search title that starts with its authors ("Name, Title" or
-  "Name, Name & Name, Title"; `_name_title`) that ends in `no_match` is
+  "Name, Name & Name, Title"; `_name_list`) that ends in `no_match` is
   searched again as the Title alone by the first author's surname; a hit of
-  that search counts only when its first author is that surname, and its
-  title may differ from the Title by small words ("and", "in", "of", ...).
+  that search counts only when one of its authors has one of the Names'
+  surnames (sources order authors differently), and its title may differ
+  from the Title by small words ("and", "in", "of", ...), a leading chapter
+  number or a trailing parenthetical (`_retry_title_match`). The drop's detail
+  names the retry.
 * Title-search hits: only hits whose title equals the hint's under
   `title_key` (or differs by a subtitle) count, and none whose first-author
   surname disagrees with the hint's; they rank by title, then year, then
@@ -132,7 +135,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 13
+VERIFY_VERSION = 14
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -467,11 +470,11 @@ def _is_name(text: str) -> bool:
             and all(w[0].isupper() or w in _PARTICLES for w in words))
 
 
-def _name_title(title: str) -> tuple[str, str] | None:
+def _name_list(title: str) -> tuple[str, list[str]] | None:
     """A PhilPapers search title that starts with its authors (measured:
     "Alessandra Tanesini, Intellectual Autonomy and Its Vices"; "Pii Telakivi,
     Tomi Kokkonen, Raul Hakli & Pekka Mäkelä, AI-Extended Moral Agency?"):
-    (Title, the first author's surname), else None. The authors are names
+    (Title, the authors' names in order), else None. The authors are names
     (`_is_name`) joined by ", ", the last two by " & " (an "(eds.)" after the
     last allowed); without an " & ", one name before the first comma."""
     segs = (title or "").split(", ")
@@ -480,11 +483,11 @@ def _name_title(title: str) -> tuple[str, str] | None:
     for i, seg in enumerate(segs[:-1]):
         if " & " in seg:
             a, _, b = seg.partition(" & ")
-            if all(map(_is_name, segs[:i])) and _is_name(a) and _is_name(_EDS.sub("", b)):
-                first = segs[0] if i else a
+            b = _EDS.sub("", b)
+            if all(map(_is_name, segs[:i])) and _is_name(a) and _is_name(b):
                 rest = ", ".join(segs[i + 1:]).strip()
-                surname = first_author_surname(first.strip(), "")
-                return (rest, surname) if rest and surname else None
+                names = [n.strip() for n in segs[:i]] + [a.strip(), b.strip()]
+                return (rest, names) if rest else None
             break
         if not _is_name(seg):
             break
@@ -492,8 +495,29 @@ def _name_title(title: str) -> tuple[str, str] | None:
     rest = ", ".join(segs[1:]).strip()
     if not rest or not _is_name(name):
         return None
-    surname = first_author_surname(name.strip(), "")
-    return (rest, surname) if surname else None
+    return rest, [name.strip()]
+
+
+def _name_title(title: str) -> tuple[str, str] | None:
+    """(Title, the first author's surname) of a "Name, Title" PhilPapers
+    search title (`_name_list`), else None."""
+    split = _name_list(title)
+    if split is None:
+        return None
+    surname = first_author_surname(split[1][0], "")
+    return (split[0], surname) if surname else None
+
+
+def _shares_author(norm: dict, surnames) -> bool:
+    """Does any author of the record have one of `surnames`? PhilPapers can
+    list the authors in another order than the record (measured: Matheson &
+    Joly Chock, Joly Chock first in OpenAlex) or a name reversed ("Carel
+    Havi" for Havi Carel, whose co-author Kidd the record shares)."""
+    for name in norm.get("authors") or []:
+        sur = first_author_surname(name, "") if isinstance(name, str) else None
+        if sur and any(_same_surname(sur, s) for s in surnames):
+            return True
+    return False
 
 
 def _source_id(source: str, raw: dict) -> str | None:
@@ -504,8 +528,10 @@ def _source_id(source: str, raw: dict) -> str | None:
     return str(v).strip() if v not in (None, "") else None
 
 
-def _one_work(a: tuple, b: tuple) -> bool:
-    """Do two title-search hits describe one work?"""
+def _one_work(a: tuple, b: tuple, any_author: bool = False) -> bool:
+    """Do two title-search hits describe one work? With `any_author` (the
+    "Name, Title" retry), two first authors that differ are one work when
+    the records share an author (author order differs between sources)."""
     (sa, ra, na), (sb, rb, nb) = a, b
     if title_key(na.get("title") or "") != title_key(nb.get("title") or ""):
         return False
@@ -513,7 +539,10 @@ def _one_work(a: tuple, b: tuple) -> bool:
         return False
     su_a, su_b = _surname_of(na), _surname_of(nb)
     if su_a and su_b and not _same_surname(su_a, su_b):
-        return False
+        others = [first_author_surname(n, "") for n in nb.get("authors") or []
+                  if isinstance(n, str)]
+        if not (any_author and _shares_author(na, [s for s in others if s])):
+            return False
     if na.get("doi") and nb.get("doi") and na["doi"] != nb["doi"]:
         return False
     if sa == sb:
@@ -535,12 +564,35 @@ def _near_title_key(title: str) -> tuple:
     return tuple(w for w in title_key(title).split() if w not in _SMALL_WORDS)
 
 
+# A record title's extras that a PhilPapers search title lacks (measured,
+# phillit-service run 8aee228e74da405c): a chapter number ("14 On Silence:
+# Student Refrainment from Speech") and a trailing parenthetical
+# ("Testimonial Injustice Without Credibility Deficit (or Excess)").
+_LEADING_NUMBER = re.compile(r"^\d+\s+(?=\S)")
+_TRAILING_PAREN = re.compile(r"\s*\([^()]*\)\s*$")
+
+
+def _retry_title_match(record_title: str, want: str) -> bool:
+    """The retry's near match: the titles agree once small words are dropped
+    (`_near_title_key`), after the record title loses a leading chapter
+    number, a trailing parenthetical, or both."""
+    w = _near_title_key(want)
+    if not w:
+        return False
+    plain = _LEADING_NUMBER.sub("", record_title)
+    forms = (record_title, plain, _TRAILING_PAREN.sub("", record_title),
+             _TRAILING_PAREN.sub("", plain))
+    return any(_near_title_key(f) == w for f in forms)
+
+
 def choose_hit(hits: list, hint: dict, near: bool = False):
     """(source, record) of the one work the hits name, or (None, (outcome,
     detail)). With `near`, a title that equals the wanted one once small
-    words are dropped (`_near_title_key`) also counts, ranked below an exact
-    or subtitle match; only the "Name, Title" retry asks for it, whose hits
-    already share the first author's surname."""
+    words are dropped (`_retry_title_match`) also counts, ranked below an exact
+    or subtitle match; only the "Name, Title" retry asks for it. Its hint
+    carries `names`, the surnames of the PhilPapers authors: a hit then needs
+    one author among them (`_shares_author`), not the first author, and two
+    hits whose first authors differ can still be one work."""
     want = hint.get("title") or ""
     scored = []
     for source, rec in hits:
@@ -554,12 +606,17 @@ def choose_hit(hits: list, hint: dict, near: bool = False):
             t_rank = 2
         elif titles_differ_by_subtitle(want, t):
             t_rank = 1
-        elif near and _near_title_key(t) and _near_title_key(t) == _near_title_key(want):
+        elif near and _retry_title_match(t, want):
             t_rank = 0
         else:
             continue
         y_rank = int(bool(hint.get("year")) and norm.get("year") == hint.get("year"))
         sur = _surname_of(norm)
+        if near and hint.get("names"):
+            if not _shares_author(norm, hint["names"]):
+                continue
+            scored.append(((t_rank, y_rank, 1), (source, rec, norm)))
+            continue
         if _latin(hint.get("author")) and _latin(sur) and not _same_surname(sur, hint["author"]):
             # Another author's work of the same title: a sole exact-title hit
             # by Nagel must not stand in for Williams's (names in two scripts
@@ -574,7 +631,7 @@ def choose_hit(hits: list, hint: dict, near: bool = False):
     top = [h for s, h in scored if s == best]
     for i in range(len(top)):
         for j in range(i + 1, len(top)):
-            if not _one_work(top[i], top[j]):
+            if not _one_work(top[i], top[j], any_author=near and bool(hint.get("names"))):
                 return None, ("insufficient_identity",
                               f"ambiguous title: {len(top)} hits for {want!r} "
                               "describe different works")
@@ -630,22 +687,27 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
         chosen, why = choose_hit(hits or [], hint)
         if chosen is not None:
             return chosen[0], chosen[1], None
-        split = _name_title(hint["title"]) if why[0] == "no_match" else None
-        if split is not None and not (down or skipped):
-            # "Name, Title": the title alone, by Name's surname. A hit counts
-            # only when its first author is that surname.
-            alt = {**hint, "title": split[0], "author": split[1]}
+        split = _name_list(hint["title"]) if why[0] == "no_match" else None
+        names = [s for s in (first_author_surname(n, "") for n in split[1]) if s] \
+            if split is not None else []
+        if names and not (down or skipped):
+            # "Name, Title": the title alone, searched by the first Name's
+            # surname. A hit counts only when one of its authors has one of
+            # the Names' surnames.
+            alt = {**hint, "title": split[0], "author": names[0], "names": names}
             hits = L.title_search(alt["title"], alt.get("year"), alt["author"],
                                   skipped=skipped, rejected=rejected)
             hits = [(src, rec) for src, rec in hits or [] if isinstance(rec, dict)
                     and src in _SOURCE_PREF
-                    and _same_surname(_surname_of(bib_build.normalize(src, rec)) or "",
-                                      split[1])]
+                    and _shares_author(bib_build.normalize(src, rec), names)]
             chosen, alt_why = choose_hit(hits, alt, near=True)
             if chosen is not None:
                 return chosen[0], chosen[1], None
             if alt_why[0] != "no_match":
                 why = alt_why
+            else:
+                why = (why[0], f"{why[1]}; retried {split[0]!r} by "
+                               f"{', '.join(names)}: no hit with that title and author")
         if down or skipped:
             # "No such work" or "ambiguous" from the sources that answered
             # proves nothing while one source was down: an unreachable API is

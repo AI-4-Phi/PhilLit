@@ -1262,7 +1262,101 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_8():
-    assert rv.VERIFY_VERSION == 13
+    assert rv.VERIFY_VERSION == 14
+
+
+# The "Name, Title" retry after phillit-service run 8aee228e74da405c: four
+# PhilPapers works the retry dropped although the databases have them.
+
+MATHESON = ("Jonathan Matheson & Valerie Joly Chock, Silencing, Epistemic Injustice, "
+            "and Epistemic Paternalism")
+MATHESON_T = "Silencing, Epistemic Injustice, and Epistemic Paternalism"
+
+
+def test_philpapers_retry_accepts_a_hit_that_lists_another_named_author_first(workdir):
+    _philpapers(workdir, MATHESON)
+    hit = oa("W1", "Silencing, Epistemic Injustice, And Epistemic Paternalism", 2020,
+             authors=("Valerie Joly Chock", "Jonathan Matheson"), venue=None)
+    run(workdir, Fake(hits={MATHESON_T: [("openalex", hit)]}))
+    assert one_record(workdir)["fields"]["author"].startswith("Valerie Joly Chock")
+
+
+def test_philpapers_retry_two_sources_in_another_author_order_are_one_work(workdir):
+    _philpapers(workdir, MATHESON)
+    doi = "10.1/sil"
+    hits = [("crossref", cr(MATHESON_T, 2020, family="Matheson", given="Jonathan", doi=doi)),
+            ("openalex", oa("W1", MATHESON_T, 2020, doi=doi, venue=None,
+                            authors=("Valerie Joly Chock", "Jonathan Matheson")))]
+    run(workdir, Fake(hits={MATHESON_T: hits}))
+    assert one_record(workdir)["outcome"] != "insufficient_identity"
+
+
+def test_philpapers_retry_accepts_a_reversed_name_through_the_co_author(workdir):
+    title = ("Carel Havi & Ian James Kidd, Institutional Opacity, Epistemic "
+             "Vulnerability, and Institutional Testimonial Justice")
+    t = "Institutional Opacity, Epistemic Vulnerability, and Institutional Testimonial Justice"
+    _philpapers(workdir, title)
+    hit = s2("H1", t, 2021, authors=("Havi Carel", "Ian James Kidd"), venue=None)
+    run(workdir, Fake(hits={t: [("s2", hit)]}))
+    assert one_record(workdir)["fields"]["title"] == t
+
+
+def test_philpapers_retry_still_needs_a_named_author_among_the_hit_s_authors(workdir):
+    _philpapers(workdir, MATHESON)
+    hit = oa("W1", MATHESON_T, 2020, authors=("Jane Smith", "Ann Jones"), venue=None)
+    run(workdir, Fake(hits={MATHESON_T: [("openalex", hit)]}))
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "no_match"
+    assert f"retried {MATHESON_T!r} by Matheson, Chock" in drop["detail"]
+
+
+def test_another_first_author_is_still_refused_outside_the_retry():
+    hit = ("openalex", oa("W1", MATHESON_T, 2020,
+                          authors=("Valerie Joly Chock", "Jonathan Matheson")))
+    assert rv.choose_hit([hit], {"title": MATHESON_T, "author": "Matheson"})[0] is None
+
+
+def test_philpapers_retry_ignores_a_chapter_number_on_the_record_title(workdir):
+    _philpapers(workdir, "Shannon Dea, On Silence: Student Refrainment From Speech")
+    hit = oa("W1", "14 On Silence: Student Refrainment from Speech", 2021,
+             authors=("Shannon Dea",), venue=None)
+    run(workdir, Fake(hits={"On Silence: Student Refrainment From Speech": [("openalex", hit)]}))
+    assert one_record(workdir)["outcome"] != "insufficient_identity"
+
+
+def test_philpapers_retry_accepts_a_trailing_parenthetical_on_the_record_title(workdir):
+    _philpapers(workdir, "Federico Luzzi, Testimonial Injustice Without Credibility Deficit")
+    hit = s2("L1", "Testimonial Injustice Without Credibility Deficit (or Excess)", 2016,
+             authors=("Federico Luzzi",), venue=None)
+    run(workdir, Fake(hits={"Testimonial Injustice Without Credibility Deficit":
+                            [("s2", hit)]}))
+    assert one_record(workdir)["fields"]["title"] == \
+        "Testimonial Injustice Without Credibility Deficit (or Excess)"
+
+
+@pytest.mark.parametrize("record_title", [
+    "14 On Silence: Student Refrainment from Speech",
+    "On Silence: Student Refrainment from Speech (Revised)",
+])
+def test_the_chapter_number_and_parenthetical_count_only_in_the_retry(record_title):
+    hit = ("s2", s2("D1", record_title, 2021, authors=("Shannon Dea",)))
+    hint = {"title": "On Silence: Student Refrainment From Speech", "author": "Dea"}
+    assert rv.choose_hit([hit], hint)[0] is None
+    assert rv.choose_hit([hit], {**hint, "names": ["Dea"]}, near=True)[0] == hit
+
+
+def test_a_parenthetical_does_not_cover_another_content_word():
+    hit = ("s2", s2("L1", "Testimonial Injustice Without Credibility Excess (or Deficit)",
+                    2016, authors=("Federico Luzzi",)))
+    hint = {"title": "Testimonial Injustice Without Credibility Deficit",
+            "author": "Luzzi", "names": ["Luzzi"]}
+    assert rv.choose_hit([hit], hint, near=True)[0] is None
+
+
+def test_name_list_keeps_every_author():
+    assert rv._name_list(MATHESON) == (MATHESON_T, ["Jonathan Matheson", "Valerie Joly Chock"])
+    assert rv._name_list("Jonathan Matheson & Kirk Lougheed (eds.), Epistemic Autonomy") == \
+        ("Epistemic Autonomy", ["Jonathan Matheson", "Kirk Lougheed"])
 
 
 # ------------------------------------------- the pointed work, not another one
