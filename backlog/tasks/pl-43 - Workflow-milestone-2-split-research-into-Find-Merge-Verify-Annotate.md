@@ -4,7 +4,7 @@ title: 'Workflow milestone 2: split research into Find, Merge, Verify, Annotate'
 status: In Progress
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-12-02T18:57:57Z'
+updated_date: '2026-12-03T11:27:03Z'
 labels:
   - agents
   - test-run
@@ -26,7 +26,5 @@ Shape in `docs/known-issues/pl13-workflow/spec.md`, Milestone 2. Measure against
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Part 1 (Find, Verify, Annotate, bib per domain) is built on branch pl43-part1 and in measurement: spec and plan in `docs/known-issues/pl43-research-split/` (local), ledger in `.superpowers/sdd/plan-part1/progress.md`. Next: one topic 1 run with the new agent tiers, then the comparison doc `docs/known-issues/pl43-research-split/comparison.md`, the service pin brief, release; then Part 2 (Merge, Describe, cross-domain links). Findings from the 2026-11-25 documentation review: `docs/known-issues/pl13-workflow/docs-review.md` (local).
-
-Order (approved 2026-12-02): finish Part 1 and release, then PL-69, then Part 2 with PL-70 bundled in.
+Part 1 (Find, Verify, Annotate, bib per domain) is released in 0.7.0. Next, in the approved order: PL-69, then PL-71 (prune the board, needs Johannes), then Part 2 (Merge, Describe, cross-domain links) with PL-70 bundled in. Part 1's measurement: `docs/known-issues/pl43-research-split/comparison.md` (local). Findings from the 2026-11-25 documentation review: `docs/known-issues/pl13-workflow/docs-review.md` (local).
 <!-- SECTION:NOTES:END -->
