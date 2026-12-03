@@ -65,6 +65,7 @@ def cr(title, year, family="Smith", given="Jane", doi="10.1/x", kind="article",
 class Fake:
     """Injected lookups: answers from tables; `down` names functions that
     raise LookupUnavailable."""
+    search_authors: list
 
     def __init__(self, *, s2=None, openalex=None, core=None, cr_doi=None,
                  cr_search=None, hits=None, down=(), abstract=(None, None), skip=(),
@@ -76,6 +77,7 @@ class Fake:
         self.down = set(down)
         self.reject = set(reject)    # functions that answer HTTP 400
         self.calls = []
+        self.search_authors = []
         self.abstract = abstract
         self.skip = list(skip)       # sources title_search skipped as down
 
@@ -107,6 +109,7 @@ class Fake:
 
     def title_search(self, title, year=None, author=None, *, skipped=None, rejected=None):
         self.calls.append(("title_search", title))
+        self.search_authors.append(author)
         if "title_search" in self.down:
             raise LookupUnavailable("s2", "down")
         if skipped is not None:
@@ -1295,10 +1298,9 @@ def test_philpapers_retry_two_sources_in_another_author_order_are_one_work(workd
     assert rec["fields"]["author"].startswith("Jonathan Matheson")       # s2 preferred
 
 
-def _solo_and_co_authored():
+def _solo_and_co_authored(co=("Valerie Chock", "Jonathan Matheson")):
     return [("s2", s2("S1", MATHESON_T, 2020, venue=None, authors=("Jonathan Matheson",))),
-            ("openalex", oa("W1", MATHESON_T, 2020, venue=None,
-                            authors=("Valerie Chock", "Jonathan Matheson")))]
+            ("openalex", oa("W1", MATHESON_T, 2020, venue=None, authors=co))]
 
 
 def test_philpapers_retry_prefers_the_record_that_names_both_authors(workdir):
@@ -1307,12 +1309,34 @@ def test_philpapers_retry_prefers_the_record_that_names_both_authors(workdir):
     assert one_record(workdir)["fields"]["author"].startswith("Valerie Chock")
 
 
-def test_philpapers_retry_a_solo_and_a_co_authored_record_are_two_works(workdir):
+@pytest.mark.parametrize("co", [("Valerie Chock", "Jonathan Matheson"),
+                                ("Jonathan Matheson", "Valerie Chock")])
+def test_philpapers_retry_a_solo_and_a_co_authored_record_are_two_works(workdir, co):
     # One PhilPapers name: both records share it, so they rank equal and
-    # are not the same people.
+    # are not the same people, whichever author comes first.
     _philpapers(workdir, f"Jonathan Matheson, {MATHESON_T}")
-    run(workdir, Fake(hits={MATHESON_T: _solo_and_co_authored()}))
-    assert one_drop(workdir)["outcome"] == "insufficient_identity"
+    run(workdir, Fake(hits={MATHESON_T: _solo_and_co_authored(co)}))
+    drop = one_drop(workdir)
+    assert drop["outcome"] == "insufficient_identity"
+    assert f"retried {MATHESON_T!r} by Matheson" in drop["detail"]
+
+
+def test_repeated_surnames_pair_off_one_to_one():
+    three = {"authors": ["Zoe Smith", "Ann Lee", "Bob Lee"]}
+    two = {"authors": ["Ann Lee", "Zoe Smith"]}
+    assert not rv._same_people(three, two) and not rv._same_people(two, three)
+    assert rv._same_people(two, {"authors": ["Zoe Smith", "Ann Lee"]})
+    assert rv._shared_names({"authors": ["Ann Lee"]}, ["Lee", "Lee"]) == 1
+    assert rv._shared_names(three, ["Lee", "Lee"]) == 2
+
+
+def test_the_retry_searches_by_the_first_named_author(workdir):
+    _philpapers(workdir, MATHESON)
+    hit = oa("W1", MATHESON_T, 2020, authors=("Valerie Chock", "Jonathan Matheson"), venue=None)
+    fake = Fake(hits={MATHESON_T: [("openalex", hit)]})
+    run(workdir, fake)
+    assert one_record(workdir)["fields"]["title"] == MATHESON_T
+    assert fake.search_authors[-1] == "Matheson"
 
 
 def test_a_name_title_retry_needs_a_philpapers_hit(workdir):
@@ -1410,6 +1434,9 @@ def test_the_chapter_number_and_parenthetical_count_only_in_the_retry(record_tit
     "On Silence: Student Refrainment from Speech (Reply to Critics)",
     "On Silence: Student Refrainment from Speech (Part II)",
     "On Silence: Student Refrainment from Speech (2nd edition)",
+    "On Silence: Student Refrainment from Speech (Correction)",
+    "On Silence: Student Refrainment from Speech (Critical Notice)",
+    "On Silence: Student Refrainment from Speech (Expanded)",
     "2019 On Silence: Student Refrainment from Speech",          # a year, not a chapter
 ])
 def test_another_work_s_marks_are_never_dropped(record_title):
@@ -1528,3 +1555,10 @@ def test_a_same_title_conflict_by_another_first_author_drops_its_doi(workdir):
     rec = one_record(workdir)
     assert rec["outcome"] == "conflict" and "doi" not in rec["fields"]
     assert all(kw.get("doi") != "10.1/smith" for kw in fake.abstract_kw)
+
+
+def test_an_organization_listed_as_author_is_not_a_person():
+    luzzi = {"authors": ["Federico Luzzi"]}
+    assert rv._same_people({"authors": ["Luzzi, Federico", "{Philosophy Documentation Center}"]},
+                           luzzi)
+    assert not rv._same_people({"authors": ["Luzzi, Federico", "Ann Lee"]}, luzzi)

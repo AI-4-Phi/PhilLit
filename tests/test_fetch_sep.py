@@ -880,6 +880,9 @@ def test_a_quoted_title_without_a_comma_loses_its_quotes():
     "Smith, Jane, 2001, “Trust, Reasons, and Evidence”.",          # no publisher
     "Smith, Jane, 2001, “”, Publisher.",                           # empty title
     'Smith, Jane, 2015, "On "Knowledge and Belief, Mind 124: 1-20.',  # straight, broken
+    "Smith, Jane, 2001, “Trust,” and Distrust, Journal.",          # title goes on
+    "Smith, Jane, 2001, “Trust”: A Study, Journal.",               # subtitle outside
+    'Smith, Jane, 2015, "On "Knowledge," and Belief," Mind 124: 1-20.',  # straight, nested
 ])
 def test_a_malformed_quoted_title_is_never_a_high_confidence_title(raw):
     import fetch_sep
@@ -978,4 +981,14 @@ def test_a_ditto_after_a_line_ending_in_a_doi_takes_that_line_s_author():
                "Phenomenological Research, 63(1): 85–110.")
     assert bib[1]["parsed"] is None
     assert bib[2]["parsed"]["authors"] == ["Goldman, Alvin"]
+    assert bib[2]["confidence"] == "high"
+
+
+def test_a_co_authored_ditto_under_several_authors_is_not_high():
+    bib = _bib("Goldman, Alvin and John Doe, 1999, First Work, Press.",
+               "––– and Dennis Whitcomb (eds.), 2011, Social Epistemology, Oxford: OUP.",
+               "–––, 2012, Second Work, Press.")
+    assert bib[1]["confidence"] == "low"
+    # A plain dash stands for the whole author list above it.
+    assert bib[2]["parsed"]["authors"] == ["Goldman, Alvin", "John Doe"]
     assert bib[2]["confidence"] == "high"

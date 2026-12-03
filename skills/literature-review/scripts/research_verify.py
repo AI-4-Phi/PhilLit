@@ -39,8 +39,12 @@ Per API candidate (the lookup policy):
   that search counts only when one of its authors has one of the Names'
   surnames (sources order authors differently), and its title may differ
   from the Title by small words ("and", "in", "of", ...), a leading chapter
-  number or a trailing parenthetical (`_retry_title_match`). The drop's detail
-  names the retry.
+  number or a trailing "(or ...)"/"(and ...)" (`_retry_title_match`). Its
+  hits are one work only when they name the same people (`_same_people`).
+  The drop's detail names the retry. Residuals: a name-like title part is
+  read as an author ("Jane Smith, Moral Luck & Free Will, An Essay" is
+  "An Essay" by Smith, Luck and Will; no real case seen), and an exact-title
+  hit by a named author outranks a near-title one.
 * Title-search hits: only hits whose title equals the hint's under
   `title_key` (or differs by a subtitle) count, and none whose first-author
   surname disagrees with the hint's; they rank by title, then year, then
@@ -519,18 +523,36 @@ def _surnames(norm: dict) -> list[str]:
     """Every author's surname, or the editors' when the record has no
     author (an edited volume; as `_surname_of` falls back)."""
     names = norm.get("authors") or norm.get("editors") or []
-    out = [first_author_surname(n, "") for n in names if isinstance(n, str)]
+    # A braced name is an organization, not a person (measured: CrossRef
+    # lists "{Philosophy Documentation Center}" beside Luzzi, whom S2 and
+    # OpenAlex list alone).
+    people = [n for n in names if isinstance(n, str)
+              and not (n.strip().startswith("{") and n.strip().endswith("}"))]
+    out = [first_author_surname(n, "") for n in people]
     return [s for s in out if s]
 
 
+def _matched(xs: list[str], ys: list[str]) -> int:
+    """How many of `xs` pair off with distinct members of `ys` under
+    `_same_surname` (two Lees in one list need two Lees in the other)."""
+    free = list(ys)
+    n = 0
+    for x in xs:
+        for i, y in enumerate(free):
+            if _same_surname(x, y):
+                del free[i]
+                n += 1
+                break
+    return n
+
+
 def _shared_names(norm: dict, surnames) -> int:
-    """How many of `surnames` are among the record's authors (`_surnames`).
-    PhilPapers can list the authors in another order than the record
-    (measured: Matheson & Joly Chock, Joly Chock first in OpenAlex) or a
-    name reversed ("Carel Havi" for Havi Carel, whose co-author Kidd the
-    record shares)."""
-    record = _surnames(norm)
-    return sum(1 for s in surnames if any(_same_surname(r, s) for r in record))
+    """How many of `surnames` are among the record's authors (`_surnames`),
+    each matched to a different author. PhilPapers can list the authors in
+    another order than the record (measured: Matheson & Joly Chock, Joly
+    Chock first in OpenAlex) or a name reversed ("Carel Havi" for Havi
+    Carel, whose co-author Kidd the record shares)."""
+    return _matched(list(surnames), _surnames(norm))
 
 
 def _shares_author(norm: dict, surnames) -> bool:
@@ -538,12 +560,10 @@ def _shares_author(norm: dict, surnames) -> bool:
 
 
 def _same_people(na: dict, nb: dict) -> bool:
-    """Do two records name the same people, in any order? Each surname of
-    one is among the other's, both ways."""
+    """Do two records name the same people, in any order? As many authors
+    on each, every one paired with a different one of the other's."""
     sa, sb = _surnames(na), _surnames(nb)
-    return bool(sa) and bool(sb) and \
-        all(any(_same_surname(x, y) for y in sb) for x in sa) and \
-        all(any(_same_surname(y, x) for x in sa) for y in sb)
+    return bool(sa) and len(sa) == len(sb) and _matched(sa, sb) == len(sa)
 
 
 def _source_id(source: str, raw: dict) -> str | None:
@@ -556,19 +576,23 @@ def _source_id(source: str, raw: dict) -> str | None:
 
 def _one_work(a: tuple, b: tuple, any_author: bool = False) -> bool:
     """Do two title-search hits describe one work? With `any_author` (the
-    "Name, Title" retry), two first authors that differ are one work when
-    the records name the same people in another order (`_same_people`); a
-    shared co-author alone is not enough (a solo paper and a co-authored one
-    of one title are two works)."""
+    "Name, Title" retry), the records must name the same people, in any
+    order (`_same_people`), instead of sharing a first author."""
     (sa, ra, na), (sb, rb, nb) = a, b
     if title_key(na.get("title") or "") != title_key(nb.get("title") or ""):
         return False
     if na.get("year") and nb.get("year") and na["year"] != nb["year"]:
         return False
-    su_a, su_b = _surname_of(na), _surname_of(nb)
-    if su_a and su_b and not _same_surname(su_a, su_b) \
-            and not (any_author and _same_people(na, nb)):
-        return False
+    if any_author:
+        # The retry's hits are one work only when they name the same people
+        # (in any order), whether or not their first authors agree: a solo
+        # paper and a co-authored one of one title are two works.
+        if not _same_people(na, nb):
+            return False
+    else:
+        su_a, su_b = _surname_of(na), _surname_of(nb)
+        if su_a and su_b and not _same_surname(su_a, su_b):
+            return False
     if na.get("doi") and nb.get("doi") and na["doi"] != nb["doi"]:
         return False
     if sa == sb:
@@ -595,24 +619,17 @@ def _near_title_key(title: str) -> tuple:
 # Student Refrainment from Speech") and a trailing parenthetical
 # ("Testimonial Injustice Without Credibility Deficit (or Excess)").
 # A chapter number has one or two digits: "2019 Presidential Address" keeps
-# its year. A parenthetical that names another genre or part ("(Erratum)",
-# "(Book Review)", "(Reply to Critics)", "(Part II)") marks another work by
-# the same people and is never dropped.
+# its year. A trailing parenthetical is dropped only when it continues the
+# title ("(or Excess)", "(and Its Limits)"); one that names another genre,
+# part or version ("(Correction)", "(Book Review)", "(Part II)") marks
+# another work by the same people and stays.
 _LEADING_NUMBER = re.compile(r"^\d{1,2}\s+(?=\S)")
-_TRAILING_PAREN = re.compile(r"\s*\(([^()]*)\)\s*$")
-_OTHER_WORK = re.compile(
-    r"\b(?:review|reviews|reviewed|erratum|errata|corrigendum|corrigenda|retraction|"
-    r"retracted|reply|replies|response|responses|rejoinder|pr[eé]cis|comments?|"
-    r"commentary|discussion|symposium|abstract|summary|introduction|preface|"
-    r"part|vol|volume|chapter|edition|ed|revised|translation|translated|"
-    r"[ivxlc]+|\d+)\b", re.IGNORECASE)
+_TRAILING_PAREN = re.compile(r"\s*\(((?:or|and)\s[^()]*)\)\s*$", re.IGNORECASE)
 
 
 def _drop_paren(title: str) -> str:
     m = _TRAILING_PAREN.search(title)
-    if m is None or _OTHER_WORK.search(m.group(1)):
-        return title
-    return title[:m.start()]
+    return title[:m.start()] if m else title
 
 
 def _retry_title_match(record_title: str, want: str) -> bool:
@@ -750,7 +767,8 @@ def _fetch_source(hint: dict, L) -> tuple[str | None, dict | None, tuple | None]
             if chosen is not None:
                 return chosen[0], chosen[1], None
             if alt_why[0] != "no_match":
-                why = alt_why
+                why = (alt_why[0], f"{alt_why[1]} (retried {split[0]!r} by "
+                                   f"{', '.join(names)})")
             else:
                 why = (why[0], f"{why[1]}; retried {split[0]!r} by "
                                f"{', '.join(names)}: no hit with that title and author")

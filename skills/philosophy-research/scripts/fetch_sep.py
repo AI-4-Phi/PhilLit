@@ -209,8 +209,13 @@ def _quoted_title(rest: str) -> Optional[tuple[str, str]]:
     Curly quotes nest (“On “Knowledge” and Belief,”); a straight quote
     closes only where no letter or digit follows it. The quote must end the
     title: punctuation just inside it (“Title,” / “Title?”) or just after it
-    (“Title”, Journal). So “Trust” and Distrust, Journal. is None, never the
-    title "Trust". A publisher must follow."""
+    (“Title”, Journal; a colon only after inner punctuation, since “Trust”:
+    A Study is a subtitle). A publisher must follow and start as SEP's do
+    (measured over 246 lines: "in" or a capitalized or numbered word), so
+    “Trust,” and Distrust, Journal. is None, never the title "Trust". A
+    straight-quoted title with another straight quote after it is None
+    (nesting cannot be told). Residual: a capitalized continuation
+    (“Trust,” And Distrust, Journal.) still reads as title and publisher."""
     opening = rest[:1]
     close = _QUOTES.get(opening)
     if close is None:
@@ -237,11 +242,16 @@ def _quoted_title(rest: str) -> Optional[tuple[str, str]]:
         return None
     inner = " ".join(rest[1:end].split())
     after = " ".join(rest[end + 1:].split())
-    if not (inner[-1:] in (",", ".", "?", "!") or after[:1] in (",", ".", ";", ":")):
+    if opening == close and close in after:
+        return None
+    if not (inner[-1:] in (",", ".", "?", "!") or after[:1] in (",", ".", ";")):
         return None
     title = inner.rstrip(",.").strip()
     publisher = after.lstrip(",.;: ").rstrip(".").strip()
     if not title or not publisher:
+        return None
+    first = publisher.split(" ", 1)[0]
+    if not (first == "in" or first[:1].isupper() or first[:1].isdigit()):
         return None
     return title, publisher
 
@@ -369,10 +379,13 @@ def extract_bibliography(soup: BeautifulSoup) -> list[dict]:
             base = []
         elif _DITTO_RE.match(authors[0]):
             if parsed and parsed.get("authors"):
-                # The dash takes the first author's place; co-authors stay.
-                # With nothing to stand for, no author, and never "high".
-                parsed["authors"] = list(base) + parsed["authors"][1:]
-                if not base:
+                # The dash stands for the authors above; co-authors after it
+                # stay. With nothing to stand for, no author, and never
+                # "high"; nor when both sides have several people ("–––
+                # and Whitcomb" under "Goldman and Doe": is Doe one of them?).
+                co_authors = parsed["authors"][1:]
+                parsed["authors"] = list(base) + co_authors
+                if not base or (co_authors and len(base) > 1):
                     confidence = "low"
         else:
             base = authors
