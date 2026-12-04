@@ -19,6 +19,7 @@ import bib_build  # noqa: E402
 import dedupe_bib  # noqa: E402
 import pipeline_steps as st  # noqa: E402
 import pipeline_store as ps  # noqa: E402
+import research_describe  # noqa: E402
 import research_merge as rm  # noqa: E402
 
 R = "intermediate_files/research"
@@ -159,6 +160,18 @@ def test_unrenderable_record_fails_merge_naming_it():
         merged({1: vf(1, rec("jones2019luck", "Luck", "2019", "Jones, Ann")), 2: vf(2, bad)})
     assert exc.value.n == 2 and exc.value.key == "smith2020free"
     assert "domain 2" in str(exc.value) and "smith2020free" in str(exc.value)
+
+
+def test_one_content_id_for_two_different_works_fails_merge(monkeypatch):
+    """Two works whose description payloads differ but share a digest (a
+    collision, forced here) would share one description: Merge refuses."""
+    a = rec("smith2020free", "Free Will", abstract="Free will is real.")
+    b = rec("jones2019luck", "Moral Luck", "2019", "Jones, Ann", abstract="Luck matters.")
+    assert merged({1: vf(1, a, b)})                       # distinct ids: fine
+    monkeypatch.setattr(research_describe, "_digest", lambda payload: "0" * 64)
+    with pytest.raises(rm.MergeError) as exc:
+        merged({1: vf(1, a, b)})
+    assert "0" * 64 in str(exc.value)
 
 
 def test_source_id_is_the_picks_own_source():
@@ -652,6 +665,17 @@ def test_links_not_computed_while_a_bib_is_stale(lr):
     # The same for a bib whose record is gone.
     lr.store.drop_record("bib-1")
     assert st.step_links(lr, 2)["status"] == "blocked"
+
+
+def test_links_need_a_merge_over_today_s_domain_count(lr):
+    """A merge record over fewer domains than the plan has blocks links:
+    the record binds only the verified files it read."""
+    assert st.step_links(lr, 2)["status"] == "ok" and st.links_current(lr, 2)
+    merge = lr.store.read_record("merge")
+    lr.store.write_record("merge", inputs=merge["inputs"], outputs=merge["outputs"],
+                          result={**merge["result"], "domains": 1})
+    assert not st.links_current(lr, 2)
+    assert st.step_links(lr, 2)["blocking"][0].endswith(": merge is not current")
 
 
 def test_barrier_stamp_keeps_links_current(lr):

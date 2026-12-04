@@ -661,7 +661,7 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
     """Build (``research_bib.build_shared_bib``: Merge's works, every
     domain's v2 annotations, Describe's index), write, validate, enrich,
     clean and validate domain n's bib; write ``bib-<n>`` (``bib_version``
-    2, with the build's ``aliases``). An entry the cleaner leaves invalid is
+    ``BIB_VERSION``, with the build's ``aliases``). An entry the cleaner leaves invalid is
     dropped and the bib rebuilt without it (``BIB_CLEAN_PASSES``). Raises on
     any other failure (no record then)."""
     rb = _research_bib(ctx)
@@ -988,7 +988,7 @@ def _bib_blockers(ctx: Ctx, n_domains: int,
     the barrier leaves; default the store's plain rule) or does not bind the
     works file of the ``merge`` record (the generation)."""
     rm = _research_merge(ctx)
-    if not merge_current(ctx):
+    if not merge_current(ctx, n_domains):
         return ["merge is not current"]
     generation = _works_generation(ctx)
     done = current or (lambda n: bib_current(ctx, n))

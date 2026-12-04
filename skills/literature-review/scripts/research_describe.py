@@ -40,7 +40,7 @@ published version with one abstract, or two mirrors serving one page, differ in
 year or url and so get two ids. `title_key` and the surname key come from
 `bib_identity` (`title_key`; `title_key` of `first_author_surname`, the pair
 `fallback_key` builds), never a local rule. `ids_unique` refuses a digest shared
-by two payloads that differ.
+by two payloads that differ (Merge calls it and fails on any).
 
 `DESCRIBE_CONTRACT` is bumped by any change to the describer agent's prompt or
 its brief (a test pins both files' hash to it, so a prompt fix re-describes

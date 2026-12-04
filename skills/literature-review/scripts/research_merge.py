@@ -35,7 +35,8 @@ reads). It decides nothing about identity itself:
   fails closed.
 * **`content_id`** is `research_describe.content_id` of the work record, or
   `null` when the work has no description basis (`load_capture` reads a web
-  work's capture; without it a web work has none).
+  work's capture; without it a web work has none). Merge fails when two
+  different payloads share one id (`research_describe.ids_unique`).
 
 **Keys** (`allocate_keys`, `validate_keys`). `base = derive_key(fields,
 set())` of the work's merged fields. A base held by one work (compared
@@ -408,6 +409,11 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
         if research_describe.description_basis(work, load_capture=load_capture) is not None:
             work["content_id"] = research_describe.content_id(work, load_capture=load_capture)
         works.append(work)
+    # Each content id names one description payload: a digest two different
+    # payloads share would give two works one description.
+    collisions = research_describe.ids_unique(works, load_capture=load_capture)
+    if collisions:
+        raise MergeError(None, None, "; ".join(collisions))
     for work, key in zip(works, allocate_keys(works)):
         work["key"] = key
     works.sort(key=lambda w: (w["key"].lower(), w["key"]))
