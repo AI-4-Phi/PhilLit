@@ -460,10 +460,8 @@ def _surname_of(norm: dict) -> str:
                                 " and ".join(norm.get("editors") or []))
 
 
-# One surname rule for identity and for title-search hits (aliases). The
-# second only where the titles are already equal under `title_key` (PL-80).
+# One surname rule for identity and for title-search hits (an alias).
 _same_surname = bib_build._same_surname
-_same_surname_same_title = bib_build.same_surname_same_title
 
 _DIGIT = re.compile(r"[0-9]")
 
@@ -534,17 +532,14 @@ def _surnames(norm: dict) -> list[str]:
     return [s for s in out if s]
 
 
-def _matched(xs: list[str], ys: list[str], same_title: bool = False) -> int:
+def _matched(xs: list[str], ys: list[str]) -> int:
     """How many of `xs` pair off with distinct members of `ys` under
-    `_same_surname` (two Lees in one list need two Lees in the other), or,
-    with `same_title` (titles equal under `title_key`), under
-    `_same_surname_same_title`."""
-    same = _same_surname_same_title if same_title else _same_surname
+    `_same_surname` (two Lees in one list need two Lees in the other)."""
     free = list(ys)
     n = 0
     for x in xs:
         for i, y in enumerate(free):
-            if same(x, y):
+            if _same_surname(x, y):
                 del free[i]
                 n += 1
                 break
@@ -564,13 +559,20 @@ def _shares_author(norm: dict, surnames) -> bool:
     return _shared_names(norm, surnames) > 0
 
 
+def _people(norm: dict) -> list[str]:
+    """The record's people as full names: its authors, or its editors when
+    it has none, braced names (organizations) left out (as `_surnames`)."""
+    names = norm.get("authors") or norm.get("editors") or []
+    return [n for n in names if isinstance(n, str) and n.strip()
+            and not (n.strip().startswith("{") and n.strip().endswith("}"))]
+
+
 def _same_people(na: dict, nb: dict) -> bool:
     """Do two records of one title (equal under `title_key`, as `_one_work`
-    checks first) name the same people, in any order? As many authors on
-    each, every one paired with a different one of the other's, compound
-    surnames folded (`_same_surname_same_title`)."""
-    sa, sb = _surnames(na), _surnames(nb)
-    return bool(sa) and len(sa) == len(sb) and _matched(sa, sb, same_title=True) == len(sa)
+    checks first) name the same people, in any order? As many people on
+    each, paired one to one (`bib_build.same_roster`: compound surnames
+    folded where the given names agree; PL-80)."""
+    return bib_build.same_roster(_people(na), _people(nb))
 
 
 def _source_id(source: str, raw: dict) -> str | None:
@@ -598,7 +600,8 @@ def _one_work(a: tuple, b: tuple, any_author: bool = False) -> bool:
             return False
     else:
         su_a, su_b = _surname_of(na), _surname_of(nb)
-        if su_a and su_b and not _same_surname_same_title(su_a, su_b):
+        if (su_a and su_b and not _same_surname(su_a, su_b)
+                and not bib_build.authors_agree_same_title(na, nb)):
             return False
     if na.get("doi") and nb.get("doi") and na["doi"] != nb["doi"]:
         return False
@@ -955,9 +958,9 @@ def _owns_doi(src: dict, cr: dict) -> bool:
     Another first author under one title may be another work, whose
     abstract or PDF the DOI would fetch. Surnames in two scripts ("Deng",
     "邓", measured) cannot be compared and do not disagree. With titles
-    equal under `title_key`, a compound surname agrees with its last word
-    (`_same_surname_same_title`), and first authors that each appear among
-    the other's authors agree (`bib_build.first_authors_listed`; PL-80)."""
+    equal under `title_key`, authors also agree under
+    `bib_build.authors_agree_same_title` (a compound surname, the same
+    people in another order; PL-80)."""
     t_s, t_c = src.get("title") or "", cr.get("title") or ""
     if not _same_title(t_s, t_c):
         return False
@@ -966,7 +969,7 @@ def _owns_doi(src: dict, cr: dict) -> bool:
         return True
     if title_key(t_s) != title_key(t_c):
         return _same_surname(a, b)
-    return _same_surname_same_title(a, b) or bib_build.first_authors_listed(src, cr)
+    return _same_surname(a, b) or bib_build.authors_agree_same_title(src, cr)
 
 
 def _latin(name: str | None) -> bool:

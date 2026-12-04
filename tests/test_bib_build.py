@@ -230,11 +230,12 @@ def test_subtitle_only_difference_needs_both_year_and_surname():
 # Shapes from phillit-service run 8aee228e74da405c, where each lost its DOI.
 
 @pytest.mark.parametrize("short,given,family", [
-    ("Kristin Rose", "Kristin", "Gonzales Rose"),
-    ("Federico Garcia", "Federico", "Bayruns García"),
-    ("Abdul Jalloh", "Abdul", "Omar Jalloh"),
-    ("Irati Landa", "Irati", "Zubia Landa"),
-    ("Jose Arias", "Jose", "Velasco Arias"),
+    ("Jasmine B. Gonzales Rose", "Jasmine B.", "Gonzales Rose"),
+    ("Eric Bayruns García", "Eric", "Bayruns García"),
+    ("Tareeq Jalloh", "Tareeq", "Omar Jalloh"),
+    ("Irati Zubia Landa", "Irati", "Zubia Landa"),
+    ("G. Velasco Arias", "Gabriela", "Velasco Arias"),
+    ("M. Cruz", "Manuel", "Padilla Cruz"),
 ])
 def test_compound_surname_matches_under_an_equal_title(short, given, family):
     out, detail = bb.identity_outcome(n("s2", s2(authors=(short,))),
@@ -246,7 +247,7 @@ def test_compound_surname_with_online_first_year_matches():
     # tate2018contributory: OpenAlex Tate 2018, CrossRef Miller Tate 2019.
     t = "Contributory Injustice in Psychiatry"
     out, detail = bb.identity_outcome(
-        n("openalex", openalex(title=t, authors=("Alex Miller Tate",), year=2018,
+        n("openalex", openalex(title=t, authors=("Alex James Miller Tate",), year=2018,
                                doi="10.1136/medethics-2018-104761", typ="article")),
         n("crossref", crossref(title=t, authors=(("Miller Tate", "Alex James"),),
                                year="2019", doi="10.1136/medethics-2018-104761")))
@@ -261,6 +262,51 @@ def test_family_only_crossref_person_matches_under_an_equal_title():
     out, detail = bb.identity_outcome(n("s2", s2(title=t, authors=("Kristie Dotson",), year=2012)),
                                       n("crossref", cr))
     assert out == "matched", detail
+
+
+def test_family_only_crossref_person_gives_way_to_the_source_names():
+    t = "A Cautionary Tale: On Limiting Epistemic Oppression"
+    cr = crossref(title=t, year="2012")
+    cr["authors"] = [{"family": "Kristie Dotson"}]
+    _, fields, srcs = bb.build_fields(
+        n("s2", s2(title=t, authors=("Kristie Dotson",), year=2012)), n("crossref", cr), [])
+    assert fields["author"] == "Kristie Dotson" and srcs["author"] == "s2"
+    assert fields["doi"] == "10.1000/trust"
+
+
+@pytest.mark.parametrize("a,b", [
+    ("Anna Smith", "Jones Smith, Carla"),     # given names disagree
+    ("Anna Hall", "{Carnegie Hall}"),         # an organization, not Anna
+    ("Smith", "Jones Smith, Carla"),          # no given name: no evidence
+])
+def test_compound_surname_needs_agreeing_given_names(a, b):
+    assert not bb.same_person_same_title(a, b) and not bb.same_person_same_title(b, a)
+
+
+def test_compound_surname_given_name_initials_agree():
+    assert bb.same_person_same_title("M. Cruz", "Padilla Cruz, Manuel")
+    assert bb.same_person_same_title("Adegbemi Atanda Adewale", "{ADEGBEMI ATANDA ADEWALE}")
+
+
+def test_same_roster_is_a_full_matching_not_greedy():
+    a = ["Jasmine Rose", "Jasmine Gonzales Rose"]
+    b = ["Gonzales Rose, Jasmine", "Miller Rose, Jasmine"]
+    assert bb.same_roster(a, b) and bb.same_roster(a, b[::-1])
+
+
+def test_same_roster_needs_one_to_one_people():
+    assert not bb.same_roster(["Alice Smith", "Ben Lee"], ["Cara Lee", "Dan Smith"])
+    assert not bb.same_roster(["Alice Smith", "Ben Lee", "Pat Green"],
+                              ["Ben Lee", "Alice Smith", "Morgan Brown"])
+
+
+def test_editor_only_records_stay_on_the_strict_surname():
+    t = "The Oxford Handbook of Trust"
+    src = n("openalex", openalex(title=t, authors=(), year=2020))
+    src["editors"] = ["Kristin Rose"]
+    cr = n("crossref", crossref(title=t, authors=(), editors=(("Gonzales Rose", "Kristin"),),
+                                typ="book", year="2020"))
+    assert bb.identity_outcome(src, cr)[0] == "conflict"
 
 
 def test_compound_surname_needs_an_equal_title():

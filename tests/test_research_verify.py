@@ -1328,6 +1328,14 @@ def test_same_people_folds_compound_surnames():
     assert rv._same_people(oa, cr) and rv._same_people(cr, oa)
 
 
+def test_one_work_compound_needs_the_equal_title():
+    a = ("s2", {"paperId": "p1"}, {"title": "Trust", "year": "2023",
+                                   "authors": ["Rebecca Joly Chock"]})
+    b = ("openalex", {"openalex_id": "W1"}, {"title": "Trust and Testimony", "year": "2023",
+                                              "authors": ["Joly Chock, Rebecca"]})
+    assert not rv._one_work(a, b)
+
+
 def test_one_work_folds_compound_first_author():
     t = "Epistemic Trespassing and Expertise"
     a = ("s2", {"paperId": "p1"}, {"title": t, "year": "2023",
@@ -1341,9 +1349,12 @@ def test_owns_doi_compound_surname_and_author_order():
     t = "Epistemic Trespassing and Expertise"
     cr = {"title": t, "authors": ["Matheson, Jonathan", "Joly Chock, Rebecca"]}
     assert rv._owns_doi({"title": t, "authors": ["Rebecca Joly Chock", "Jonathan Matheson"]}, cr)
-    assert rv._owns_doi({"title": t, "authors": ["Kristin Rose"]},
+    assert rv._owns_doi({"title": t, "authors": ["Kristin Gonzales Rose"]},
                         {"title": t, "authors": ["Gonzales Rose, Kristin"]})
     assert not rv._owns_doi({"title": t, "authors": ["Ann Lee", "Bob Smith"]}, cr)
+    assert not rv._owns_doi({"title": t, "authors": ["Anna Rose"]},
+                            {"title": t, "authors": ["Gonzales Rose, Kristin"]})
+    assert not rv._owns_doi({"title": t, "authors": ["Rebecca Chock", "Ann Matheson"]}, cr)
 
 
 def test_repeated_surnames_pair_off_one_to_one():

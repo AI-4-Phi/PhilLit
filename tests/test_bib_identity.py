@@ -598,6 +598,12 @@ class TestSubtitleVariants:
                                                 "Analytic Philosophy 1900--1950")
         assert bi.main_title_key("Analytic Philosophy 1900--1950") == \
             bi.title_key("Analytic Philosophy 1900--1950")
+        for t in ("Analytic Philosophy 1900 -- 1950", "Analytic Philosophy 1900\u20141950",
+                  "Analytic Philosophy 1900 \u2014 1950"):
+            assert bi.main_title_key(t) == bi.title_key(t)
+        # A dash with a digit on one side only still starts a subtitle.
+        assert bi.main_title_key("Philosophy since 1900--A Reassessment") == \
+            bi.title_key("Philosophy since 1900")
 
     def test_equal_titles_are_not_a_subtitle_pair(self):
         assert not bi.titles_differ_by_subtitle("A Title Here", "A Title: Here")

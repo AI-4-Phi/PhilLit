@@ -61,11 +61,13 @@ year has a version-of-record basis. CrossRef titles and containers are read with
 tags stripped and entities decoded (a double-escaped no-break space too).
 Surnames agree under `_same_surname`, which also folds one name written two
 ways (`El Kassar` / `Kassar`, `Al-Anezi` / `Alanezi`, `Mızrak` / `Mizrak`).
-With titles equal under `title_key`, a compound surname also agrees with
-its last word (`same_surname_same_title`: `Gonzales Rose` / `Rose`), and two
-first authors agree when each is among the other's authors
-(`first_authors_listed`); `_same_surname` itself stays strict, since
-`doi_names_two_works` binds it for DOI merges (PL-80).
+With titles equal under `title_key`, authors also agree under
+`authors_agree_same_title`: a compound surname cut to its last word
+(`Gonzales Rose` / `Rose`) with agreeing given names, or the same people in
+another order. `_same_surname` itself stays strict, since
+`doi_names_two_works` binds it for DOI merges (PL-80). A CrossRef author list
+with a family-only braced name (`{Kristie Dotson}`) gives way to the source's
+list when the two name the same people (`same_roster`).
 Every written value, from any source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
 except in `doi` and `url`.
 """
@@ -79,6 +81,8 @@ import string
 import sys
 import unicodedata
 from pathlib import Path
+
+from pybtex.database import Person
 
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
@@ -374,37 +378,90 @@ def _same_surname(a: str, b: str) -> bool:
             and all(w in _SURNAME_PARTICLES for w in long_[:extra]))
 
 
-def same_surname_same_title(a: str, b: str) -> bool:
-    """`_same_surname`, or, for two records whose titles are ALREADY equal
-    under `title_key`, one surname's words the tail of the other's: a
-    compound family name that another source cuts to its last word (S2's
-    `Rose`, CrossRef's `Gonzales Rose`; CrossRef's family-only `Kristie
-    Dotson`, braced as one name). Never without that title check: alone,
-    `Smith` / `Jones Smith` are two people (PL-80)."""
-    if _same_surname(a, b):
-        return True
-    wa, wb = _surname_words(a), _surname_words(b)
-    if not wa or not wb or len(wa) == len(wb):
+def _person_words(name: str) -> tuple[list[str], list[str]]:
+    """(surname words, given-name words) of one full name, as
+    `_surname_words` folds them. A wholly braced name (CrossRef's family-only
+    `{Kristie Dotson}`) is all surname."""
+    try:
+        p = Person(name)
+        given = " ".join(p.first_names + p.middle_names)
+    except Exception:
+        given = ""
+    return _surname_words(first_author_surname(name, "")), _surname_words(given)
+
+
+def _given_agree(ga: list[str], gb: list[str]) -> bool:
+    """First given names equal, or one an initial of the other."""
+    x, y = ga[0], gb[0]
+    return x == y or (len(x) == 1 and y.startswith(x)) or (len(y) == 1 and x.startswith(y))
+
+
+def same_person_same_title(a: str, b: str) -> bool:
+    """Do two full names of two records whose titles are ALREADY equal under
+    `title_key` name one person? Surnames equal under `_same_surname` with
+    first given names that do not disagree; or a compound family name one
+    source cuts to its last word (S2 `Jasmine B. Gonzales Rose`, CrossRef
+    `Gonzales Rose, Jasmine B.`; PL-80). A compound pair needs evidence: the
+    first given names agree (`_given_agree`), or, when the compound side
+    has no given name (CrossRef's family-only `{Kristie Dotson}`), its
+    extra leading words are the other's first given names. So `Anna Smith`
+    / `Carla Jones Smith` and `{Carnegie Hall}` / `Anna Hall` disagree.
+    Never without the title check; `_same_surname` itself stays strict."""
+    sa, ga = _person_words(a)
+    sb, gb = _person_words(b)
+    if not sa or not sb:
         return False
-    short, long_ = sorted((wa, wb), key=len)
-    return long_[-len(short):] == short
-
-
-def _author_surnames(rec: dict) -> list[str]:
-    return [s for s in (first_author_surname(n, "") for n in rec.get("authors") or []) if s]
-
-
-def first_authors_listed(a: dict, b: dict) -> bool:
-    """For two records whose titles are ALREADY equal under `title_key`:
-    does each one's first author appear among the other's authors
-    (`same_surname_same_title`)? Sources order co-authors differently
-    (OpenAlex: Joly Chock, Matheson; CrossRef: Matheson, Joly Chock; PL-80).
-    Both records need two or more authors."""
-    la, lb = _author_surnames(a), _author_surnames(b)
-    if len(la) < 2 or len(lb) < 2:
+    if _same_surname(first_author_surname(a, ""), first_author_surname(b, "")):
+        return not (ga and gb) or _given_agree(ga, gb)
+    if len(sa) == len(sb):
         return False
-    return (any(same_surname_same_title(la[0], y) for y in lb)
-            and any(same_surname_same_title(lb[0], x) for x in la))
+    (sl, gl), (ss, gs) = sorted(((sa, ga), (sb, gb)), key=lambda t: -len(t[0]))
+    if sl[-len(ss):] != ss:
+        return False
+    if gl:
+        return bool(gs) and _given_agree(gl, gs)
+    extra = sl[:len(sl) - len(ss)]
+    return gs[:len(extra)] == extra
+
+
+def same_roster(names_a: list[str], names_b: list[str]) -> bool:
+    """Do two author lists of one title (equal under `title_key`) name the
+    same people in any order? As many names on each, paired one to one
+    under `same_person_same_title` (a full matching, not a greedy one:
+    `Rose` must not take the `Gonzales Rose` another name needs)."""
+    if not names_a or len(names_a) != len(names_b):
+        return False
+    owner: dict[int, int] = {}
+
+    def place(i: int, seen: set) -> bool:
+        for j, nb in enumerate(names_b):
+            if j in seen or not same_person_same_title(names_a[i], nb):
+                continue
+            seen.add(j)
+            if j not in owner or place(owner[j], seen):
+                owner[j] = i
+                return True
+        return False
+
+    return all(place(i, set()) for i in range(len(names_a)))
+
+
+def authors_agree_same_title(a: dict, b: dict) -> bool:
+    """For two records whose titles are ALREADY equal under `title_key`: do
+    their authors agree beyond `_same_surname` of the first? The first
+    authors are one person (`same_person_same_title`), or the two lists
+    name the same two or more people in another order (`same_roster`;
+    OpenAlex: Joly Chock, Matheson; CrossRef: Matheson, Joly Chock). Author
+    lists only: an editors-only record stays on `_same_surname` (PL-80)."""
+    la, lb = a.get("authors") or [], b.get("authors") or []
+    if not la or not lb:
+        return False
+    return (same_person_same_title(la[0], lb[0])
+            or (len(la) >= 2 and same_roster(la, lb)))
+
+
+def _braced(name: str) -> bool:
+    return name.startswith("{") and name.endswith("}")
 
 
 def doi_names_two_works(title_a: str, surname_a: str, title_b: str, surname_b: str) -> bool:
@@ -496,9 +553,9 @@ def identity_outcome(source: dict, crossref: dict | None,
     A pair that differs only by a subtitle (`titles_differ_by_subtitle`)
     agrees only when the year and the surname were both compared and both
     agree. The surname is compared per `_crossref_surname`, under
-    `_same_surname`; with titles equal under `title_key`, under
-    `same_surname_same_title`, or when each first author is among the
-    other's authors (`first_authors_listed`). The year agrees
+    `_same_surname`, or, with titles equal under `title_key`,
+    `authors_agree_same_title` (a compound surname, authors in another
+    order). The year agrees
     when equal, or under `_year_relation` (reissue, reprint, online-first),
     where `others` may attest a reissue's publisher and earlier year. Any
     compared axis that disagrees is `conflict`, naming both values."""
@@ -521,9 +578,8 @@ def identity_outcome(source: dict, crossref: dict | None,
     sur_ok = None
     sur_c = _crossref_surname(source, crossref)
     if sur_s and sur_c:
-        sur_ok = (_same_surname(sur_s, sur_c) if not title_eq
-                  else same_surname_same_title(sur_s, sur_c)
-                  or first_authors_listed(source, crossref))
+        sur_ok = _same_surname(sur_s, sur_c) or (
+            title_eq and authors_agree_same_title(source, crossref))
         if not sur_ok:
             diffs.append(f"first author: {name_s} {sur_s} vs crossref {sur_c}")
 
@@ -612,8 +668,15 @@ def build_fields(source: dict, crossref: dict | None,
         put("editor", " and ".join(crossref["editors"]), "crossref")
     elif people is not None:
         authors, editors = people.get("authors") or [], people.get("editors") or []
+        who = people["source"]
+        if (people is crossref and any(_braced(a) for a in authors)
+                and title_key(source.get("title") or "") == title_key(crossref.get("title") or "")
+                and same_roster(source.get("authors") or [], authors)):
+            # CrossRef's family-only `{Kristie Dotson}` is one person, whom
+            # the source writes with a given name: take the source's list.
+            authors, who = source["authors"], source["source"]
         if authors:
-            put("author", " and ".join(authors), people["source"])
+            put("author", " and ".join(authors), who)
             if editors and entry_type in _CHAPTER_TYPES:
                 put("editor", " and ".join(editors), people["source"])
         elif editors:

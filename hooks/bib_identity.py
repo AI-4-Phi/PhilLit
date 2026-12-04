@@ -592,10 +592,12 @@ def same_work_year(year) -> str:
     return m.group(1) if m else ""
 
 
-# A subtitle starts at `:`, `?`, `.`, an em dash, or two or three hyphens
-# (S2 writes an em dash as "--"; PL-80) unless they stand between digits, a
-# BibTeX range ("1900--1950").
-SUBTITLE_MARK_RE = re.compile("[:?.\u2014]|(?<![0-9])-{2,3}(?![0-9])")
+# A subtitle starts at `:`, `?`, `.`, or a dash: an em dash or a run of two
+# or three hyphens (S2 writes an em dash as "--"; PL-80), unless the dash
+# stands between digits, spaces allowed (a range: "1900--1950", "1900 — 1950").
+_DASH = "(?:\u2014|(?<!-)-{2,3}(?!-))"
+SUBTITLE_MARK_RE = re.compile(
+    "[:?.]|(?<![0-9])(?<![0-9]\\s)" + _DASH + "|" + _DASH + "(?!\\s?[0-9])")
 
 
 def main_title_key(title: str) -> str:
