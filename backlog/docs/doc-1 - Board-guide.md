@@ -13,6 +13,7 @@ PhilLit's work queue, holding open engineering work only. There is one card per 
 - **Project badge**: *why* the work matters, meaning the outcome at stake. These are not CLAUDE.md's four objectives one to one; add a value (say, `Coverage` or `Rigor`) to `projects` in `backlog/config.yml` when a card needs one:
   - `Accuracy`: only verified papers are cited, on evidence that supports the claim, and no accuracy gate passes silently. This is objective 1 in CLAUDE.md.
   - `Coverage`: the review covers the topic's major positions and debates, with the works that matter. This is objective 2 in CLAUDE.md.
+  - `Rigor`: the review is analytically deep, tight and balanced, and its notes say each thing once. This is objective 3 in CLAUDE.md.
   - `Delivery`: the user receives the whole review, with every promised file and every domain and section.
   - `Safety`: PhilLit never harms the user's machine or changes the user's own files, delivered reviews included.
   - `Consistency`: docs and prompts agree with each other and with the code. The agents are models, and they follow whatever they read.
