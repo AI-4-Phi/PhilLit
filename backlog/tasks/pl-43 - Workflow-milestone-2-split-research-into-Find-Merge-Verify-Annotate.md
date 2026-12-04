@@ -4,7 +4,7 @@ title: 'Workflow milestone 2: split research into Find, Merge, Verify, Annotate'
 status: In Progress
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-12-04T15:05:15Z'
+updated_date: '2026-12-04T15:29:24Z'
 labels:
   - agents
   - test-run
@@ -40,4 +40,6 @@ Part 2 release hand-over for phillit-service (tell the service at the re-pin; th
 - Research: steps `merge` and `links`; files `research/works.json`, `works-N.json`, `links.json`, `research/describe/` (batches, index), `describe-<k>.out.json`; the new agent `literature-describer` with unit label `Describe works: batch {k}`; annotations v2; action `protocol: 2`; `retire_pre_merge_units` migration; VERIFY_VERSION 19, BIB_VERSION 3, DESCRIBE_CONTRACT 2.
 - PL-70: sidecar `json/source_ids-domain-N.json`, enrichment flag `--source-ids`, ledger key `id_lookup`, evidence report key `id_route`, outcome `id_names_another_work`.
 - Hooks: block_ledger_write protects the describe index and manifests.
+
+State 2026-12-04: part 2 built on branch pl43-part2 (Tasks 1-12, whole-branch review and fixes done; 8790 tests pass; not pushed). Next: Task 13 of docs/known-issues/pl43-research-split/plan-part2.md, the measurement runs, approved by Johannes; start with one run on topic 1, then the rest. Push and release only on his word.
 <!-- SECTION:NOTES:END -->
