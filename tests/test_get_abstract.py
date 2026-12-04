@@ -1073,6 +1073,16 @@ class TestProbeById:
 
     @pytest.mark.parametrize("source,id_", [("s2", "abc"), ("openalex", "W1"), ("core", "77")])
     @patch("requests.get")
+    def test_400_malformed_id_is_not_found(self, mock_get, source, id_):
+        """The source rejected the id: not-found, as record_lookup's LookupRejected."""
+        mock_get.return_value = MagicMock(status_code=400)
+        import get_abstract
+
+        assert get_abstract.probe_by_id(source, id_, _id_ctx(), keys=_KEYS) == (
+            "not_found", None, None)
+
+    @pytest.mark.parametrize("source,id_", [("s2", "abc"), ("openalex", "W1"), ("core", "77")])
+    @patch("requests.get")
     def test_an_outage_is_transport_never_not_found(self, mock_get, source, id_):
         import get_abstract
         for response in (MagicMock(status_code=500), MagicMock(status_code=429, headers={}),
@@ -1173,20 +1183,8 @@ class TestResolveAbstractById:
 
 
 class TestResolveAbstractIds:
-    """resolve_abstract carries all three ids: the cache key (version 2) tells
-    them apart and the cached payload is [text, source, meta]."""
-
-    def test_the_ids_are_part_of_the_cache_key(self, monkeypatch):
-        import get_abstract
-        calls = []
-        monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
-                            lambda **kw: (calls.append(kw), ("Text.", "openalex"))[1])
-        get_abstract.resolve_abstract(title="T", openalex_id="W1")
-        get_abstract.resolve_abstract(title="T", openalex_id="W2")
-        get_abstract.resolve_abstract(title="T", core_id="W1")
-        get_abstract.resolve_abstract(title="T", openalex_id="W1")
-        assert [(c["openalex_id"], c["core_id"]) for c in calls] == [
-            ("W1", None), ("W2", None), (None, "W1")]
+    """resolve_abstract's cache: version 2 key, payload [text, source, meta].
+    It takes no database id but the legacy s2_id."""
 
     def test_the_cached_payload_has_three_slots(self, monkeypatch):
         import get_abstract
@@ -1210,17 +1208,23 @@ class TestResolveAbstractIds:
                             lambda **kw: ("Fresh.", "s2"))
         assert get_abstract.resolve_abstract(doi="10.1/y") == ("Fresh.", "s2")
 
-    def test_the_live_chain_asks_the_openalex_and_core_ids(self, monkeypatch):
+    def test_no_database_id_but_the_s2_one_enters_the_chain(self):
+        import inspect
         import get_abstract
-        asked = []
+        for fn in (get_abstract.resolve_abstract, get_abstract._resolve_abstract_live):
+            params = inspect.signature(fn).parameters
+            assert "openalex_id" not in params and "core_id" not in params
 
-        def probe(source, id_, ctx, *, keys):
-            asked.append((source, id_))
-            return "ok", f"{source} text, long enough to count as an abstract here.", {}
-
-        monkeypatch.setattr(get_abstract, "probe_by_id", probe)
-        text, source = get_abstract._resolve_abstract_live(
-            openalex_id="W9", core_id="55", core_api_key="k")
-        assert (source, asked) == ("openalex", [("openalex", "W9")])
-        text, source = get_abstract._resolve_abstract_live(core_id="55", core_api_key="k")
-        assert (source, asked[-1]) == ("core", ("core", "55"))
+    def test_the_core_key_is_not_part_of_an_s2_or_openalex_id_entry(self, monkeypatch):
+        import get_abstract
+        calls = []
+        monkeypatch.setattr(get_abstract, "probe_by_id",
+                            lambda source, id_, ctx, *, keys: (
+                                calls.append(source), ("ok", "Text.", {"title": "T"}))[1])
+        for source in ("s2", "openalex"):
+            get_abstract.resolve_abstract_by_id(source, "x", core_api_key=None)
+            get_abstract.resolve_abstract_by_id(source, "x", core_api_key="k")
+        assert calls == ["s2", "openalex"]
+        get_abstract.resolve_abstract_by_id("core", "7", core_api_key="k")
+        get_abstract.resolve_abstract_by_id("core", "7", core_api_key="k")
+        assert calls == ["s2", "openalex", "core"]

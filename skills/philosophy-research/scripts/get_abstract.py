@@ -488,7 +488,7 @@ def _get_json_by_id(label: str, url: str, params: dict, headers: dict,
                     limiter, backoff: ExponentialBackoff, debug: bool,
                     budget_exhausted=None) -> tuple[str, Optional[dict]]:
     """One GET of a record by id, with the probes' retry rules: (PROBE_OK,
-    body) on a 200 JSON object, (PROBE_NOT_FOUND, None) on a 404,
+    body) on a 200 JSON object, (PROBE_NOT_FOUND, None) on a 404 or a 400,
     (PROBE_TRANSPORT, None) on everything else (HTTP error, 401/403,
     exhausted retries, network failure, a body that is not a JSON object).
     `budget_exhausted(response)` marks a quota 429 that no retry can cure."""
@@ -505,8 +505,10 @@ def _get_json_by_id(label: str, url: str, params: dict, headers: dict,
                     log_progress(f"{label}: malformed response body (not a JSON object)")
                     return PROBE_TRANSPORT, None
                 return PROBE_OK, data
-            if response.status_code == 404:
-                log_progress(f"{label}: record not found")
+            if response.status_code in (400, 404):
+                # A 400 is a malformed id: the source rejected it, which is
+                # not-found with a reason (record_lookup's LookupRejected).
+                log_progress(f"{label}: record not found ({response.status_code})")
                 return PROBE_NOT_FOUND, None
             if response.status_code == 429:
                 if budget_exhausted is not None and budget_exhausted(response):
@@ -676,8 +678,6 @@ def resolve_abstract(
     core_api_key: Optional[str] = None,
     debug: bool = False,
     accept=None,
-    openalex_id: Optional[str] = None,
-    core_id: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """`_resolve_abstract_live`, with a found abstract cached (search_cache,
     7-day TTL) under the query's identifiers.
@@ -691,13 +691,13 @@ def resolve_abstract(
     attestation: the evidence barrier's corroboration re-fetches each source
     live through the probe functions, never through this cache.
 
-    The cache key (version 2) carries all three database ids and the entry is
-    `[text, source, meta]` (meta is None on this chain; `resolve_abstract_by_id`
-    fills it). An `openalex_id` or `core_id` makes the chain ask that source by
-    id; the identity of what comes back is NOT checked here.
+    The cache key (version 2) is `_abstract_key`'s, shared with
+    `resolve_abstract_by_id`, and the entry is `[text, source, meta]` (meta is
+    None on this chain; `resolve_abstract_by_id` fills it). A work's own
+    database id is looked up only through `resolve_abstract_by_id`, which
+    returns the record for an identity check.
     """
-    key = _abstract_key(doi=doi, s2_id=s2_id, openalex_id=openalex_id, core_id=core_id,
-                        title=title, author=author, year=year,
+    key = _abstract_key(doi=doi, s2_id=s2_id, title=title, author=author, year=year,
                         screened=accept is not None, core=bool(core_api_key))
     hit = _cached_found(get_cache(key))
     if hit is not None and (accept is None or accept(hit[0])):
@@ -705,8 +705,7 @@ def resolve_abstract(
     abstract, source = _resolve_abstract_live(
         doi=doi, s2_id=s2_id, title=title, author=author, year=year,
         s2_api_key=s2_api_key, openalex_email=openalex_email,
-        core_api_key=core_api_key, debug=debug, accept=accept,
-        openalex_id=openalex_id, core_id=core_id)
+        core_api_key=core_api_key, debug=debug, accept=accept)
     if abstract and (accept is None or accept(abstract)):
         # A text the screen failed (the fallback) is not kept: next time the
         # sources are asked again.
@@ -735,7 +734,7 @@ def resolve_abstract_by_id(
     ids = {"s2_id": id_ if source == "s2" else None,
            "openalex_id": id_ if source == "openalex" else None,
            "core_id": id_ if source == "core" else None}
-    key = _abstract_key(core=bool(core_api_key), route="id", **ids)
+    key = _abstract_key(core=source == "core" and bool(core_api_key), route="id", **ids)
     hit = _cached_found(get_cache(key))
     if hit is not None and hit[1] == source and hit[2] is not None:
         return PROBE_OK, hit[0], hit[2]
@@ -765,8 +764,6 @@ def _resolve_abstract_live(
     core_api_key: Optional[str] = None,
     debug: bool = False,
     accept=None,
-    openalex_id: Optional[str] = None,
-    core_id: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """
     Try to resolve abstract from multiple sources.
@@ -811,15 +808,8 @@ def _resolve_abstract_live(
         if take(abstract, "s2"):
             return abstract, "s2"
 
-    keys = {"s2_api_key": s2_api_key, "openalex_email": openalex_email,
-            "core_api_key": core_api_key}
-
-    # Source 2: OpenAlex (by its own id, else by DOI)
-    if openalex_id:
-        status, abstract, _meta = probe_by_id("openalex", openalex_id, ctx, keys=keys)
-        if take(abstract, "openalex"):
-            return abstract, "openalex"
-    elif doi:
+    # Source 2: OpenAlex (if DOI provided)
+    if doi:
         abstract = get_abstract_from_openalex(doi, openalex_email, openalex_limiter, other_backoff, debug)
         if take(abstract, "openalex"):
             return abstract, "openalex"
@@ -832,13 +822,10 @@ def _resolve_abstract_live(
     # environment still works (mirrors search_core.py, which gates on
     # args.api_key).
     if core_api_key:
-        if core_id:
-            status, abstract, _meta = probe_by_id("core", core_id, ctx, keys=keys)
-        else:
-            abstract = get_abstract_from_core(
-                doi=doi, title=title, author=author, year=year,
-                api_key=core_api_key, limiter=core_limiter, backoff=other_backoff, debug=debug
-            )
+        abstract = get_abstract_from_core(
+            doi=doi, title=title, author=author, year=year,
+            api_key=core_api_key, limiter=core_limiter, backoff=other_backoff, debug=debug
+        )
         if take(abstract, "core"):
             return abstract, "core"
     elif debug:
