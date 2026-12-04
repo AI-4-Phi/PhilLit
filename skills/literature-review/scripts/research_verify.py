@@ -139,7 +139,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 15
+VERIFY_VERSION = 16
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -583,28 +583,65 @@ def _source_id(source: str, raw: dict) -> str | None:
     return str(v).strip() if v not in (None, "") else None
 
 
+# Words that name a body, never a person: "Center", "Council", "School" and
+# "College" are left out because they are also surnames, and dropping a real
+# co-author from a roster would join two works.
+_INSTITUTION_WORDS = frozenset({
+    "society", "university", "association", "institute", "academy",
+    "department", "organization", "organisation", "committee", "foundation"})
+
+
+def _humans(norm: dict) -> list[str]:
+    """`_people` without names of three or more words that carry an
+    institution word ("Southwestern Philosophical Society"): OpenAlex lists
+    such a body as a co-author."""
+    def body(p: str) -> bool:
+        words = re.findall(r"[a-z]+", p.lower())
+        return len(words) >= 3 and bool(_INSTITUTION_WORDS & set(words))
+    return [p for p in _people(norm) if not body(p)]
+
+
 def _one_work(a: tuple, b: tuple, any_author: bool = False) -> bool:
     """Do two title-search hits describe one work? With `any_author` (the
     "Name, Title" retry), the records must name the same people, in any
-    order (`_same_people`), instead of sharing a first author."""
+    order (`_same_people`), instead of sharing a first author. Two hits that
+    carry one DOI may differ in year, and in the retry by institution
+    co-authors, when two sources report it; two DOIs are two works."""
     (sa, ra, na), (sb, rb, nb) = a, b
     if title_key(na.get("title") or "") != title_key(nb.get("title") or ""):
         return False
-    if na.get("year") and nb.get("year") and na["year"] != nb["year"]:
+    da, db = (na.get("doi") or "").lower(), (nb.get("doi") or "").lower()
+    if da and db and da != db:
+        return False
+    # One DOI from two sources forgives what the sources measurably disagree
+    # on for one work: the year (online-first against print: CrossRef dated
+    # Elling's paper 2022, S2 and OpenAlex 2021; Kidd et al. 2025 against
+    # 2022) and, in the retry, an institution listed as a co-author (OpenAlex
+    # adds "Southwestern Philosophical Society" to McWilliams's roster). It
+    # forgives nothing else: a provider can copy a book's DOI onto its
+    # chapter or a target's onto a reply, so the human roster, the first
+    # author's surname and the same-source id still bind. Accepted residual,
+    # since a year cap loses real works: a same-title work of another year
+    # whose first author has the same surname (given names and co-authors
+    # unchecked outside the retry) and which one provider gives this work's
+    # DOI passes: a book's chapter, a review or a symposium precis indexed
+    # under the book's exact title.
+    same_doi = bool(da) and da == db and sa != sb
+    if na.get("year") and nb.get("year") and na["year"] != nb["year"] and not same_doi:
         return False
     if any_author:
         # The retry's hits are one work only when they name the same people
         # (in any order), whether or not their first authors agree: a solo
         # paper and a co-authored one of one title are two works.
-        if not _same_people(na, nb):
+        if not _same_people(na, nb) and not (
+                same_doi and _humans(na)
+                and bib_build.same_roster(_humans(na), _humans(nb))):
             return False
     else:
         su_a, su_b = _surname_of(na), _surname_of(nb)
         if (su_a and su_b and not _same_surname(su_a, su_b)
                 and not bib_build.authors_agree_same_title(na, nb)):
             return False
-    if na.get("doi") and nb.get("doi") and na["doi"] != nb["doi"]:
-        return False
     if sa == sb:
         ia, ib = _source_id(sa, ra), _source_id(sb, rb)
         if ia != ib or ia is None:

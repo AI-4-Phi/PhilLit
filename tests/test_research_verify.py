@@ -1266,7 +1266,7 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_current():
-    assert rv.VERIFY_VERSION == 15
+    assert rv.VERIFY_VERSION == 16
 
 
 # The "Name, Title" retry after phillit-service run 8aee228e74da405c: four
@@ -1343,6 +1343,124 @@ def test_one_work_folds_compound_first_author():
     b = ("openalex", {"openalex_id": "W1"}, {"title": t, "year": "2023",
                                               "authors": ["Joly Chock, Rebecca"]})
     assert rv._one_work(a, b)
+
+
+ELLING_T = ("Reconstructing the distorted experience of oppression: "
+            "Hermeneutical injustice and ideology")
+
+
+def test_one_work_one_doi_despite_online_first_year():
+    # Measured (2026-12-03 test run): CrossRef dates Elling 2022, S2 and
+    # OpenAlex 2021; all three carry one DOI, and the year rule called them
+    # three works.
+    d = "10.1111/1467-8675.12576"
+    a = ("crossref", {"DOI": d}, {"title": ELLING_T, "year": "2022", "doi": d,
+                                  "authors": ["Elling, Eskil"]})
+    b = ("s2", {"paperId": "p1"}, {"title": ELLING_T, "year": "2021", "doi": d,
+                                   "authors": ["Eskil Elling"]})
+    assert rv._one_work(a, b) and rv._one_work(a, b, any_author=True)
+    hits = [("crossref", cr(ELLING_T, "2022", family="Elling",
+                                          given="Eskil", doi=d)),
+            ("s2", s2("p1", ELLING_T, 2021, authors=("Eskil Elling",), doi=d)),
+            ("openalex", oa("W1", ELLING_T, 2021, authors=("Eskil Elling",), doi=d))]
+    hint = {"title": ELLING_T, "author": "Elling", "names": ["Elling"]}
+    assert rv.choose_hit(hits, hint, near=True)[0] is not None
+    assert rv.choose_hit(hits, {"title": ELLING_T, "author": "Elling"})[0] is not None
+
+
+def test_one_work_one_doi_despite_an_institution_coauthor():
+    # Measured: OpenAlex adds "Southwestern Philosophical Society" as
+    # a co-author of McWilliams's paper; the rosters differ, the DOI is one.
+    t = "Testimonial Withdrawal and The Ontology of Testimonial Injustice"
+    d = "10.5840/swphilreview202440114"
+    s2 = ("s2", {"paperId": "p1"}, {"title": t, "year": "2024", "doi": d,
+                                    "authors": ["Emily C. McWilliams"]})
+    oa_ = ("openalex", {"openalex_id": "W1"}, {
+        "title": t, "year": "2024", "doi": d.upper(),
+        "authors": ["Emily C. McWilliams", "Southwestern Philosophical Society"]})
+    assert rv._one_work(s2, oa_, any_author=True)
+
+
+def test_one_doi_never_joins_two_titles_and_two_dois_stay_two_works():
+    d = "10.1111/1467-8675.12576"
+    a = ("s2", {"paperId": "p1"}, {"title": ELLING_T, "year": "2021", "doi": d,
+                                   "authors": ["Eskil Elling"]})
+    b = ("openalex", {"openalex_id": "W1"}, {"title": "Ideology", "year": "2021", "doi": d,
+                                              "authors": ["Eskil Elling"]})
+    assert not rv._one_work(a, b)
+    c = ("openalex", {"openalex_id": "W1"}, {"title": ELLING_T, "year": "2021",
+                                              "doi": "10.1/other",
+                                              "authors": ["Eskil Elling"]})
+    assert not rv._one_work(a, c)
+
+
+def test_one_doi_does_not_join_a_same_source_book_and_chapter():
+    # A provider can copy a book's DOI onto its chapter of the same title.
+    t, d = "The Logic of Justice", "10.1/book"
+    book = ("s2", s2("book-1", t, 2022, authors=("Ada Rivera",), doi=d))
+    chapter = ("s2", s2("chapter-1", t, 2022, authors=("Ada Rivera",), doi=d))
+    for hits in ([book, chapter], [chapter, book]):
+        assert rv.choose_hit(hits, {"title": t, "author": "Rivera"})[0] is None
+
+
+def test_one_doi_in_the_retry_still_needs_the_same_humans():
+    # A reply with a second human author carrying its target's DOI.
+    t, d = "Testimonial Authority", "10.1/target"
+    art = ("s2", {"paperId": "p1"}, {"title": t, "year": "2024", "doi": d,
+                                     "authors": ["Ada Rivera"]})
+    reply = ("openalex", {"openalex_id": "W1"}, {"title": t, "year": "2024", "doi": d,
+                                                  "authors": ["Bruno Chen", "Ada Rivera"]})
+    assert not rv._one_work(art, reply, any_author=True)
+    only_bodies = ("openalex", {"openalex_id": "W2"}, {
+        "title": t, "year": "2024", "doi": d, "authors": ["Southwestern Philosophical Society"]})
+    nobody = ("crossref", {"DOI": d}, {"title": t, "year": "2024", "doi": d,
+                                       "authors": ["Philosophy Department"]})
+    assert not rv._one_work(only_bodies, nobody, any_author=True)
+
+
+def test_one_doi_forgives_the_year_across_sources_only_and_a_doiless_hit_still_vetoes():
+    d = "10.1080/09515089.2022.2156333"
+    t = "Epistemic injustice in psychiatric research and practice"
+    a = ("s2", {"paperId": "p1"}, {"title": t, "year": "2022", "doi": d,
+                                   "authors": ["I. Kidd"]})
+    b = ("crossref", {"DOI": d}, {"title": t, "year": "2025", "doi": d,
+                                  "authors": ["Kidd, Ian James"]})
+    assert rv._one_work(a, b)
+    c = ("s2", {"paperId": "p2"}, {"title": t, "year": "2025", "doi": d,
+                                   "authors": ["I. Kidd"]})
+    assert not rv._one_work(a, c)
+    e = "10.1111/1467-8675.12576"
+    for year in (2019, 2021):
+        hits = [("crossref", cr(ELLING_T, "2022", family="Elling", given="Eskil", doi=e)),
+                ("s2", s2("p1", ELLING_T, 2021, authors=("Eskil Elling",), doi=e)),
+                ("openalex", oa("W1", ELLING_T, year, authors=("Eskil Elling",)))]
+        assert rv.choose_hit(hits, {"title": ELLING_T, "author": "Elling"})[0] is None
+
+
+def test_one_doi_keeps_the_first_author_rule_and_a_surname_that_names_a_body():
+    t, d = "Testimonial Authority", "10.1/TARGET"
+    a = ("s2", {"paperId": "p1"}, {"title": t, "year": "2021", "doi": d.lower(),
+                                   "authors": ["Ada Rivera"]})
+    b = ("crossref", {"DOI": d}, {"title": t, "year": "2022", "doi": d,
+                                  "authors": ["Chen, Bruno"]})
+    assert not rv._one_work(a, b)
+    c = ("crossref", {"DOI": d}, {"title": t, "year": "2022", "doi": d,
+                                  "authors": ["Rivera, Ada"]})
+    assert rv._one_work(a, c)
+    for person in ("Robert Center", "Mildred Council", "Ann College", "Jo School"):
+        two = ("openalex", {"openalex_id": "W1"}, {"title": t, "year": "2021", "doi": d,
+                                                    "authors": ["Ada Rivera", person]})
+        assert not rv._one_work(a, two, any_author=True)
+
+
+def test_the_retry_joins_one_doi_with_an_institution_coauthor():
+    t = "Testimonial Withdrawal and The Ontology of Testimonial Injustice"
+    d = "10.5840/swphilreview202440114"
+    hits = [("s2", s2("p1", t, 2024, authors=("Emily C. McWilliams",), doi=d)),
+            ("openalex", oa("W1", t, 2024, doi=d, authors=(
+                "Emily C. McWilliams", "Southwestern Philosophical Society")))]
+    hint = {"title": t, "author": "McWilliams", "names": ["McWilliams"]}
+    assert rv.choose_hit(hits, hint, near=True)[0] is not None
 
 
 def test_owns_doi_compound_surname_and_author_order():
