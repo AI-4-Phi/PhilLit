@@ -508,10 +508,34 @@ def braced_person(name: str) -> bool:
     `{World Health Organization}` and `{Plato}` no. Accepted residual
     (PL-83): a short body with no institution word (`{Google DeepMind}`)
     reads as a person when the source also names it as one."""
-    if not (name.startswith("{") and name.endswith("}")):
+    if not (name.startswith("{") and name.endswith("}")) or set("{}") & set(name[1:-1]):
         return False
     words = re.findall(r"[^\W\d_]+", name[1:-1].lower())
     return 2 <= len(words) <= 3 and not INSTITUTION_WORDS & set(words)
+
+
+def _unbrace_people(source: dict, crossref: dict, authors: list[str]) -> list[str]:
+    """CrossRef's author list with each family-only person (`braced_person`:
+    `{Kristie Dotson}`) replaced by the one source name that matches it, so
+    it prints and sorts as `Dotson, Kristie` (PL-83). Only under a non-empty
+    equal title key, when the two lists name the same people (`same_roster`:
+    equal length, one to one) and each braced slot has exactly one match.
+    CrossRef's order and its other names stay. The list itself when
+    nothing is replaced."""
+    braced = [i for i, a in enumerate(authors) if a.startswith("{") and a.endswith("}")]
+    src = source.get("authors") or []
+    key = title_key(source.get("title") or "")
+    if (not braced or not all(braced_person(authors[i]) for i in braced)
+            or not key or key != title_key(crossref.get("title") or "")
+            or not same_roster(src, authors)):
+        return authors
+    out = list(authors)
+    for i in braced:
+        hits = [s for s in src if same_person_same_title(s, authors[i])]
+        if len(hits) != 1:
+            return authors
+        out[i] = hits[0]
+    return out
 
 
 def doi_names_two_works(title_a: str, surname_a: str, title_b: str, surname_b: str) -> bool:
@@ -721,14 +745,13 @@ def build_fields(source: dict, crossref: dict | None,
     elif people is not None:
         authors, editors = people.get("authors") or [], people.get("editors") or []
         who = people["source"]
-        braced = [a for a in authors if a.startswith("{") and a.endswith("}")]
-        if (people is crossref and braced and all(braced_person(a) for a in braced)
-                and title_key(source.get("title") or "") == title_key(crossref.get("title") or "")
-                and same_roster(source.get("authors") or [], authors)):
-            # CrossRef's family-only `{Kristie Dotson}` is one person, whom
-            # the source writes with a given name: take the source's list
-            # (PL-83), so the name prints and sorts as `Dotson, Kristie`.
-            authors, who = source["authors"], source["source"]
+        if people is crossref:
+            named = _unbrace_people(source, crossref, authors)
+            if named is not authors:
+                # Every name from the source, or a mix of the two records.
+                kept = sum(a == b for a, b in zip(named, authors))
+                who = source["source"] if kept == 0 else f"crossref+{source['source']}"
+                authors = named
         if authors:
             put("author", " and ".join(authors), who)
             if editors and entry_type in _CHAPTER_TYPES:

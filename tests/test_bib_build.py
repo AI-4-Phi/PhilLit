@@ -286,6 +286,47 @@ def test_family_only_crossref_person_gives_way_to_the_source_names():
     assert fields["doi"] == "10.1000/trust"
 
 
+def _dotson_pair(cr_authors, src_authors, src_title=None):
+    t = "A Cautionary Tale: On Limiting Epistemic Oppression"
+    cr = crossref(title=t, year="2012")
+    cr["authors"] = cr_authors
+    src = n("s2", s2(title=src_title if src_title is not None else t,
+                     authors=src_authors, year=2012))
+    return src, n("crossref", cr)
+
+
+def test_braced_slot_replaced_in_crossref_order():
+    # Only the braced name changes; CrossRef's order and other names stay.
+    src, cr = _dotson_pair([{"family": "Kristie Dotson"}, {"family": "Smith", "given": "Anna"}],
+                           ("Anna Smith", "Kristie Dotson"))
+    _, fields, srcs = bb.build_fields(src, cr, [])
+    assert fields["author"] == "Kristie Dotson and Smith, Anna"
+    assert srcs["author"] == "crossref+s2"
+
+
+@pytest.mark.parametrize("src_authors", [
+    ("Kristie Dotson", "Anna Smith"),   # a name CrossRef does not have
+    (),                                  # no source roster
+])
+def test_braced_name_stays_without_a_one_to_one_roster(src_authors):
+    src, cr = _dotson_pair([{"family": "Kristie Dotson"}], src_authors)
+    _, fields, _ = bb.build_fields(src, cr, [])
+    assert fields["author"] == "{Kristie Dotson}"
+
+
+def test_braced_name_stays_with_a_mixed_institution_roster():
+    src, cr = _dotson_pair([{"family": "Kristie Dotson"}, {"family": "Royal Society"}],
+                           ("Kristie Dotson", "Royal Society"))
+    _, fields, _ = bb.build_fields(src, cr, [])
+    assert "{Kristie Dotson}" in fields["author"]
+
+
+def test_unbrace_needs_a_nonempty_equal_title():
+    assert bb._unbrace_people({"title": "", "authors": ["Kristie Dotson"], "source": "s2"},
+                              {"title": "", "authors": ["{Kristie Dotson}"]},
+                              ["{Kristie Dotson}"]) == ["{Kristie Dotson}"]
+
+
 @pytest.mark.parametrize("name,person", [
     ("{Kristie Dotson}", True),
     ("{Adegbemi Atanda Adewale}", True),
@@ -295,6 +336,7 @@ def test_family_only_crossref_person_gives_way_to_the_source_names():
     ("{National Academy of Sciences}", False),
     ("{Anna Maria de la Cruz}", False),       # past three words
     ("Kristie Dotson", False),                # not braced
+    ("{Foo} Bar {Baz}", False),               # not one brace group
 ])
 def test_braced_person(name, person):
     assert bb.braced_person(name) is person
