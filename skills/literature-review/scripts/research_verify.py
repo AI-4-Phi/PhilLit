@@ -139,7 +139,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 16
+VERIFY_VERSION = 17
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -583,12 +583,9 @@ def _source_id(source: str, raw: dict) -> str | None:
     return str(v).strip() if v not in (None, "") else None
 
 
-# Words that name a body, never a person: "Center", "Council", "School" and
-# "College" are left out because they are also surnames, and dropping a real
-# co-author from a roster would join two works.
-_INSTITUTION_WORDS = frozenset({
-    "society", "university", "association", "institute", "academy",
-    "department", "organization", "organisation", "committee", "foundation"})
+# Words that name a body, never a person (dropping a real co-author from a
+# roster would join two works): bib_build's set, an alias, not a copy.
+_INSTITUTION_WORDS = bib_build.INSTITUTION_WORDS
 
 
 def _humans(norm: dict) -> list[str]:

@@ -3,9 +3,10 @@ id: PL-83
 title: >-
   Decision: keep CrossRef's braced person name (Kristie Dotson) or the source's
   parsed name
-status: Needs Johannes
+status: Done
 assignee: []
 created_date: '2026-12-04T02:20:17Z'
+updated_date: '2026-12-04T07:40:17Z'
 labels: []
 dependencies: []
 type: decision
@@ -25,3 +26,9 @@ The code cannot tell a braced person from a braced organization (`{World Health 
 - B: take the source's name when CrossRef's braced name has two or three words and none is an institution word (University, Organization, Institute, Society, Department, Academy, Association, Committee, ...).
 - C: go back to conflict for a braced CrossRef first author (correct name, no DOI).
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Johannes ruled B (2026-12-04): take the source's parsed name when CrossRef's braced name has 2-3 words and none is an institution word. Accepted risk: a short organization name with no institution word (e.g. {Google DeepMind}) splits.
+<!-- SECTION:NOTES:END -->

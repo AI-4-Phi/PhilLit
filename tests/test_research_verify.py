@@ -1266,7 +1266,7 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_current():
-    assert rv.VERIFY_VERSION == 16
+    assert rv.VERIFY_VERSION == 17
 
 
 # The "Name, Title" retry after phillit-service run 8aee228e74da405c: four

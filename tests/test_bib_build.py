@@ -275,6 +275,36 @@ def test_braced_crossref_authors_stay_braced_in_the_bib():
     assert fields["author"] == "{World Health Organization}"
 
 
+def test_family_only_crossref_person_gives_way_to_the_source_names():
+    # PL-83: the braced name would print and sort as one word.
+    t = "A Cautionary Tale: On Limiting Epistemic Oppression"
+    cr = crossref(title=t, year="2012")
+    cr["authors"] = [{"family": "Kristie Dotson"}]
+    _, fields, srcs = bb.build_fields(
+        n("s2", s2(title=t, authors=("Kristie Dotson",), year=2012)), n("crossref", cr), [])
+    assert fields["author"] == "Kristie Dotson" and srcs["author"] == "s2"
+    assert fields["doi"] == "10.1000/trust"
+
+
+@pytest.mark.parametrize("name,person", [
+    ("{Kristie Dotson}", True),
+    ("{Adegbemi Atanda Adewale}", True),
+    ("{World Health Organization}", False),   # an institution word
+    ("{Royal Society}", False),
+    ("{Plato}", False),                       # one word: no evidence
+    ("{National Academy of Sciences}", False),
+    ("{Anna Maria de la Cruz}", False),       # past three words
+    ("Kristie Dotson", False),                # not braced
+])
+def test_braced_person(name, person):
+    assert bb.braced_person(name) is person
+
+
+def test_verify_binds_the_institution_words_as_an_alias():
+    import research_verify as rv
+    assert rv._INSTITUTION_WORDS is bb.INSTITUTION_WORDS
+
+
 @pytest.mark.parametrize("a,b", [
     ("Anna Smith", "Jones Smith, Carla"),     # given names disagree
     ("Anna Hall", "{Carnegie Hall}"),         # an organization, not Anna

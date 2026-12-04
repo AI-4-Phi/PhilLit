@@ -66,8 +66,9 @@ With titles equal under `title_key`, authors also agree under
 (`Gonzales Rose` / `Rose`) with agreeing given names, or the same people in
 another order. `_same_surname` itself stays strict, since
 `doi_names_two_works` binds it for DOI merges (PL-80). A matched work whose
-CrossRef author is family-only (`{Kristie Dotson}`) keeps CrossRef's braced
-name: it cannot be told from an organization (`{World Health Organization}`).
+CrossRef authors are family-only takes the source's list when every braced
+name passes `braced_person` (`{Kristie Dotson}`, not `{World Health
+Organization}`) and the two lists name the same people (`same_roster`; PL-83).
 Every written value, from any source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
 except in `doi` and `url`.
 """
@@ -493,6 +494,26 @@ def authors_agree_same_title(a: dict, b: dict) -> bool:
             or (len(la) >= 2 and same_roster(la, lb)))
 
 
+# Words that name a body, never a person: "Center", "Council", "School" and
+# "College" are left out because they are also surnames. The one owner;
+# Verify's roster rule binds it as an alias.
+INSTITUTION_WORDS = frozenset({
+    "society", "university", "association", "institute", "academy",
+    "department", "organization", "organisation", "committee", "foundation"})
+
+
+def braced_person(name: str) -> bool:
+    """Is a wholly braced CrossRef author (family-only) taken for a person?
+    Two or three words, none an institution word: `{Kristie Dotson}` yes,
+    `{World Health Organization}` and `{Plato}` no. Accepted residual
+    (PL-83): a short body with no institution word (`{Google DeepMind}`)
+    reads as a person when the source also names it as one."""
+    if not (name.startswith("{") and name.endswith("}")):
+        return False
+    words = re.findall(r"[^\W\d_]+", name[1:-1].lower())
+    return 2 <= len(words) <= 3 and not INSTITUTION_WORDS & set(words)
+
+
 def doi_names_two_works(title_a: str, surname_a: str, title_b: str, surname_b: str) -> bool:
     """Do two entries sharing a DOI describe two works? Only when both
     titles and both first-author surnames are present and BOTH disagree:
@@ -699,8 +720,17 @@ def build_fields(source: dict, crossref: dict | None,
         put("editor", " and ".join(crossref["editors"]), "crossref")
     elif people is not None:
         authors, editors = people.get("authors") or [], people.get("editors") or []
+        who = people["source"]
+        braced = [a for a in authors if a.startswith("{") and a.endswith("}")]
+        if (people is crossref and braced and all(braced_person(a) for a in braced)
+                and title_key(source.get("title") or "") == title_key(crossref.get("title") or "")
+                and same_roster(source.get("authors") or [], authors)):
+            # CrossRef's family-only `{Kristie Dotson}` is one person, whom
+            # the source writes with a given name: take the source's list
+            # (PL-83), so the name prints and sorts as `Dotson, Kristie`.
+            authors, who = source["authors"], source["source"]
         if authors:
-            put("author", " and ".join(authors), people["source"])
+            put("author", " and ".join(authors), who)
             if editors and entry_type in _CHAPTER_TYPES:
                 put("editor", " and ".join(editors), people["source"])
         elif editors:
