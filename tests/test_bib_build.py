@@ -321,6 +321,15 @@ def test_braced_name_stays_with_a_mixed_institution_roster():
     assert "{Kristie Dotson}" in fields["author"]
 
 
+def test_braced_name_stays_when_two_source_names_match_it():
+    # Both source names match the braced slot: no unique match, no swap.
+    cr = {"title": "Epistemic Oppression", "authors": ["{Kristie Dotson}", "Smith Dotson, Kristie"]}
+    src = {"title": "Epistemic Oppression", "source": "s2",
+           "authors": ["Kristie Dotson", "Kristie Smith Dotson"]}
+    assert bb.same_roster(src["authors"], cr["authors"])
+    assert bb._unbrace_people(src, cr, cr["authors"]) == cr["authors"]
+
+
 def test_unbrace_needs_a_nonempty_equal_title():
     assert bb._unbrace_people({"title": "", "authors": ["Kristie Dotson"], "source": "s2"},
                               {"title": "", "authors": ["{Kristie Dotson}"]},
