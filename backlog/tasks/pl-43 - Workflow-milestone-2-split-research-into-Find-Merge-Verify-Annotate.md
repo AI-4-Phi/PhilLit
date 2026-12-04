@@ -4,7 +4,7 @@ title: 'Workflow milestone 2: split research into Find, Merge, Verify, Annotate'
 status: In Progress
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-12-03T13:02:59Z'
+updated_date: '2026-12-04T07:55:44Z'
 labels:
   - agents
   - test-run
@@ -27,4 +27,6 @@ Shape in `docs/known-issues/pl13-workflow/spec.md`, Milestone 2. Measure against
 
 <!-- SECTION:NOTES:BEGIN -->
 Part 1 (Find, Verify, Annotate, bib per domain) is merged into main as 0.7.0. Next, in the approved order: PL-69, then Part 2 (Merge, Describe, cross-domain links) with PL-70 (corroborate a kept conflict's abstract by its database id), PL-77 (citation keys unique across domains) and PL-66 (Evidence phase never shown as active) bundled in. Part 1's measurement: `docs/known-issues/pl43-research-split/comparison.md` (local). Findings from the 2026-11-25 documentation review: `docs/known-issues/pl13-workflow/docs-review.md` (local).
+
+2026-12-04: PL-69 deferred; Part 2 is next.
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: PL-69
 title: A hedged evidence tier for web pages a fetch tool only summarized
-status: To Do
+status: Later
 assignee: []
 created_date: '2026-12-02T11:27:23Z'
-updated_date: '2026-12-02T18:57:57Z'
+updated_date: '2026-12-04T07:55:44Z'
 labels:
   - barrier
   - agents
@@ -26,4 +26,6 @@ Scope: a new tier (working name `EVIDENCE-WEB-SUMMARY`), modelled on `EVIDENCE-C
 
 <!-- SECTION:NOTES:BEGIN -->
 Approved (Johannes, 2026-12-02) as the next build after PL-43 Part 1 is released: write the short design, get his approval, then build. It comes before PL-43 Part 2, so Part 2's measurement includes it.
+
+Deferred by Johannes (2026-12-04) after measurement: six runs (five local, one service) had 55 web captures, all verbatim script fetches; no page was dropped as unverified page text or for a failed fetch. Pick up when a run loses a page this way. Design idea held: self-fetch the URL first (full EVIDENCE-WEB if it works), hedged tier only for pages the script cannot fetch.
 <!-- SECTION:NOTES:END -->

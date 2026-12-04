@@ -1298,6 +1298,15 @@ def test_philpapers_retry_two_sources_in_another_author_order_are_one_work(workd
     assert rec["fields"]["author"].startswith("Jonathan Matheson")       # s2 preferred
 
 
+def test_philpapers_retry_another_author_order_without_a_doi_is_one_work():
+    # No shared DOI: only `_same_people` can join the pair, so this isolates it.
+    a = ("s2", {"paperId": "S1"}, {"title": MATHESON_T, "year": "2020",
+                                   "authors": ["Jonathan Matheson", "Valerie Chock"]})
+    b = ("openalex", {"openalex_id": "W1"}, {"title": MATHESON_T, "year": "2020",
+                                              "authors": ["Valerie Chock", "Jonathan Matheson"]})
+    assert rv._one_work(a, b, any_author=True)
+
+
 def _solo_and_co_authored(co=("Valerie Chock", "Jonathan Matheson")):
     return [("s2", s2("S1", MATHESON_T, 2020, venue=None, authors=("Jonathan Matheson",))),
             ("openalex", oa("W1", MATHESON_T, 2020, venue=None, authors=co))]
@@ -1333,6 +1342,10 @@ def test_one_work_compound_needs_the_equal_title():
                                    "authors": ["Rebecca Joly Chock"]})
     b = ("openalex", {"openalex_id": "W1"}, {"title": "Trust and Testimony", "year": "2023",
                                               "authors": ["Joly Chock, Rebecca"]})
+    assert not rv._one_work(a, b)
+    # Two-word titles pass authors_agree_same_title's one-word guard, so
+    # only _one_work's own title check keeps these apart.
+    a[2]["title"], b[2]["title"] = "Trust Matters", "Trust and Testimony"
     assert not rv._one_work(a, b)
 
 
