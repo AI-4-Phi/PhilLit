@@ -38,12 +38,16 @@ state machine and the CLI): ``state["attempts"]`` ``{unit: int}``,
 and its ``records`` with outcome ``conflict`` (``key``, ``raw``, ``detail``),
 ``research/annotations-<n>.json`` ``works`` (``decision``, ``reason``),
 ``research/works.json`` (Merge: ``works`` with ``members``, ``outcome``,
-``detail``, ``raw``, ``content_id``, ``disagreements``), the ``bib-<n>`` records' ``final_keys``, ``aliases`` and
+``detail``, ``raw``, ``disagreements`` and what ``research_describe.content_id``
+reads, which the summary recomputes), the ``bib-<n>`` records' ``final_keys``, ``aliases`` and
 ``drops``, the ``build`` record's ``key_remaps`` and ``key_refused``, the
 ``merge`` record's ``error``, the describe index
 (``research_describe.described``), ``state["describe_batches"]`` and
 ``state["describe_id_attempts"]``, and the find rounds'
-``research/find-<n>.r<k>.report.json`` copies.
+``research/find-<n>.r<k>.report.json`` copies. A review researched per
+domain (no ``works.json``: ``_research``'s ``per_domain``) has no
+per-candidate dispositions; it says so in one line (``PER_DOMAIN_NOTE``)
+and reads its CrossRef conflicts from Verify's records.
 
 Every candidate (a Verify pointer) of a domain gets exactly one disposition
 (``_trace``): ``verify_drop``, ``domain_drop`` (its work has no member the
@@ -89,6 +93,9 @@ NAMED_WORK_RISK = ("the review did not verify what it argues, so any conclusion 
 OVERRIDE_TAG = " [user-requested override]"
 PDF_CHARS_POINTER = "The Markdown and DOCX files keep the characters the PDF lacks."
 NOT_BUILT_NOTE = "A missing or failed DOCX or PDF build does not fail the review; the Markdown is the review."
+PER_DOMAIN_NOTE = (
+    "This review was researched per domain, before Merge: per-candidate "
+    "dispositions are unavailable, so only Verify's drops are listed here.")
 SUGGESTIONS_NOTE = (
     "These links are unchecked search results; any of them may be a review, a CV "
     "or another work. A checked copy of a work helps later reviews (in the "
@@ -438,8 +445,32 @@ def _last_rejections(ctx, state: dict) -> dict:
     return out
 
 
+def _describe_blocking_batches(ctx, state: dict) -> set[int] | None:
+    """The describe batches whose ids ``research_describe.plan_batches``
+    blocks today (as ``pipeline.describe_plan`` computes it), or None when
+    that cannot be computed."""
+    import pipeline_steps  # noqa: PLC0415
+    import research_describe as rd  # noqa: PLC0415
+    try:
+        need = pipeline_steps.describe_needed(ctx, len(_plan_domains(ctx)))
+        have = rd.described(ctx.workdir, need)
+        batches = state.get("describe_batches") if isinstance(
+            state.get("describe_batches"), dict) else {}
+        ids = state.get("describe_id_attempts") if isinstance(
+            state.get("describe_id_attempts"), dict) else {}
+        plan = rd.plan_batches(batches, ids, set(need) - set(have), set(need))
+    except Exception:  # noqa: BLE001 - the unit then reads as failed
+        return None
+    return {int(k) for k in plan.blocked_batch.values()}
+
+
 def _agents(ctx, state: dict) -> dict:
+    """Agent units by role. A unit that used every attempt without a record
+    failed; a describe batch counts as failed only while ``plan_batches``
+    blocks one of its ids (otherwise its live ids were rebatched, or it was
+    orphaned: no failure)."""
     rejections = _last_rejections(ctx, state)
+    blocking_batches: set[int] | None = None
     roles: dict = {}
     failed, unfinished = [], []
     broadened = set(state.get("broadened") or [])
@@ -457,6 +488,11 @@ def _agents(ctx, state: dict) -> dict:
             roles[role]["retried"].append({"unit": unit, "attempts": n, "accepted": accepted})
         if not accepted:
             limit = MAX_ATTEMPTS + (1 if unit in broadened else 0)
+            if n >= limit and m.group(1) == "describe":
+                if blocking_batches is None:
+                    blocking_batches = _describe_blocking_batches(ctx, state)
+                if blocking_batches is not None and int(m.group(2)) not in blocking_batches:
+                    continue
             (failed if n >= limit else unfinished).append(
                 {"unit": unit, "attempts": n, "rejected": rejections.get(unit)})
     try:
@@ -514,10 +550,15 @@ def _work_label(work: dict) -> str:
     return who or f'"{shown["title"]}"'
 
 
-def _research(ctx, domains: list[dict]) -> dict:
+def _research(ctx, domains: list[dict], state: dict) -> dict:
     """What the traces and the cross-domain sections read: Merge's works (None
     while ``works.json`` is missing or unreadable), who holds each member,
-    every domain's annotations by local key, and the names."""
+    every domain's annotations by local key, and the names. ``per_domain``:
+    the review was researched by the per-domain protocol (no ``works.json``,
+    no ``merge`` record, a state without today's ``research_version``, and a
+    ``bib-<n>`` record: a review whose Deliver began before the upgrade,
+    which ``pipeline_steps.retire_pre_merge_units`` leaves alone)."""
+    from pipeline_steps import RESEARCH_VERSION  # noqa: PLC0415
     data = _read_json(locate(ctx, WORKS_PATH))
     works = [w for w in (data.get("works") if isinstance(data, dict) else None) or []
              if isinstance(w, dict) and isinstance(w.get("key"), str)] \
@@ -533,7 +574,10 @@ def _research(ctx, domains: list[dict]) -> dict:
         if isinstance(ann, dict) and isinstance(ann.get("works"), list):
             anns[d["n"]] = {w["key"]: w for w in ann["works"]
                             if isinstance(w, dict) and isinstance(w.get("key"), str)}
-    return {"works": works, "of_member": of_member, "anns": anns,
+    per_domain = (works is None and _record(ctx, "merge") is None
+                  and state.get("research_version") != RESEARCH_VERSION
+                  and any(_record(ctx, f"bib-{d['n']}") is not None for d in domains))
+    return {"works": works, "of_member": of_member, "anns": anns, "per_domain": per_domain,
             "names": {d["n"]: str(d.get("name") or f"domain {d['n']}") for d in domains}}
 
 
@@ -643,12 +687,15 @@ def _not_kept(rows: list[dict], bib: dict | None) -> dict:
             "basis_changed": basis}
 
 
-def _not_confirmed(n: int, bib: dict | None, res: dict) -> list[dict]:
+def _not_confirmed(ctx, n: int, bib: dict | None, res: dict) -> list[dict]:
     """Domain n's works Merge kept although CrossRef did not confirm them
     (``outcome`` ``conflict`` in ``works.json``, the pick's own outcome):
     {key, source, detail}. With a bib record, the works in the bib (every
     final key of ``final_keys`` and ``aliases``); without one, the works n
-    kept in its annotations."""
+    kept in its annotations. A review researched per domain has no
+    ``works.json``: ``_not_confirmed_per_domain``."""
+    if res["per_domain"]:
+        return _not_confirmed_per_domain(ctx, n, bib)
     finals = (bib or {}).get("final_keys")
     if isinstance(finals, dict):
         aliases = bib.get("aliases") if isinstance(bib.get("aliases"), dict) else {}
@@ -661,6 +708,28 @@ def _not_confirmed(n: int, bib: dict | None, res: dict) -> list[dict]:
             raw = w.get("raw") if isinstance(w.get("raw"), dict) else {}
             out.append({"key": w["key"], "source": ", ".join(sorted(raw)) or None,
                         "detail": w.get("detail")})
+    return out
+
+
+def _not_confirmed_per_domain(ctx, n: int, bib: dict | None) -> list[dict]:
+    """The per-domain protocol's reading: Verify's records with outcome
+    ``conflict`` in ``verified-<n>.json``; with a bib record only those in
+    the bib, by their final key (``final_keys``), without one every such
+    record by Verify's key."""
+    verified = _read_json(locate(ctx, f"{RESEARCH_DIR}/verified-{n}.json"))
+    finals = (bib or {}).get("final_keys")
+    out = []
+    for r in (verified.get("records") if isinstance(verified, dict) else None) or []:
+        if not isinstance(r, dict) or r.get("outcome") != "conflict":
+            continue
+        key = r.get("key")
+        if isinstance(finals, dict):
+            if key not in finals:
+                continue
+            key = finals[key]
+        raw = r.get("raw") if isinstance(r.get("raw"), dict) else {}
+        out.append({"key": key, "source": ", ".join(sorted(raw)) or None,
+                    "detail": r.get("detail")})
     return out
 
 
@@ -714,15 +783,19 @@ def _disagreements(res: dict) -> list[dict]:
 
 def _not_described(ctx, state: dict, res: dict) -> dict:
     """The works some domain kept whose bib note has no description of their
-    argument, by reason. ``content_id`` is Merge's own record of whether a
-    work has a basis: ``null`` is no basis (a web work: a page without
-    verbatim text); a work with an id is described, abstained (the index's
+    argument, by reason. A work without a description basis
+    (``research_describe.description_basis``) has none (a web work: a page
+    without verbatim text); a work with one is read under today's content
+    id, recomputed as Build does (Merge's ``content_id`` goes stale when the
+    describe contract changes): described, abstained (the index's
     ``abstained``) or, with its id missing from the index after its batch or
     the id used every attempt, a failed batch."""
     out = {"no_basis": [], "no_verbatim_page": [], "abstained": [], "failed_batch": []}
     if not res["works"]:
         return out
     import research_describe as rd  # noqa: PLC0415
+    from research_bib import _json_loader  # noqa: PLC0415
+    load = _json_loader(ctx.workdir)
     held = []
     for work in res["works"] or []:
         kept = _keeping(work, res)
@@ -730,11 +803,10 @@ def _not_described(ctx, state: dict, res: dict) -> dict:
             continue
         item = {"key": work["key"], "work": _work_label(work),
                 "domains": [res["names"].get(n, str(n)) for n in kept]}
-        cid = work.get("content_id")
-        if cid is None:
+        if rd.description_basis(work, load_capture=load) is None:
             out["no_verbatim_page" if work.get("web") else "no_basis"].append(item)
         else:
-            held.append((cid, item))
+            held.append((rd.content_id(work, load_capture=load), item))
     index = rd.described(ctx.workdir, [cid for cid, _ in held])
     batches = state.get("describe_batches") if isinstance(state.get("describe_batches"), dict) else {}
     id_attempts = state.get("describe_id_attempts") \
@@ -796,7 +868,7 @@ def _domain(ctx, d: dict, res: dict, remaps: dict, refused: list) -> dict:
              "sources": bib.get("entries") if accepted else None,
              "source_issues": issues if rep else [], "notable_gaps": None,
              "dispositions": rows, "not_kept": _not_kept(rows, bib),
-             "not_confirmed": _not_confirmed(n, bib, res)}
+             "not_confirmed": _not_confirmed(ctx, n, bib, res)}
     if accepted and not entry["source_issues"]:
         entry["notable_gaps"] = _notable_gaps(ctx, n)
     return entry
@@ -818,7 +890,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     rounds = _assembler_rounds(ctx, state)
 
     plan_domains = _plan_domains(ctx)
-    res = _research(ctx, plan_domains)
+    res = _research(ctx, plan_domains, state)
     remap_table = {r[0]: r[1] for r in remaps if len(r) == 2}
     refused = [list(r) for r in (build or {}).get("key_refused") or []]
     domains = [_domain(ctx, d, res, remap_table, refused) for d in plan_domains]
@@ -865,6 +937,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
             "summary": barrier.get("summary") if isinstance(barrier.get("summary"), dict) else {},
             "report_extract": barrier.get("report_extract") or {}},
         "domains": domains,
+        "research_per_domain": res["per_domain"],
         "merge_errors": _merge_errors(ctx),
         "shared_works": _shared_works(res),
         "merge_disagreements": _disagreements(res),
@@ -1124,7 +1197,7 @@ _MERGED_WORDS = "merged into a kept work (kept in that work's entry; the candida
 
 
 def _md_not_kept(data: dict) -> list[str]:
-    parts = []
+    parts = [PER_DOMAIN_NOTE] if data.get("research_per_domain") else []
     for d in data["domains"]:
         nk = d["not_kept"]
         for key, words in _NOT_KEPT:
@@ -1527,6 +1600,8 @@ def render_digest(data: dict, summary_rel: str) -> str:
                      "search (see Source issues during literature search).")
     if c["merge_errors"]:
         lines.append("The merge step failed (see Merge errors).")
+    if data.get("research_per_domain"):
+        lines.append(PER_DOMAIN_NOTE)
     nk = c["not_kept"]
     if any(nk.values()):
         bits = [f"{nk[k]} {w}" for k, w in _NOT_KEPT if nk[k]]

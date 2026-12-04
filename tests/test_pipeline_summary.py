@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "hooks"))
 import pipeline_parse as pp  # noqa: E402
 import pipeline_steps as st  # noqa: E402
 import pipeline_summary as sm  # noqa: E402
+import research_describe as rd  # noqa: E402
 from pipeline_store import Store  # noqa: E402
 from pybtex.database import parse_string  # noqa: E402
 
@@ -168,16 +169,33 @@ Guidance.
 """
 
 
+# The content id of each fixture work with a description basis, by basis name
+# (filled by ``work``): the real ``research_describe.content_id``, which the
+# summary recomputes.
+_IDS: dict = {}
+
+
 def cid(name: str) -> str:
-    return hashlib.sha256(name.encode("utf-8")).hexdigest()
+    return _IDS[name]
 
 
 def ptr(n: int, i: int) -> dict:
     return {"file": f"intermediate_files/json/s2_{n}_main.json", "record": i}
 
 
-def work(key, members, *, fields=None, content_id=None, web=None, disagreements=(), outcome="matched"):
-    return {"key": key, "content_id": content_id,
+def work(key, members, *, fields=None, basis=None, web=None, disagreements=(), outcome="matched"):
+    """A Merge work; ``basis`` names an abstract (its hash stands in for the
+    text), which gives the work a description basis and its content id."""
+    w = _work(key, members, fields=fields, web=web, disagreements=disagreements,
+              outcome=outcome)
+    if basis:
+        w["abstract_sha256"] = hashlib.sha256(basis.encode("utf-8")).hexdigest()
+        w["content_id"] = _IDS[basis] = rd.content_id(w)
+    return w
+
+
+def _work(key, members, *, fields, web, disagreements, outcome):
+    return {"key": key, "content_id": None,
             "members": [{"domain": d, "local": loc} for d, loc in members],
             "pick": {"domain": members[0][0], "local": members[0][1]},
             "outcome": outcome, "detail": "identity agrees", "entry_type": "article",
@@ -203,21 +221,21 @@ def build_research(ctx):
     """Merge, Annotate, Describe and the bib step of two domains, with one
     candidate for every disposition and one work for every section."""
     smith = work("smith2019deep", [(1, "smith1"), (1, "smith1b"), (2, "smith2")],
-                 fields=f("Smith, Ann", "Deep Trust", "2019"), content_id=cid("smith"),
+                 fields=f("Smith, Ann", "Deep Trust", "2019"), basis="smith",
                  disagreements=[{"field": "year", "values": [
                      {"domain": 1, "local": "smith1", "value": "2019"},
                      {"domain": 1, "local": "smith1b", "value": "2019"},
                      {"domain": 2, "local": "smith2", "value": "2020"}]}])
-    lange1 = work("lange2026deference", [(1, "lange1")], content_id=cid("lange1"),
+    lange1 = work("lange2026deference", [(1, "lange1")], basis="lange1",
                   fields=f("Lange, Anna", "Epistemic Deference", "2026"))
-    lange2 = work("lange2026epistemic", [(2, "lange2")], content_id=cid("lange2"),
+    lange2 = work("lange2026epistemic", [(2, "lange2")], basis="lange2",
                   fields=f("Lange, Anna", "Epistemic Deference to Machines", "2026"))
     review = work("book2020review", [(1, "k1")], fields=f("Doe, Jane", "A Book Review", "2020"))
     gone = work("gone2021post", [(1, "webx")], fields=f("Roe, Rick", "Gone", "2021"),
                 web={"url": "https://example.org/gone", "capture_path": "c.json",
                      "meta": {}, "missing": []})
     muller = work("muller2020trust", [(2, "muller2")], fields=f("M{\\\"u}ller, Max", "Trust", "2020"))
-    wang = work("wang2022failed", [(2, "wang2")], content_id=cid("wang"),
+    wang = work("wang2022failed", [(2, "wang2")], basis="wang",
                 fields=f("Wang, Wei", "A Failed Batch", "2022"))
     write_json(ctx, f"{RES}/works.json", {"version": 1, "merge_version": 1, "works": [
         smith, lange1, lange2, review, gone, muller, wang]})
@@ -1193,3 +1211,107 @@ def test_no_kept_conflict_no_section(tmp_path):
     assert data["counts"]["not_confirmed"] == 0
     assert "Not confirmed by CrossRef" not in md
     assert "not confirmed by CrossRef" not in sm.render_digest(data, "run-summary.md")
+
+
+# --------------------------------------------- describe: today's content ids
+
+
+def test_not_described_recomputes_the_content_id(tmp_path):
+    """Merge's ``content_id`` goes stale when the describe contract changes;
+    the summary reads the index under the id Build would use."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    works = json.loads((ctx.workdir / RES / "works.json").read_text(encoding="utf-8"))
+    for w in works["works"]:
+        if w["key"] == "lange2026deference":
+            w["content_id"] = "f" * 64          # Merge's id under an older contract
+    write_json(ctx, f"{RES}/works.json", works)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert [x["key"] for x in data["not_described"]["abstained"]] == ["lange2026deference"]
+
+
+def test_a_describe_batch_whose_ids_were_rebatched_is_not_a_failed_agent(tmp_path):
+    """describe-1 used both attempts without a record, but one of them gave a
+    valid report, so its live id was rebatched: the batch blocks nothing."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.drop_record("describe-1")
+    state = ctx.store.load_state()
+    state["describe_id_attempts"] = {}
+    ctx.store.save_state(state)
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert "describe-1" not in [x["unit"] for x in data["agents"]["failed"]]
+
+
+def test_a_describe_batch_that_blocks_an_id_is_a_failed_agent(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.drop_record("describe-1")     # wang's id used both attempts: it blocks
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert "describe-1" in [x["unit"] for x in data["agents"]["failed"]]
+
+
+def test_an_orphaned_describe_batch_is_not_a_failed_agent(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.drop_record("describe-1")
+    state = ctx.store.load_state()
+    state["describe_batches"]["1"].update(ids=[cid("wang"), "e" * 64], report_failures=2)
+    state["describe_id_attempts"] = {}
+    ctx.store.save_state(state)
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert "describe-1" not in [x["unit"] for x in data["agents"]["failed"]]
+    state["describe_batches"]["1"]["ids"] = [cid("wang")]          # not orphaned: blocks
+    ctx.store.save_state(state)
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert "describe-1" in [x["unit"] for x in data["agents"]["failed"]]
+
+
+# ------------------------------------- a review researched per domain (0.7.2)
+
+
+def _per_domain_review(ctx):
+    """A review researched by the per-domain protocol and resumed after
+    Deliver began: no works.json, no merge record, no research_version;
+    Verify's conflict records and the bib records' final keys are there."""
+    build_rich(ctx)
+    (ctx.workdir / RES / "works.json").unlink()
+    ctx.store.drop_record("merge")
+    write_json(ctx, f"{RES}/verified-1.json", {"version": 1, "domain": 1, "drops": [
+        {"pointers": [ptr(1, 3)], "outcome": "no_match", "detail": "no source found the work"}],
+        "records": [
+            {"key": "chen1", "outcome": "conflict", "raw": {"s2": "x"}, "pointers": [],
+             "detail": "first author: s2 Chen vs crossref Jiang"},
+            {"key": "deng1", "outcome": "conflict", "raw": {"s2": "y"}, "pointers": [],
+             "detail": "title"},
+            {"key": "smith1", "outcome": "matched", "pointers": []}]})
+    bib = ctx.store.read_record("bib-1")["result"]
+    bib["final_keys"] = {"chen1": "chen2026supporting", "smith1": "smith2019deep"}
+    bib.pop("aliases", None)
+    ctx.store.write_record("bib-1", inputs={}, outputs={}, result=bib)
+
+
+def test_a_review_researched_per_domain_lists_its_crossref_conflicts(tmp_path):
+    ctx = make_ctx(tmp_path)
+    _per_domain_review(ctx)
+    assert "research_version" not in ctx.store.load_state()
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["domains"][0]["not_confirmed"] == [
+        {"key": "chen2026supporting", "source": "s2",
+         "detail": "first author: s2 Chen vs crossref Jiang"}]      # deng1 is not in the bib
+    assert data["research_per_domain"] is True
+    assert "chen2026supporting (s2): first author" in md
+    assert sm.PER_DOMAIN_NOTE in md
+    assert md.count(sm.PER_DOMAIN_NOTE) == 1
+    assert sm.PER_DOMAIN_NOTE in sm.render_digest(data, "run-summary.md")
+
+
+def test_a_research_v2_review_without_works_json_is_not_per_domain(tmp_path):
+    ctx = make_ctx(tmp_path)
+    _per_domain_review(ctx)
+    state = ctx.store.load_state()
+    state["research_version"] = 2
+    ctx.store.save_state(state)
+    data, md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert data["research_per_domain"] is False and sm.PER_DOMAIN_NOTE not in md
+    assert data["domains"][0]["not_confirmed"] == []
