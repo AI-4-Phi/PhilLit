@@ -8,11 +8,16 @@ Entries without abstracts are flagged as INCOMPLETE.
 Usage:
     python enrich_bibliography.py input.bib --output enriched.bib
     python enrich_bibliography.py reviews/project/literature-domain-1.bib
+    python enrich_bibliography.py input.bib --source-ids json/source_ids-domain-1.json
 
 Processing:
     1. For each entry without abstract: Call get_abstract resolution
     2. If abstract found: Add `abstract` and `abstract_source` fields
     3. If not found: Add `INCOMPLETE` and `no-abstract` to keywords
+
+With `--source-ids` (PL-70), an entry without a DOI that the file lists is
+looked up by its own database id and by nothing else; see
+`resolve_abstract_by_source_id`.
 
 Output:
     Modified BibTeX file with enriched metadata.
@@ -243,14 +248,25 @@ def resolve_abstract_for_entry(
     core_api_key: Optional[str],
     debug: bool = False,
     accept=None,
+    source_id: Optional[dict] = None,
+    id_outcome: Optional[dict] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """
     Try to resolve abstract for a BibTeX entry. `accept`: see
     get_abstract.resolve_abstract.
 
+    With a `source_id` ({source, id}), the entry is looked up by that id and
+    by nothing else (`resolve_abstract_by_source_id`, which fills
+    `id_outcome`); `accept` does not apply there.
+
     Returns:
         Tuple of (abstract, source) or (None, None)
     """
+    if source_id:
+        return resolve_abstract_by_source_id(
+            entry, source_id, s2_api_key, openalex_email, core_api_key, debug,
+            outcome=id_outcome)
+
     # Import here to avoid circular imports
     import get_abstract
 
@@ -274,6 +290,92 @@ def resolve_abstract_for_entry(
         debug=debug,
         accept=accept,
     )
+
+
+# Outcomes of a lookup by database id, as the enrichment ledger records them.
+ID_OK = "ok"
+ID_NOT_FOUND = "not_found"          # the source has no such record
+ID_UNAVAILABLE = "unavailable"      # the source could not be asked, or did not answer
+ID_NO_ABSTRACT = "no_abstract"      # the record exists and holds no usable abstract
+ID_MISMATCH = "mismatch"            # the record is another work (cached or live)
+ID_ABSTAINED = "abstained"          # a year or first author missing: no grant
+
+
+def source_id_for(entry: dict, source_ids: Optional[dict]) -> Optional[dict]:
+    """The entry's {source, id} from the `--source-ids` file: only for an
+    entry without a DOI (a DOI is the stronger identity and keeps its route),
+    and only when the file lists the entry."""
+    if not source_ids or get_doi(entry):
+        return None
+    rec = source_ids.get(entry['key'])
+    return rec if isinstance(rec, dict) else None
+
+
+def resolve_abstract_by_source_id(
+    entry: dict,
+    source_id: dict,
+    s2_api_key: Optional[str],
+    openalex_email: Optional[str],
+    core_api_key: Optional[str],
+    debug: bool = False,
+    outcome: Optional[dict] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """The entry's abstract from its own database id, if that record is the
+    entry: (abstract, source) or (None, None). The id is the pick's own
+    (Merge records it); the record found is checked against the entry
+    (`bib_build.record_is_entry`) on cached and live results alike, and only
+    `True` grants the text. There is NO fallback: not found, a mismatch, an
+    abstention, an empty record or an unavailable source all give
+    (None, None), and no other route (DOI, title search, NDPR) is tried for
+    the entry in this run. `outcome`, if given, is filled with {source, id,
+    outcome} for the ledger (the ID_* names). Never raises."""
+    import bib_build
+    import get_abstract
+
+    source, id_ = source_id["source"], source_id["id"]
+    result = {"source": source, "id": id_, "outcome": ID_UNAVAILABLE}
+    text = None
+    try:
+        status, found, meta = get_abstract.resolve_abstract_by_id(
+            source, id_, s2_api_key=s2_api_key, openalex_email=openalex_email,
+            core_api_key=core_api_key)
+        if status == get_abstract.PROBE_OK and found and meta is not None:
+            verdict = bib_build.record_is_entry(meta, entry)
+            if verdict is True:
+                result["outcome"], text = ID_OK, found
+            else:
+                result["outcome"] = ID_MISMATCH if verdict is False else ID_ABSTAINED
+        elif status == get_abstract.PROBE_EMPTY:
+            result["outcome"] = ID_NO_ABSTRACT
+        elif status == get_abstract.PROBE_NOT_FOUND:
+            result["outcome"] = ID_NOT_FOUND
+    except Exception as e:  # noqa: BLE001 - a lookup that fails is unavailable
+        log_progress(f"  id lookup {source}:{id_} failed: {type(e).__name__}")
+    if outcome is not None:
+        outcome.update(result)
+    if debug or result["outcome"] != ID_OK:
+        log_progress(f"  id lookup {source}:{id_}: {result['outcome']}")
+    return (text, source) if text else (None, None)
+
+
+def _resolve_for(entry, s2_api_key, openalex_email, core_api_key, debug,
+                 source_id, id_lookups, **kw):
+    """`resolve_abstract_for_entry`, and with a `source_id` its id route, the
+    outcome noted in `id_lookups` under the entry's key. Without one the call
+    is exactly the usual one."""
+    if not source_id:
+        return resolve_abstract_for_entry(
+            entry, s2_api_key, openalex_email, core_api_key, debug, **kw)
+    outcome: dict = {}
+    try:
+        return resolve_abstract_for_entry(
+            entry, s2_api_key, openalex_email, core_api_key, debug,
+            source_id=source_id, id_outcome=outcome, **kw)
+    finally:
+        if id_lookups is not None:
+            id_lookups[entry['key']] = {
+                "source": source_id["source"], "id": source_id["id"],
+                "outcome": outcome.get("outcome", ID_UNAVAILABLE)}
 
 
 def get_ndpr_surname(entry: dict) -> Optional[str]:
@@ -771,7 +873,9 @@ def enrich_entry(
     openalex_email: Optional[str],
     core_api_key: Optional[str],
     debug: bool = False,
-    ledger_writes: Optional[dict] = None
+    ledger_writes: Optional[dict] = None,
+    source_id: Optional[dict] = None,
+    id_lookups: Optional[dict] = None,
 ) -> tuple[str, bool, Optional[str]]:
     """
     Enrich a single BibTeX entry with abstract if missing.
@@ -795,9 +899,9 @@ def enrich_entry(
 
     log_progress(f"Resolving abstract for: {entry['key']}")
 
-    abstract, source = resolve_abstract_for_entry(
+    abstract, source = _resolve_for(
         entry, s2_api_key, openalex_email, core_api_key, debug,
-        accept=_usable_for(entry))
+        source_id, id_lookups, accept=_usable_for(entry))
 
     if abstract:
         # Add abstract and source fields
@@ -832,6 +936,8 @@ def replace_unusable_abstract(
     core_api_key: Optional[str],
     debug: bool = False,
     ledger_writes: Optional[dict] = None,
+    source_id: Optional[dict] = None,
+    id_lookups: Optional[dict] = None,
 ) -> tuple[str, bool, Optional[str]]:
     """An entry whose abstract fails the usability screen: look for a
     usable text at every source and, if one is found, replace the abstract
@@ -839,9 +945,9 @@ def replace_unusable_abstract(
 
     Returns (entry_text, replaced, source)."""
     try:
-        found, source = resolve_abstract_for_entry(
+        found, source = _resolve_for(
             entry, s2_api_key, openalex_email, core_api_key, debug,
-            accept=_usable_for(entry))
+            source_id, id_lookups, accept=_usable_for(entry))
     except Exception as e:
         log_progress(f"  Retry for a usable abstract failed ({e})")
         return entry['raw'], False, None
@@ -872,6 +978,8 @@ def attest_prefilled_entry(
     core_api_key: Optional[str],
     debug: bool = False,
     ledger_writes: Optional[dict] = None,
+    source_id: Optional[dict] = None,
+    id_lookups: Optional[dict] = None,
 ) -> tuple[str, bool]:
     """Attest an entry whose abstract was written by the researcher.
 
@@ -890,8 +998,9 @@ def attest_prefilled_entry(
     existing = entry['fields'].get('abstract', '')
     log_progress(f"Attesting pre-filled abstract for: {entry['key']}")
     try:
-        fetched, source = resolve_abstract_for_entry(
-            entry, s2_api_key, openalex_email, core_api_key, debug)
+        fetched, source = _resolve_for(
+            entry, s2_api_key, openalex_email, core_api_key, debug,
+            source_id, id_lookups)
     except Exception as e:
         log_progress(f"  Attestation fetch failed ({e}) -- left unattested")
         return entry_text, False
@@ -944,16 +1053,32 @@ def _name_invalid_entries(raw_entries: list) -> list:
     return named
 
 
+def _id_kwargs(entry: dict, source_ids: Optional[dict], id_lookups: dict) -> dict:
+    """The id route's keyword arguments for one entry; empty when it has none,
+    so the calls are then exactly the usual ones."""
+    source_id = source_id_for(entry, source_ids)
+    if not source_id:
+        return {}
+    return {"source_id": source_id, "id_lookups": id_lookups}
+
+
 def enrich_bibliography(
     input_path: Path,
     output_path: Optional[Path],
     s2_api_key: Optional[str],
     openalex_email: Optional[str],
     core_api_key: Optional[str],
-    debug: bool = False
+    debug: bool = False,
+    source_ids: Optional[dict] = None,
 ) -> dict:
     """
     Enrich all entries in a BibTeX file.
+
+    `source_ids` (`{citekey: {source, id}}`, `bib_build.read_source_ids`):
+    an entry without a DOI that it lists gets its abstract from that id and
+    from no other route (`resolve_abstract_by_source_id`); the ledger record
+    of every such entry carries `id_lookup` ({source, id, outcome}), and
+    `stats['id_lookups']` counts the outcomes. Without it nothing changes.
 
     Returns:
         Stats dict with keys: total, already_had_abstract, enriched,
@@ -986,6 +1111,8 @@ def enrich_bibliography(
         'sources': {'s2': 0, 'openalex': 0, 'core': 0, 'ndpr': 0},
         'unusable_replaced': 0,
     }
+    if source_ids is not None:
+        stats['id_lookups'] = {}
 
     # Drop-direction backstop, BEFORE any work. A zero-entry parse of a
     # NON-EMPTY file means the splitter recognized nothing -- and the joined
@@ -1013,6 +1140,8 @@ def enrich_bibliography(
     # sum(sources) == enriched + prefilled replacements (`unusable_replaced`
     # counts both the prefilled and the NDPR replacements).
     unusable_keys: dict = {}
+    # citation key -> {source, id, outcome} of every entry looked up by id.
+    id_lookups: dict = {}
 
     for entry in entries:
         # Skip comments
@@ -1037,7 +1166,8 @@ def enrich_bibliography(
             if not _usable_for(entry)(entry['fields']['abstract']):
                 new_text, replaced, new_source = replace_unusable_abstract(
                     entry, s2_api_key, openalex_email, core_api_key, debug,
-                    ledger_writes=ledger_writes)
+                    ledger_writes=ledger_writes,
+                    **_id_kwargs(entry, source_ids, id_lookups))
                 if replaced:
                     enriched_entries.append(new_text)
                     stats['already_had_abstract'] += 1
@@ -1057,7 +1187,8 @@ def enrich_bibliography(
                 continue
             new_text, attested = attest_prefilled_entry(
                 entry, s2_api_key, openalex_email, core_api_key, debug,
-                ledger_writes=ledger_writes)
+                ledger_writes=ledger_writes,
+                **_id_kwargs(entry, source_ids, id_lookups))
             enriched_entries.append(new_text)
             stats['already_had_abstract'] += 1
             stats['prefilled_attested' if attested
@@ -1067,7 +1198,8 @@ def enrich_bibliography(
         # Try to enrich
         enriched_text, was_enriched, source = enrich_entry(
             entry, s2_api_key, openalex_email, core_api_key, debug,
-            ledger_writes=ledger_writes
+            ledger_writes=ledger_writes,
+            **_id_kwargs(entry, source_ids, id_lookups)
         )
         enriched_entries.append(enriched_text)
 
@@ -1085,10 +1217,11 @@ def enrich_bibliography(
     # Only attempt NDPR for @book entries that:
     # 1. Still lack an abstract after the main enrichment pass
     # 2. Have High or Medium importance (as noted in keywords)
-    # A book whose every API text was unusable tries NDPR too.
+    # A book whose every API text was unusable tries NDPR too. An entry looked
+    # up by id gets its abstract from that id or from no route at all.
     book_entries_without_abstract = [
         (i, e) for i, e in enumerate(entries)
-        if e['entry_type'] == 'book'
+        if e['entry_type'] == 'book' and e['key'] not in id_lookups
         and ((not has_abstract(e) and _is_ndpr_candidate(enriched_entries[i]))
              or (i in unusable_keys and _important(enriched_entries[i])))
     ]
@@ -1208,9 +1341,14 @@ def enrich_bibliography(
     if not stats.get('validation_failed'):
         current_keys = {e['key'] for e in entries if e['entry_type'] != 'comment'}
         try:
-            _update_enrichment_ledger(output_path, ledger_writes, current_keys)
+            _update_enrichment_ledger(output_path, ledger_writes, current_keys,
+                                      id_lookups)
         except OSError as e:
             stats.setdefault('warnings', []).append(f"Could not write enrichment ledger: {e}")
+
+    if source_ids is not None:
+        for rec in id_lookups.values():
+            stats['id_lookups'][rec['outcome']] = stats['id_lookups'].get(rec['outcome'], 0) + 1
 
     log_progress(f"Stats: {stats['enriched']} enriched, {stats['marked_incomplete']} incomplete, {stats['already_had_abstract']} already had abstract")
 
@@ -1244,12 +1382,17 @@ def _load_prior_ledger(output_path: Path) -> dict:
         return {}
 
 
-def _update_enrichment_ledger(output_path: Path, ledger_writes: dict, current_keys: set) -> None:
+def _update_enrichment_ledger(output_path: Path, ledger_writes: dict, current_keys: set,
+                              id_lookups: Optional[dict] = None) -> None:
     """Atomically merge-write the enrichment ledger (tmp + os.replace) --
     the per-entry abstract-source/hash attestation the evidence barrier
     later consumes. Existing
     entries for keys still present in the bib are kept; keys no longer
-    present are pruned; new writes from this run win per key."""
+    present are pruned; new writes from this run win per key. `id_lookups`
+    (citekey -> {source, id, outcome}) is added to the record of each entry
+    looked up by id as `id_lookup`: onto this run's write, else onto the
+    record already there, so a failed lookup keeps an earlier attestation
+    and the reason is never lost."""
     ledger_dir = output_path.parent / "intermediate_files" / "json"
     ledger_dir.mkdir(parents=True, exist_ok=True)
     final = ledger_dir / f"enrichment_ledger-{output_path.stem}.json"
@@ -1265,6 +1408,9 @@ def _update_enrichment_ledger(output_path: Path, ledger_writes: dict, current_ke
 
     entries = {k: v for k, v in old_entries.items() if k in current_keys}
     entries.update(ledger_writes)
+    for key, lookup in (id_lookups or {}).items():
+        if key in current_keys:
+            entries[key] = {**(entries.get(key) or {}), "id_lookup": lookup}
 
     payload = {
         "schema_version": ENRICHMENT_SCHEMA_VERSION,
@@ -1290,6 +1436,9 @@ def summary_lines(stats: dict) -> list:
         lines.append(f"  INCOMPLETE entries: {', '.join(stats['incomplete_keys'])}")
     if stats['enriched'] > 0:
         lines.append(f"  Sources: {stats['sources']}")
+    if stats.get('id_lookups'):
+        counts = ", ".join(f"{k}={v}" for k, v in sorted(stats['id_lookups'].items()))
+        lines.append(f"  Id lookups: {counts}")
     return lines
 
 
@@ -1322,6 +1471,12 @@ def main():
         help="CORE API key (optional)"
     )
     parser.add_argument(
+        "--source-ids",
+        help="JSON file of each entry's own database id (bib_build.read_source_ids): "
+             "an entry without a DOI that it lists gets its abstract from that id "
+             "and from no other route"
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Print debug information"
@@ -1332,6 +1487,15 @@ def main():
     input_path = Path(args.input)
     output_path = Path(args.output) if args.output else None
 
+    source_ids = None
+    if args.source_ids:
+        import bib_build
+        try:
+            source_ids = bib_build.read_source_ids(args.source_ids)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(2)
+
     try:
         stats = enrich_bibliography(
             input_path,
@@ -1339,7 +1503,8 @@ def main():
             args.s2_api_key,
             args.openalex_email,
             args.core_api_key,
-            args.debug
+            args.debug,
+            source_ids=source_ids,
         )
 
         # Print summary

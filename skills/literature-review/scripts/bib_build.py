@@ -78,6 +78,8 @@ import functools
 import hashlib
 import html
 import itertools
+import json
+import os
 import re
 import string
 import sys
@@ -690,6 +692,125 @@ def identity_outcome(source: dict, crossref: dict | None,
     if subtitle:
         notes.append("titles differ only by a subtitle")
     return "matched", "; ".join(["identity agrees"] + notes)
+
+
+# --- the record fetched by id is this entry (PL-70) -----------------------------------
+
+def _entry_record(entry: dict) -> dict:
+    """A bib entry (`{"entry_type", "fields"}`, the shape
+    `enrich_bibliography.parse_bibtex_entries` yields; `entry_type` may be
+    absent) in the common record shape, for the comparisons above."""
+    fields = entry.get("fields") or {}
+    return {"title": _text(fields.get("title")),
+            "authors": split_author_list(fields.get("author")),
+            "editors": split_author_list(fields.get("editor")),
+            "year": _year(fields.get("year")),
+            "publisher": _text(fields.get("publisher")),
+            "bibtex_type": (entry.get("entry_type") or "").lower() or None}
+
+
+def _first_person(rec: dict) -> str | None:
+    """The record's first author, or its first editor when it has no author."""
+    people = [p for p in (rec.get("authors") or rec.get("editors") or []) if p and p.strip()]
+    return people[0] if people else None
+
+
+def _same_first_author(a: str, b: str) -> bool:
+    """`same_person_same_title` when both names carry given names, else the
+    surnames under `_same_surname`."""
+    pa, pb = _person_words(a), _person_words(b)
+    if pa and pb and pa[1] and pb[1]:
+        return same_person_same_title(a, b)
+    return _same_surname(first_author_surname(a, ""), first_author_surname(b, ""))
+
+
+def record_is_entry(live: dict, entry: dict) -> bool | None:
+    """Is `live`, a record fetched by a database id (`normalize`'s shape), the
+    work this bib `entry` describes? The identity check that stands between
+    an id lookup and an abstract (PL-70); the id is the pick's own, which is
+    the primary control, and this catches a database that now serves another
+    record at it.
+
+    Composed from the primitives above, with no comparator of its own: the
+    titles agree under `title_key` or `titles_differ_by_subtitle`; the first
+    authors (`_first_person`: authors, else editors) by `_same_first_author`;
+    the years are equal, or the record's is the earlier year of a reissue
+    (`_reissue`, with the entry as the later book). `True` when all agree;
+    `False` when the title or any compared axis disagrees; `None` (abstain,
+    no grant) when a title, a year or a first author is missing on either
+    side. A title that disagrees is `False` before anything is missing.
+
+    Accepted residual: another edition of the same work, in the same year,
+    by the same first author, passes; so does the same work in another
+    container (the container is not compared).
+    """
+    rec = _entry_record(entry)
+    t_live, t_entry = live.get("title") or "", rec["title"] or ""
+    if not title_key(t_live) or not title_key(t_entry):
+        return None
+    if title_key(t_live) != title_key(t_entry) and not titles_differ_by_subtitle(t_live, t_entry):
+        return False
+    p_live, p_entry = _first_person(live), _first_person(rec)
+    y_live, y_entry = live.get("year"), rec["year"]
+    if not (p_live and p_entry and y_live and y_entry):
+        return None
+    year_ok = y_live == y_entry or _reissue(live, rec)
+    return bool(year_ok and _same_first_author(p_live, p_entry))
+
+
+# --- the source-ids sidecar (PL-70) ------------------------------------------------------
+
+SOURCE_IDS_VERSION = 1
+SOURCE_ID_SOURCES = ("s2", "openalex", "core")
+
+
+def _checked_source_ids(entries) -> dict:
+    """`entries` as `{citekey: {"source", "id"}}`, or ValueError. A source is
+    one of `SOURCE_ID_SOURCES`; an id is a non-empty string."""
+    if not isinstance(entries, dict):
+        raise ValueError("source ids: entries is not an object")
+    out = {}
+    for key, rec in entries.items():
+        if not (isinstance(key, str) and key and isinstance(rec, dict)
+                and rec.get("source") in SOURCE_ID_SOURCES
+                and isinstance(rec.get("id"), str) and rec["id"].strip()):
+            raise ValueError(f"source ids: bad entry for {key!r}")
+        out[key] = {"source": rec["source"], "id": rec["id"].strip()}
+    return out
+
+
+def read_source_ids(path) -> dict:
+    """The `--source-ids` file `bib-N` writes
+    (`json/source_ids-domain-N.json`): `{"version": 1, "entries": {<citekey>:
+    {"source": "s2"|"openalex"|"core", "id": "<id>"}}}`, read as
+    `{citekey: {"source", "id"}}`. The one reader. A missing, unreadable or
+    malformed file, a version other than 1 or any bad entry is a ValueError:
+    a sidecar that is only half believed would send an entry to the title
+    search the id route exists to avoid."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise ValueError(f"source ids: cannot read {path.name}: {type(e).__name__}") from e
+    if not isinstance(data, dict):
+        raise ValueError("source ids: not a JSON object")
+    version = data.get("version")
+    if type(version) is not int or version != SOURCE_IDS_VERSION:
+        raise ValueError(f"source ids: version {version!r} is not {SOURCE_IDS_VERSION}")
+    return _checked_source_ids(data.get("entries"))
+
+
+def write_source_ids(path, entries: dict) -> None:
+    """Write the `--source-ids` file, atomically (the reader's twin).
+    `entries` is `{citekey: {"source", "id"}}`; a bad one is a ValueError and
+    nothing is written."""
+    checked = _checked_source_ids(entries)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"version": SOURCE_IDS_VERSION, "entries": checked},
+                              indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(path))
 
 
 # --- fields --------------------------------------------------------------------------

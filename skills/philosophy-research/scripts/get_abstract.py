@@ -7,6 +7,10 @@ This script attempts to find a paper's actual abstract using a fallback chain:
 2. OpenAlex (if DOI provided)
 3. CORE API (by DOI or title+author)
 
+A work's own database id (PL-70) is looked up on its own, with no fallback and
+with the record's identity returned for the caller to check: `probe_by_id` and
+`resolve_abstract_by_id` below.
+
 Usage:
     # By DOI (tries S2 first via DOI:{doi}, then OpenAlex, then CORE)
     python get_abstract.py --doi "10.1111/nous.12191"
@@ -69,6 +73,9 @@ SOURCE = "get_abstract"
 PROBE_OK = "ok"
 PROBE_EMPTY = "empty"
 PROBE_TRANSPORT = "transport"
+# Lookups by database id (probe_by_id) add one answer: the source answered
+# that it has no such record. Never cached, and never read as "could not ask".
+PROBE_NOT_FOUND = "not_found"
 
 
 def log_progress(message: str) -> None:
@@ -470,6 +477,147 @@ def probe_core(
 
 
 # =============================================================================
+# Lookups by database id (PL-70)
+# =============================================================================
+
+# CORE serves stubs as abstracts; the title route's floor, kept here too.
+_CORE_MIN_ABSTRACT = 50
+
+
+def _get_json_by_id(label: str, url: str, params: dict, headers: dict,
+                    limiter, backoff: ExponentialBackoff, debug: bool,
+                    budget_exhausted=None) -> tuple[str, Optional[dict]]:
+    """One GET of a record by id, with the probes' retry rules: (PROBE_OK,
+    body) on a 200 JSON object, (PROBE_NOT_FOUND, None) on a 404,
+    (PROBE_TRANSPORT, None) on everything else (HTTP error, 401/403,
+    exhausted retries, network failure, a body that is not a JSON object).
+    `budget_exhausted(response)` marks a quota 429 that no retry can cure."""
+    for attempt in range(backoff.max_attempts):
+        limiter.wait()
+        if debug:
+            print(f"DEBUG: GET {url}", file=sys.stderr)
+        try:
+            response = requests.get(url, params=params, headers=headers, timeout=30)
+            limiter.record()
+            if response.status_code == 200:
+                data = response.json()
+                if not isinstance(data, dict):
+                    log_progress(f"{label}: malformed response body (not a JSON object)")
+                    return PROBE_TRANSPORT, None
+                return PROBE_OK, data
+            if response.status_code == 404:
+                log_progress(f"{label}: record not found")
+                return PROBE_NOT_FOUND, None
+            if response.status_code == 429:
+                if budget_exhausted is not None and budget_exhausted(response):
+                    log_progress(f"{label}: daily budget exhausted - skipping")
+                    return PROBE_TRANSPORT, None
+                retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                if not backoff.wait(attempt, retry_after=retry_after):
+                    log_progress(f"{label}: rate limit exceeded, giving up")
+                    return PROBE_TRANSPORT, None
+                continue
+            log_progress(f"{label}: API error {response.status_code}")
+            return PROBE_TRANSPORT, None
+        except requests.exceptions.RequestException as e:
+            if attempt < backoff.max_attempts - 1:
+                backoff.wait(attempt)
+                continue
+            log_progress(f"{label}: network error: {e}")
+            return PROBE_TRANSPORT, None
+    return PROBE_TRANSPORT, None
+
+
+def _normalizer():
+    """`bib_build.normalize`, from the literature-review scripts (the record
+    shape the identity check reads, one owner). Imported on use: no other
+    path of this module needs it."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    scripts = os.path.join(os.path.dirname(os.path.dirname(here)),
+                           "literature-review", "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import bib_build
+    return bib_build.normalize
+
+
+def probe_by_id(
+    source: str,
+    id_: str,
+    ctx: dict,
+    *,
+    keys: dict,
+) -> tuple[str, Optional[str], Optional[dict]]:
+    """A record by its own database id, with its abstract and its identity:
+    (status, text, meta), `meta` being `bib_build.normalize`'s record
+    (title, authors, year, ...), so the caller can decide whether this is the
+    work it wants (`bib_build.record_is_entry`); nothing here does.
+
+    `source` is `s2` (paperId), `openalex` (W id) or `core`; `ctx` is
+    `build_source_context`'s; `keys` carries `s2_api_key`, `openalex_email`
+    and `core_api_key`. Statuses: PROBE_OK (text and meta); PROBE_EMPTY (the
+    record exists and has no usable abstract; meta is returned); PROBE_NOT_FOUND
+    (404, or no id to ask with); PROBE_TRANSPORT (we could not ask or did not
+    get an answer: an outage, a quota wall, a malformed body, CORE without a
+    key). A non-answer is never a not-found. Never raises, except a
+    ValueError for an unknown source.
+    """
+    if source not in ("s2", "openalex", "core"):
+        raise ValueError(f"unknown source: {source!r}")
+    id_ = (id_ or "").strip()
+    if not id_:
+        return PROBE_NOT_FOUND, None, None
+    from urllib.parse import quote
+    ident = quote(id_, safe="")
+    s2_key = keys.get("s2_api_key")
+    try:
+        if source == "s2":
+            import s2_formatters
+            log_progress(f"Trying Semantic Scholar by id: {id_}")
+            headers = {"x-api-key": s2_key} if s2_key else {}
+            status, data = _get_json_by_id(
+                "S2", f"{s2_formatters.S2_BASE_URL}/paper/{ident}",
+                {"fields": s2_formatters.S2_PAPER_FIELDS}, headers,
+                ctx["s2_limiter"], ctx["s2_backoff"], False)
+            record = s2_formatters.format_paper(data, include_extended=False) if data else None
+            text = (record or {}).get("abstract")
+        elif source == "openalex":
+            import search_openalex
+            log_progress(f"Trying OpenAlex by id: {id_}")
+            status, data = _get_json_by_id(
+                "OpenAlex", f"https://api.openalex.org/works/{ident}",
+                openalex_params(keys.get("openalex_email")), openalex_headers(),
+                ctx["openalex_limiter"], ctx["other_backoff"], False,
+                budget_exhausted=openalex_budget_exhausted)
+            record = search_openalex.format_work(data) if data else None
+            text = (record or {}).get("abstract")
+        else:
+            core_key = keys.get("core_api_key")
+            if not core_key:
+                log_progress("CORE: no API key - cannot look up by id")
+                return PROBE_TRANSPORT, None, None
+            import search_core
+            log_progress(f"Trying CORE by id: {id_}")
+            status, data = _get_json_by_id(
+                "CORE", f"{search_core.CORE_BASE_URL}/works/{ident}", {},
+                {"Authorization": f"Bearer {core_key}"},
+                ctx["core_limiter"], ctx["other_backoff"], False)
+            record = search_core.format_work(data) if data else None
+            text = (record or {}).get("abstract")
+            if isinstance(text, str) and len(text) <= _CORE_MIN_ABSTRACT:
+                text = None
+        if status != PROBE_OK:
+            return status, None, None
+        meta = _normalizer()(source, record)
+        if isinstance(text, str) and text.strip():
+            return PROBE_OK, text, meta
+        return PROBE_EMPTY, None, meta
+    except Exception as e:  # noqa: BLE001 - a response of the wrong shape is a non-answer
+        log_progress(f"{source}: unreadable record: {type(e).__name__}")
+        return PROBE_TRANSPORT, None, None
+
+
+# =============================================================================
 # Main Resolution Logic
 # =============================================================================
 
@@ -496,6 +644,27 @@ def build_source_context(s2_api_key: Optional[str] = None) -> dict:
     }
 
 
+def _abstract_key(*, doi=None, s2_id=None, openalex_id=None, core_id=None,
+                  title=None, author=None, year=None, screened=False,
+                  core=False, route=None) -> str:
+    """The abstract cache's key (version 2: all three database ids; the
+    entry is `[text, source, meta]`). `route` names a lookup that is not the
+    fallback chain, so the two never share an entry."""
+    extra = {"route": route} if route else {}
+    return cache_key("abstract", v=2, doi=(doi or "").strip().lower() or None,
+                     s2_id=s2_id, openalex_id=openalex_id, core_id=core_id,
+                     title=title, author=author, year=str(year) if year else None,
+                     screened=screened, core=core, **extra)
+
+
+def _cached_found(hit) -> Optional[tuple]:
+    """(text, source, meta) of a cache entry that holds a found text, else None."""
+    if (isinstance(hit, list) and len(hit) == 3 and isinstance(hit[0], str) and hit[0]
+            and (hit[2] is None or isinstance(hit[2], dict))):
+        return hit[0], hit[1], hit[2]
+    return None
+
+
 def resolve_abstract(
     doi: Optional[str] = None,
     s2_id: Optional[str] = None,
@@ -507,6 +676,8 @@ def resolve_abstract(
     core_api_key: Optional[str] = None,
     debug: bool = False,
     accept=None,
+    openalex_id: Optional[str] = None,
+    core_id: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """`_resolve_abstract_live`, with a found abstract cached (search_cache,
     7-day TTL) under the query's identifiers.
@@ -519,23 +690,68 @@ def resolve_abstract(
     text is screened again on every hit. This is discovery, not
     attestation: the evidence barrier's corroboration re-fetches each source
     live through the probe functions, never through this cache.
+
+    The cache key (version 2) carries all three database ids and the entry is
+    `[text, source, meta]` (meta is None on this chain; `resolve_abstract_by_id`
+    fills it). An `openalex_id` or `core_id` makes the chain ask that source by
+    id; the identity of what comes back is NOT checked here.
     """
-    key = cache_key("abstract", v=1, doi=(doi or "").strip().lower() or None, s2_id=s2_id,
-                    title=title, author=author, year=str(year) if year else None,
-                    screened=accept is not None, core=bool(core_api_key))
-    hit = get_cache(key)
-    if isinstance(hit, list) and len(hit) == 2 and isinstance(hit[0], str) and hit[0] \
-            and (accept is None or accept(hit[0])):
+    key = _abstract_key(doi=doi, s2_id=s2_id, openalex_id=openalex_id, core_id=core_id,
+                        title=title, author=author, year=year,
+                        screened=accept is not None, core=bool(core_api_key))
+    hit = _cached_found(get_cache(key))
+    if hit is not None and (accept is None or accept(hit[0])):
         return hit[0], hit[1]
     abstract, source = _resolve_abstract_live(
         doi=doi, s2_id=s2_id, title=title, author=author, year=year,
         s2_api_key=s2_api_key, openalex_email=openalex_email,
-        core_api_key=core_api_key, debug=debug, accept=accept)
+        core_api_key=core_api_key, debug=debug, accept=accept,
+        openalex_id=openalex_id, core_id=core_id)
     if abstract and (accept is None or accept(abstract)):
         # A text the screen failed (the fallback) is not kept: next time the
         # sources are asked again.
-        put_cache(key, [abstract, source])
+        put_cache(key, [abstract, source, None])
     return abstract, source
+
+
+def resolve_abstract_by_id(
+    source: str,
+    id_: str,
+    *,
+    s2_api_key: Optional[str] = None,
+    openalex_email: Optional[str] = None,
+    core_api_key: Optional[str] = None,
+) -> tuple[str, Optional[str], Optional[dict]]:
+    """`probe_by_id` of one database id and nothing else (no DOI or title
+    route), with a found text cached under that id: (status, text, meta).
+
+    Only a found text and its record are kept, as `[text, source, meta]`; a
+    record without an abstract, a 404 and an outage are asked again, so a
+    source that is down is never remembered as having no such record. A hit
+    carries the record it was found with, so the caller decides identity for
+    the entry at hand on cached and live results alike. A probe that raises
+    is a non-answer (PROBE_TRANSPORT).
+    """
+    ids = {"s2_id": id_ if source == "s2" else None,
+           "openalex_id": id_ if source == "openalex" else None,
+           "core_id": id_ if source == "core" else None}
+    key = _abstract_key(core=bool(core_api_key), route="id", **ids)
+    hit = _cached_found(get_cache(key))
+    if hit is not None and hit[1] == source and hit[2] is not None:
+        return PROBE_OK, hit[0], hit[2]
+    try:
+        status, text, meta = probe_by_id(
+            source, id_, build_source_context(s2_api_key),
+            keys={"s2_api_key": s2_api_key, "openalex_email": openalex_email,
+                  "core_api_key": core_api_key})
+    except ValueError:
+        raise
+    except Exception as e:  # noqa: BLE001 - never raises into a sweep
+        log_progress(f"{source}: id lookup failed: {type(e).__name__}")
+        return PROBE_TRANSPORT, None, None
+    if status == PROBE_OK and text and meta is not None:
+        put_cache(key, [text, source, meta])
+    return status, text, meta
 
 
 def _resolve_abstract_live(
@@ -549,6 +765,8 @@ def _resolve_abstract_live(
     core_api_key: Optional[str] = None,
     debug: bool = False,
     accept=None,
+    openalex_id: Optional[str] = None,
+    core_id: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """
     Try to resolve abstract from multiple sources.
@@ -593,8 +811,15 @@ def _resolve_abstract_live(
         if take(abstract, "s2"):
             return abstract, "s2"
 
-    # Source 2: OpenAlex (if DOI provided)
-    if doi:
+    keys = {"s2_api_key": s2_api_key, "openalex_email": openalex_email,
+            "core_api_key": core_api_key}
+
+    # Source 2: OpenAlex (by its own id, else by DOI)
+    if openalex_id:
+        status, abstract, _meta = probe_by_id("openalex", openalex_id, ctx, keys=keys)
+        if take(abstract, "openalex"):
+            return abstract, "openalex"
+    elif doi:
         abstract = get_abstract_from_openalex(doi, openalex_email, openalex_limiter, other_backoff, debug)
         if take(abstract, "openalex"):
             return abstract, "openalex"
@@ -607,10 +832,13 @@ def _resolve_abstract_live(
     # environment still works (mirrors search_core.py, which gates on
     # args.api_key).
     if core_api_key:
-        abstract = get_abstract_from_core(
-            doi=doi, title=title, author=author, year=year,
-            api_key=core_api_key, limiter=core_limiter, backoff=other_backoff, debug=debug
-        )
+        if core_id:
+            status, abstract, _meta = probe_by_id("core", core_id, ctx, keys=keys)
+        else:
+            abstract = get_abstract_from_core(
+                doi=doi, title=title, author=author, year=year,
+                api_key=core_api_key, limiter=core_limiter, backoff=other_backoff, debug=debug
+            )
         if take(abstract, "core"):
             return abstract, "core"
     elif debug:

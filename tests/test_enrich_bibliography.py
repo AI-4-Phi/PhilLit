@@ -2179,3 +2179,251 @@ def test_no_source_is_asked_after_stop_at():
         outcome, _ = eb.corroborate_abstract(_fields(), "k", "m@example.com", "c",
                                              stop_at=time.monotonic() - 1)
     assert calls == [] and outcome == "transport_failed"
+
+
+# =============================================================================
+# Abstract lookups by database id (PL-70): --source-ids, identity-checked,
+# no fallback. The bib step does not pass the flag yet.
+# =============================================================================
+
+_TRUST_NO_DOI = """@article{muller2019trust,
+  author = {Müller, Anna},
+  title = {On the Nature of Trust},
+  journal = {Ethics},
+  year = {2019},
+  keywords = {trust, High},
+}"""
+
+_TRUST_BOOK_NO_DOI = """@book{muller2019book,
+  author = {Müller, Anna},
+  title = {On the Nature of Trust},
+  publisher = {Oxford University Press},
+  year = {2019},
+  keywords = {trust, INCOMPLETE, High},
+}"""
+
+_TRUST_TEXT = ("A long and usable abstract about trust, its grounds and its limits, "
+               "written for the people who study it.")
+
+
+def _meta(title="On the Nature of Trust", authors=("Anna Müller",), year=2019):
+    import bib_build
+    return bib_build.normalize("s2", {
+        "title": title, "authors": [{"name": a} for a in authors], "year": year})
+
+
+class _IdWorld:
+    """A fake database for by-id lookups: counts every probe and every
+    fallback route that must stay unused."""
+
+    def __init__(self, monkeypatch, answers):
+        import get_abstract
+        import enrich_bibliography
+        self.probes = []
+        self.fallbacks = []
+        answers = dict(answers)
+
+        def probe(source, id_, ctx, *, keys):
+            self.probes.append((source, id_))
+            return answers[(source, id_)]
+
+        monkeypatch.setattr(get_abstract, "probe_by_id", probe)
+        monkeypatch.setattr(get_abstract, "resolve_abstract",
+                            lambda **k: (self.fallbacks.append("chain"), (None, None))[1])
+        monkeypatch.setattr(enrich_bibliography, "resolve_ndpr_abstract",
+                            lambda *a, **k: (self.fallbacks.append("ndpr"), (None, None))[1])
+
+
+def _run_ids(tmp_path, bib_text, ids, **kw):
+    import enrich_bibliography
+    bib = tmp_path / "test.bib"
+    bib.write_text(bib_text, encoding="utf-8")
+    stats = enrich_bibliography.enrich_bibliography(
+        bib, None, None, None, kw.pop("core_key", None), source_ids=ids, **kw)
+    ledger = json.loads((tmp_path / "intermediate_files" / "json"
+                         / "enrichment_ledger-test.json").read_text(encoding="utf-8"))
+    return stats, bib.read_text(encoding="utf-8"), ledger["entries"]
+
+
+class TestSourceIds:
+
+    def test_a_confirmed_lookup_fills_the_abstract_and_records_the_id(self, tmp_path, monkeypatch):
+        import stamp_evidence
+        world = _IdWorld(monkeypatch, {("s2", "abc"): ("ok", _TRUST_TEXT, _meta())})
+        stats, text, entries = _run_ids(
+            tmp_path, _TRUST_NO_DOI, {"muller2019trust": {"source": "s2", "id": "abc"}})
+        assert world.probes == [("s2", "abc")] and world.fallbacks == []
+        assert _TRUST_TEXT in text and "abstract_source = {s2}" in text
+        rec = entries["muller2019trust"]
+        assert rec["abstract_source"] == "s2"
+        assert rec["abstract_sha256"] == stamp_evidence.abstract_hash(_TRUST_TEXT)
+        assert rec["id_lookup"] == {"source": "s2", "id": "abc", "outcome": "ok"}
+        assert stats["enriched"] == 1 and stats["id_lookups"] == {"ok": 1}
+
+    def test_id_mismatch_does_not_fall_back(self, tmp_path, monkeypatch):
+        world = _IdWorld(monkeypatch, {
+            ("s2", "abc"): ("ok", _TRUST_TEXT, _meta(title="Trust and Betrayal"))})
+        stats, text, entries = _run_ids(
+            tmp_path, _TRUST_NO_DOI, {"muller2019trust": {"source": "s2", "id": "abc"}})
+        assert world.fallbacks == []          # no title search, no other route
+        assert "abstract =" not in text and "INCOMPLETE" in text
+        assert entries["muller2019trust"]["id_lookup"]["outcome"] == "mismatch"
+        assert "abstract_source" not in entries["muller2019trust"]
+        assert stats["id_lookups"] == {"mismatch": 1}
+
+    def test_an_abstaining_check_grants_nothing(self, tmp_path, monkeypatch):
+        world = _IdWorld(monkeypatch, {
+            ("s2", "abc"): ("ok", _TRUST_TEXT, _meta(year=None))})
+        _, text, entries = _run_ids(
+            tmp_path, _TRUST_NO_DOI, {"muller2019trust": {"source": "s2", "id": "abc"}})
+        assert world.fallbacks == [] and "abstract =" not in text
+        assert entries["muller2019trust"]["id_lookup"]["outcome"] == "abstained"
+
+    @pytest.mark.parametrize("answer,outcome", [
+        (("not_found", None, None), "not_found"),
+        (("transport", None, None), "unavailable"),
+        (("empty", None, _meta()), "no_abstract"),
+    ])
+    def test_no_confirmed_abstract_means_none_from_any_route(
+            self, tmp_path, monkeypatch, answer, outcome):
+        world = _IdWorld(monkeypatch, {("openalex", "W1"): answer})
+        stats, text, entries = _run_ids(
+            tmp_path, _TRUST_BOOK_NO_DOI, {"muller2019book": {"source": "openalex", "id": "W1"}})
+        # Neither the title search nor NDPR (a book with High importance) is tried.
+        assert world.fallbacks == []
+        assert "abstract =" not in text and "INCOMPLETE" in text
+        assert entries["muller2019book"]["id_lookup"] == {
+            "source": "openalex", "id": "W1", "outcome": outcome}
+        assert stats["marked_incomplete"] == 1
+
+    def test_a_probe_that_raises_is_unavailable(self, tmp_path, monkeypatch):
+        import get_abstract
+
+        def boom(*a, **k):
+            raise RuntimeError("shape")
+
+        _IdWorld(monkeypatch, {})
+        monkeypatch.setattr(get_abstract, "probe_by_id", boom)
+        _, _, entries = _run_ids(
+            tmp_path, _TRUST_NO_DOI, {"muller2019trust": {"source": "s2", "id": "abc"}})
+        assert entries["muller2019trust"]["id_lookup"]["outcome"] == "unavailable"
+
+    def test_cache_hit_rechecks_identity_for_another_entry(self, tmp_path, monkeypatch):
+        """One id, two entries: the second is served from the cache, with the
+        record the first found, and is checked against its own identity."""
+        world = _IdWorld(monkeypatch, {("s2", "abc"): ("ok", _TRUST_TEXT, _meta())})
+        other = _TRUST_NO_DOI.replace("muller2019trust", "other2019trust") \
+                             .replace("On the Nature of Trust", "A Different Paper")
+        stats, text, entries = _run_ids(
+            tmp_path, _TRUST_NO_DOI + "\n\n" + other,
+            {"muller2019trust": {"source": "s2", "id": "abc"},
+             "other2019trust": {"source": "s2", "id": "abc"}})
+        assert world.probes == [("s2", "abc")]           # the second was a cache hit
+        assert entries["muller2019trust"]["id_lookup"]["outcome"] == "ok"
+        assert entries["other2019trust"]["id_lookup"]["outcome"] == "mismatch"
+        assert text.count(_TRUST_TEXT) == 1
+        assert world.fallbacks == []
+
+    def test_an_entry_with_a_doi_or_without_an_id_takes_the_usual_route(
+            self, tmp_path, monkeypatch):
+        import enrich_bibliography
+        calls = []
+        monkeypatch.setattr(
+            enrich_bibliography, "resolve_abstract_for_entry",
+            lambda entry, *a, **k: (calls.append((entry["key"], sorted(k))), (None, None))[1])
+        two = SAMPLE_ENTRY_NO_ABSTRACT + "\n\n" + _TRUST_NO_DOI
+        _run_ids(tmp_path, two, {"frankfurt1971freedom": {"source": "s2", "id": "abc"}})
+        # The first has a DOI (the id is not used); the second has no id.
+        assert calls == [("frankfurt1971freedom", ["accept"]), ("muller2019trust", ["accept"])]
+
+    def test_without_the_flag_nothing_changes(self, tmp_path, monkeypatch):
+        import enrich_bibliography
+        monkeypatch.setattr(enrich_bibliography, "resolve_abstract_for_entry",
+                            lambda *a, **k: (_TRUST_TEXT, "s2"))
+        stats, _, entries = _run_ids(tmp_path, _TRUST_NO_DOI, None)
+        assert "id_lookups" not in stats
+        assert "id_lookup" not in entries["muller2019trust"]
+
+    def test_a_prefilled_abstract_is_attested_by_the_id_alone(self, tmp_path, monkeypatch):
+        prefilled = _TRUST_NO_DOI.replace("  keywords", f"  abstract = {{{_TRUST_TEXT}}},\n  keywords")
+        world = _IdWorld(monkeypatch, {("s2", "abc"): ("ok", _TRUST_TEXT, _meta())})
+        stats, _, entries = _run_ids(
+            tmp_path, prefilled, {"muller2019trust": {"source": "s2", "id": "abc"}})
+        assert stats["prefilled_attested"] == 1 and world.fallbacks == []
+        assert entries["muller2019trust"]["abstract_source"] == "s2"
+
+        # Another work's record does not attest it, and nothing else is asked.
+        world = _IdWorld(monkeypatch, {
+            ("s2", "def"): ("ok", _TRUST_TEXT, _meta(authors=("Hans Schmidt",)))})
+        (tmp_path / "intermediate_files" / "json" / "enrichment_ledger-test.json").unlink()
+        stats, _, entries = _run_ids(
+            tmp_path, prefilled, {"muller2019trust": {"source": "s2", "id": "def"}})
+        assert stats["prefilled_unverified"] == 1 and world.fallbacks == []
+        assert "abstract_source" not in entries["muller2019trust"]
+        assert entries["muller2019trust"]["id_lookup"]["outcome"] == "mismatch"
+
+    def test_a_failed_lookup_keeps_a_prior_attestation(self, tmp_path, monkeypatch):
+        """Replacing an unusable abstract by id fails: the entry's earlier
+        ledger record stays and gains the reason."""
+        import stamp_evidence
+        stub = "Keywords: trust, ethics"
+        entry = _TRUST_NO_DOI.replace("  keywords", f"  abstract = {{{stub}}},\n  abstract_source = {{s2}},\n  keywords")
+        ledger_dir = tmp_path / "intermediate_files" / "json"
+        ledger_dir.mkdir(parents=True)
+        prior = {"abstract_source": "s2", "abstract_sha256": stamp_evidence.abstract_hash(stub)}
+        (ledger_dir / "enrichment_ledger-test.json").write_text(json.dumps(
+            {"schema_version": 1, "bib_file": "test.bib",
+             "entries": {"muller2019trust": prior}}), encoding="utf-8")
+        world = _IdWorld(monkeypatch, {("s2", "abc"): ("not_found", None, None)})
+        _, text, entries = _run_ids(
+            tmp_path, entry, {"muller2019trust": {"source": "s2", "id": "abc"}})
+        assert world.fallbacks == [] and stub in text
+        assert entries["muller2019trust"]["abstract_sha256"] == prior["abstract_sha256"]
+        assert entries["muller2019trust"]["id_lookup"]["outcome"] == "not_found"
+
+    def test_summary_names_the_id_outcomes_only_when_there_are_some(self):
+        import enrich_bibliography
+        base = {'total': 1, 'already_had_abstract': 0, 'enriched': 0,
+                'marked_incomplete': 1, 'sources': {}, 'incomplete_keys': ['k']}
+        assert not any("Id lookups" in l for l in enrich_bibliography.summary_lines(base))
+        lines = enrich_bibliography.summary_lines(
+            dict(base, id_lookups={"ok": 2, "mismatch": 1}))
+        assert "  Id lookups: mismatch=1, ok=2" in lines
+
+
+class TestSourceIdsFlag:
+
+    def _main(self, monkeypatch, tmp_path, *args):
+        import enrich_bibliography
+        seen = {}
+        monkeypatch.setattr(
+            enrich_bibliography, "enrich_bibliography",
+            lambda *a, **k: (seen.update(k), {'total': 0, 'already_had_abstract': 0,
+                                              'enriched': 0, 'marked_incomplete': 0,
+                                              'sources': {}})[1])
+        bib = tmp_path / "literature-domain-1.bib"
+        bib.write_text(SAMPLE_ENTRY_NO_ABSTRACT, encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, "argv", ["enrich_bibliography.py", str(bib), *args])
+        with pytest.raises(SystemExit) as exc:
+            enrich_bibliography.main()
+        return exc.value.code, seen
+
+    def test_the_flag_reads_the_file_with_the_one_reader(self, monkeypatch, tmp_path):
+        import bib_build
+        ids = {"k": {"source": "core", "id": "5"}}
+        path = tmp_path / "source_ids-domain-1.json"
+        bib_build.write_source_ids(path, ids)
+        code, seen = self._main(monkeypatch, tmp_path, "--source-ids", str(path))
+        assert code == 0 and seen["source_ids"] == ids
+
+    def test_no_flag_means_no_ids(self, monkeypatch, tmp_path):
+        code, seen = self._main(monkeypatch, tmp_path)
+        assert code == 0 and seen["source_ids"] is None
+
+    def test_a_bad_file_is_a_configuration_error(self, monkeypatch, tmp_path, capsys):
+        path = tmp_path / "bad.json"
+        path.write_text('{"version": 9, "entries": {}}', encoding="utf-8")
+        code, seen = self._main(monkeypatch, tmp_path, "--source-ids", str(path))
+        assert code == 2 and seen == {}
+        assert "source ids" in capsys.readouterr().err

@@ -1077,3 +1077,127 @@ def test_doi_names_two_works():
     assert not bb.doi_names_two_works("Intellectual Autonomy", "Smith",
                                   "Intellectual Autonomy: Epistemic Dependence", "Jones")
     assert not bb.doi_names_two_works(c, "", j, "Jiang")              # nothing to compare
+
+
+# --- record_is_entry (PL-70): is the record fetched by id this entry? ----------
+
+def _entry(author="Müller, Anna", title="On the Nature of Trust", year="2019",
+           etype="article", publisher=None, editor=None):
+    fields = {"title": title}
+    for k, v in (("author", author), ("year", year), ("publisher", publisher),
+                 ("editor", editor)):
+        if v is not None:
+            fields[k] = v
+    return {"entry_type": etype, "key": "k", "fields": fields}
+
+
+def test_record_is_entry_same_work():
+    assert bb.record_is_entry(n("s2", s2()), _entry()) is True
+
+
+def test_record_is_entry_accepts_a_reissue():
+    # The entry carries the later book year; the record is the earlier printing,
+    # from a source that names the same publisher.
+    src = {"name": "Harvard University Press", "type": "book",
+           "publisher": "Harvard University Press"}
+    live = n("openalex", openalex(year=1996, source=src))
+    entry = _entry(author="Korsgaard, Christine M.", title="Sources of Normativity",
+                   year="1999", etype="book", publisher="Harvard University Press")
+    assert bb.record_is_entry(live, entry) is True
+    # Not a reissue without the publisher, or for a non-book entry, or a later year.
+    assert bb.record_is_entry(live, _entry(
+        author="Korsgaard, Christine M.", title="Sources of Normativity",
+        year="1999", etype="book", publisher="Oxford University Press")) is False
+    assert bb.record_is_entry(live, _entry(
+        author="Korsgaard, Christine M.", title="Sources of Normativity",
+        year="1999", etype="article", publisher="Harvard University Press")) is False
+    later = n("openalex", openalex(year=2003, source=src))
+    assert bb.record_is_entry(later, entry) is False
+
+
+def test_record_is_entry_another_year_is_another_work():
+    assert bb.record_is_entry(n("s2", s2(year=2018)), _entry()) is False
+
+
+def test_record_is_entry_subtitle_variant_needs_the_year():
+    long_title = "On the Nature of Trust: A Study"
+    assert bb.record_is_entry(n("s2", s2(title=long_title, year=2018)), _entry()) is False
+    assert bb.record_is_entry(n("s2", s2(title=long_title, year=2019)), _entry()) is True
+
+
+def test_record_is_entry_other_title_is_false():
+    assert bb.record_is_entry(n("s2", s2(title="Trust and Betrayal")), _entry()) is False
+
+
+def test_record_is_entry_given_names_must_agree():
+    live = n("s2", s2(authors=("Anna Müller",)))
+    assert bb.record_is_entry(live, _entry(author="Müller, Hans")) is False
+    assert bb.record_is_entry(live, _entry(author="Müller, A.")) is True
+    # Without given names on one side the surname decides.
+    assert bb.record_is_entry(live, _entry(author="Müller")) is True
+    assert bb.record_is_entry(live, _entry(author="Schmidt")) is False
+
+
+def test_record_is_entry_abstains_without_a_year_or_a_first_author():
+    live = n("s2", s2())
+    assert bb.record_is_entry(live, _entry(year=None)) is None
+    assert bb.record_is_entry(live, _entry(author=None)) is None
+    assert bb.record_is_entry(n("s2", s2(year=None)), _entry()) is None
+    assert bb.record_is_entry(n("s2", s2(authors=())), _entry()) is None
+    assert bb.record_is_entry(n("s2", s2(title=None)), _entry()) is None
+    # A title that disagrees is a no, not an abstention.
+    assert bb.record_is_entry(n("s2", s2(title="Other", year=None)), _entry()) is False
+
+
+def test_record_is_entry_editors_stand_in_for_authors():
+    live = n("openalex", openalex(title="A Volume", authors=("Anna Müller",), year=2019))
+    entry = _entry(author=None, editor="Müller, Anna", title="A Volume")
+    assert bb.record_is_entry(live, entry) is True
+
+
+def test_record_is_entry_same_title_author_year_in_another_container_passes():
+    # The documented residual: no new comparator compares the container, so
+    # another edition of the same work in the same year by the same author is
+    # taken for the entry (provenance, the id being the pick's own, is the
+    # primary control).
+    live = n("s2", s2(venue="Mind"))
+    assert bb.record_is_entry(live, _entry()) is True
+
+
+# --- the --source-ids sidecar: one reader, one writer ---------------------------
+
+def test_source_ids_round_trip(tmp_path):
+    p = tmp_path / "json" / "source_ids-domain-1.json"
+    ids = {"a2019": {"source": "s2", "id": "abc"},
+           "b2000": {"source": "openalex", "id": "W1"},
+           "c1999": {"source": "core", "id": "77"}}
+    bb.write_source_ids(p, ids)
+    assert bb.read_source_ids(p) == ids
+    import json
+    assert json.loads(p.read_text(encoding="utf-8"))["version"] == 1
+
+
+@pytest.mark.parametrize("payload", [
+    "not json", "[]", '{"version": 2, "entries": {}}', '{"version": true, "entries": {}}',
+    '{"version": 1}', '{"version": 1, "entries": []}',
+    '{"version": 1, "entries": {"k": "s2"}}',
+    '{"version": 1, "entries": {"k": {"source": "crossref", "id": "x"}}}',
+    '{"version": 1, "entries": {"k": {"source": "s2", "id": ""}}}',
+    '{"version": 1, "entries": {"k": {"source": "s2", "id": 5}}}',
+])
+def test_source_ids_reader_refuses_a_bad_file(tmp_path, payload):
+    p = tmp_path / "s.json"
+    p.write_text(payload, encoding="utf-8")
+    with pytest.raises(ValueError):
+        bb.read_source_ids(p)
+
+
+def test_source_ids_writer_refuses_a_bad_mapping(tmp_path):
+    with pytest.raises(ValueError):
+        bb.write_source_ids(tmp_path / "s.json", {"k": {"source": "web", "id": "x"}})
+    assert not (tmp_path / "s.json").exists()
+
+
+def test_source_ids_reader_names_a_missing_file(tmp_path):
+    with pytest.raises(ValueError):
+        bb.read_source_ids(tmp_path / "nope.json")

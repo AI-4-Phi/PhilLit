@@ -989,3 +989,238 @@ class TestResolveAbstractCache:
         get_abstract.resolve_abstract(doi="10.1/d", accept=lambda t: len(t) > 100)
         get_abstract.resolve_abstract(doi="10.1/d", accept=lambda t: len(t) > 100)
         assert len(calls) == 3
+
+
+# =============================================================================
+# Lookups by database id (PL-70, plumbing: nothing passes the ids yet)
+# =============================================================================
+
+def _id_ctx():
+    """A probe context with one attempt per request, so a failing request
+    does not sleep."""
+    from rate_limiter import ExponentialBackoff, get_limiter
+    return {"s2_limiter": get_limiter("semantic_scholar"),
+            "openalex_limiter": get_limiter("openalex"),
+            "core_limiter": get_limiter("core"),
+            "s2_backoff": ExponentialBackoff(max_attempts=1),
+            "other_backoff": ExponentialBackoff(max_attempts=1)}
+
+
+_KEYS = {"s2_api_key": None, "openalex_email": None, "core_api_key": "core-key"}
+
+_S2_JSON = {"paperId": "abc", "title": "On the Nature of Trust",
+            "authors": [{"name": "Anna Müller", "authorId": "1"}], "year": 2019,
+            "abstract": "The S2 abstract.", "externalIds": {"DOI": "10.1000/trust"}}
+_OA_JSON = {"id": "https://openalex.org/W1", "title": "On the Nature of Trust",
+            "authorships": [{"author": {"display_name": "Anna Müller", "id": ""}}],
+            "publication_year": 2019, "doi": "https://doi.org/10.1000/trust",
+            "abstract_inverted_index": {"The": [0], "OpenAlex": [1], "abstract.": [2]}}
+_CORE_JSON = {"id": 77, "title": "On the Nature of Trust",
+              "authors": [{"name": "Anna Müller"}], "yearPublished": 2019,
+              "abstract": "The CORE abstract, long enough to pass the stub filter easily.",
+              "doi": "10.1000/trust"}
+
+
+class TestProbeById:
+    """probe_by_id: (status, text, meta) with meta the normalised record. The
+    statuses keep 'answered and has none' (empty), 'no such record'
+    (not_found) and 'could not ask' (transport) apart."""
+
+    @pytest.mark.parametrize("source,id_,payload,text,url_part", [
+        ("s2", "abc", _S2_JSON, "The S2 abstract.", "/paper/abc"),
+        ("openalex", "W1", _OA_JSON, "The OpenAlex abstract.", "/works/W1"),
+        ("core", "77", _CORE_JSON,
+         "The CORE abstract, long enough to pass the stub filter easily.", "/works/77"),
+    ])
+    @patch("requests.get")
+    def test_ok_carries_text_and_the_normalised_record(
+            self, mock_get, source, id_, payload, text, url_part):
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: payload)
+        import get_abstract
+
+        status, got, meta = get_abstract.probe_by_id(source, id_, _id_ctx(), keys=_KEYS)
+
+        assert (status, got) == ("ok", text)
+        assert meta["source"] == source
+        assert (meta["title"], meta["year"], meta["authors"]) == (
+            "On the Nature of Trust", "2019", ["Anna Müller"])
+        assert url_part in mock_get.call_args[0][0]
+
+    @pytest.mark.parametrize("source,id_,payload", [
+        ("s2", "abc", {**_S2_JSON, "abstract": None}),
+        ("openalex", "W1", {**_OA_JSON, "abstract_inverted_index": None}),
+        ("core", "77", {**_CORE_JSON, "abstract": "too short"}),
+    ])
+    @patch("requests.get")
+    def test_a_record_without_an_abstract_is_empty_and_still_carries_meta(
+            self, mock_get, source, id_, payload):
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: payload)
+        import get_abstract
+
+        status, text, meta = get_abstract.probe_by_id(source, id_, _id_ctx(), keys=_KEYS)
+
+        assert (status, text) == ("empty", None)
+        assert meta["title"] == "On the Nature of Trust"
+
+    @pytest.mark.parametrize("source,id_", [("s2", "abc"), ("openalex", "W1"), ("core", "77")])
+    @patch("requests.get")
+    def test_404_is_not_found(self, mock_get, source, id_):
+        mock_get.return_value = MagicMock(status_code=404)
+        import get_abstract
+
+        assert get_abstract.probe_by_id(source, id_, _id_ctx(), keys=_KEYS) == (
+            "not_found", None, None)
+
+    @pytest.mark.parametrize("source,id_", [("s2", "abc"), ("openalex", "W1"), ("core", "77")])
+    @patch("requests.get")
+    def test_an_outage_is_transport_never_not_found(self, mock_get, source, id_):
+        import get_abstract
+        for response in (MagicMock(status_code=500), MagicMock(status_code=429, headers={}),
+                         MagicMock(status_code=403)):
+            mock_get.return_value = response
+            assert get_abstract.probe_by_id(source, id_, _id_ctx(), keys=_KEYS) == (
+                "transport", None, None)
+        mock_get.side_effect = requests.exceptions.ConnectionError("down")
+        assert get_abstract.probe_by_id(source, id_, _id_ctx(), keys=_KEYS) == (
+            "transport", None, None)
+
+    @pytest.mark.parametrize("source,id_", [("s2", "abc"), ("openalex", "W1"), ("core", "77")])
+    @patch("requests.get")
+    def test_a_malformed_body_is_transport(self, mock_get, source, id_):
+        import get_abstract
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: ["not", "an", "object"])
+        assert get_abstract.probe_by_id(source, id_, _id_ctx(), keys=_KEYS) == (
+            "transport", None, None)
+        # A record whose fields are of the wrong type is a non-answer too.
+        mock_get.return_value = MagicMock(status_code=200, json=lambda: {
+            "title": "T", "authorships": 5, "authors": 5, "abstract": ["x"],
+            "abstract_inverted_index": 5, "year": "2019"})
+        assert get_abstract.probe_by_id(source, id_, _id_ctx(), keys=_KEYS)[0] == "transport"
+
+    @patch("requests.get")
+    def test_openalex_budget_exhaustion_is_transport(self, mock_get):
+        import get_abstract
+        mock_get.return_value = MagicMock(status_code=429, headers={}, text="budget",
+                                          json=lambda: {"message": "Insufficient budget"})
+        with patch.object(get_abstract, "openalex_budget_exhausted", lambda r: True):
+            assert get_abstract.probe_by_id("openalex", "W1", _id_ctx(), keys=_KEYS)[0] == "transport"
+
+    @patch("requests.get")
+    def test_core_without_a_key_is_transport_without_a_request(self, mock_get):
+        import get_abstract
+        keys = {**_KEYS, "core_api_key": None}
+        assert get_abstract.probe_by_id("core", "77", _id_ctx(), keys=keys) == (
+            "transport", None, None)
+        mock_get.assert_not_called()
+
+    @patch("requests.get")
+    def test_no_id_and_unknown_source(self, mock_get):
+        import get_abstract
+        assert get_abstract.probe_by_id("s2", "", _id_ctx(), keys=_KEYS) == (
+            "not_found", None, None)
+        mock_get.assert_not_called()
+        with pytest.raises(ValueError):
+            get_abstract.probe_by_id("crossref", "x", _id_ctx(), keys=_KEYS)
+
+
+class TestResolveAbstractById:
+    """resolve_abstract_by_id: cached by id, only a found text is kept, and
+    nothing here decides identity (the caller does, on live and cached alike)."""
+
+    def test_found_text_and_meta_are_cached_and_nothing_else_is(self, monkeypatch):
+        import get_abstract
+        calls = []
+        meta = {"title": "T", "authors": ["A B"], "year": "2019"}
+        answers = iter([("ok", "Text.", meta), ("not_found", None, None),
+                        ("transport", None, None), ("empty", None, meta)])
+
+        def probe(source, id_, ctx, *, keys):
+            calls.append((source, id_))
+            return next(answers)
+
+        monkeypatch.setattr(get_abstract, "probe_by_id", probe)
+        kw = dict(s2_api_key=None, openalex_email=None, core_api_key=None)
+        assert get_abstract.resolve_abstract_by_id("s2", "a", **kw) == ("ok", "Text.", meta)
+        assert get_abstract.resolve_abstract_by_id("s2", "a", **kw) == ("ok", "Text.", meta)
+        assert calls == [("s2", "a")]
+        # A different id, then an outage, then an empty record: each asked again.
+        assert get_abstract.resolve_abstract_by_id("s2", "b", **kw)[0] == "not_found"
+        assert get_abstract.resolve_abstract_by_id("s2", "b", **kw)[0] == "transport"
+        assert get_abstract.resolve_abstract_by_id("s2", "b", **kw)[0] == "empty"
+        assert calls == [("s2", "a"), ("s2", "b"), ("s2", "b"), ("s2", "b")]
+
+    def test_two_sources_with_one_id_do_not_share_an_entry(self, monkeypatch):
+        import get_abstract
+        calls = []
+        monkeypatch.setattr(get_abstract, "probe_by_id",
+                            lambda source, id_, ctx, *, keys: (
+                                calls.append(source), ("ok", "Text.", {"title": "T"}))[1])
+        kw = dict(s2_api_key=None, openalex_email=None, core_api_key="k")
+        get_abstract.resolve_abstract_by_id("openalex", "77", **kw)
+        get_abstract.resolve_abstract_by_id("core", "77", **kw)
+        assert calls == ["openalex", "core"]
+
+    def test_a_probe_that_raises_is_transport(self, monkeypatch):
+        import get_abstract
+
+        def boom(*a, **k):
+            raise RuntimeError("shape")
+
+        monkeypatch.setattr(get_abstract, "probe_by_id", boom)
+        out = get_abstract.resolve_abstract_by_id(
+            "s2", "a", s2_api_key=None, openalex_email=None, core_api_key=None)
+        assert out == ("transport", None, None)
+
+
+class TestResolveAbstractIds:
+    """resolve_abstract carries all three ids: the cache key (version 2) tells
+    them apart and the cached payload is [text, source, meta]."""
+
+    def test_the_ids_are_part_of_the_cache_key(self, monkeypatch):
+        import get_abstract
+        calls = []
+        monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
+                            lambda **kw: (calls.append(kw), ("Text.", "openalex"))[1])
+        get_abstract.resolve_abstract(title="T", openalex_id="W1")
+        get_abstract.resolve_abstract(title="T", openalex_id="W2")
+        get_abstract.resolve_abstract(title="T", core_id="W1")
+        get_abstract.resolve_abstract(title="T", openalex_id="W1")
+        assert [(c["openalex_id"], c["core_id"]) for c in calls] == [
+            ("W1", None), ("W2", None), (None, "W1")]
+
+    def test_the_cached_payload_has_three_slots(self, monkeypatch):
+        import get_abstract
+        import search_cache
+        monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
+                            lambda **kw: ("Text.", "core"))
+        get_abstract.resolve_abstract(doi="10.1/x")
+        key = search_cache.cache_key(
+            "abstract", v=2, doi="10.1/x", s2_id=None, openalex_id=None, core_id=None,
+            title=None, author=None, year=None, screened=False, core=False)
+        assert search_cache.get_cache(key) == ["Text.", "core", None]
+
+    def test_an_old_two_slot_entry_is_not_read(self, monkeypatch):
+        import get_abstract
+        import search_cache
+        old = search_cache.cache_key(
+            "abstract", v=1, doi="10.1/y", s2_id=None, title=None, author=None,
+            year=None, screened=False, core=False)
+        search_cache.put_cache(old, ["Stale.", "s2"])
+        monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
+                            lambda **kw: ("Fresh.", "s2"))
+        assert get_abstract.resolve_abstract(doi="10.1/y") == ("Fresh.", "s2")
+
+    def test_the_live_chain_asks_the_openalex_and_core_ids(self, monkeypatch):
+        import get_abstract
+        asked = []
+
+        def probe(source, id_, ctx, *, keys):
+            asked.append((source, id_))
+            return "ok", f"{source} text, long enough to count as an abstract here.", {}
+
+        monkeypatch.setattr(get_abstract, "probe_by_id", probe)
+        text, source = get_abstract._resolve_abstract_live(
+            openalex_id="W9", core_id="55", core_api_key="k")
+        assert (source, asked) == ("openalex", [("openalex", "W9")])
+        text, source = get_abstract._resolve_abstract_live(core_id="55", core_api_key="k")
+        assert (source, asked[-1]) == ("core", ("core", "55"))
