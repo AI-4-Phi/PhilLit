@@ -1237,7 +1237,7 @@ def test_cleaner_finds_verify_files_under_the_final_key_when_the_pick_is_another
                          workdir / R / "raw-1" / "frankfurt1971freedom-crossref.json"}
     ctx = ctx_for(workdir, Runner(monkeypatch, real_clean=True))
     generation = ps.sha256_file(workdir / rm.WORKS_REL)
-    enrich, clean, errs = st._bib_pass(ctx, 2, built, set(), [], generation, {})
+    enrich, clean, errs = st._bib_pass(ctx, 2, built, set(), [], generation, [])
     assert errs == []
     assert clean["summary"]["total_fields_removed"] == 0, clean
     [e] = bib_entries(workdir, 2)

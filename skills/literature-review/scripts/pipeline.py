@@ -69,7 +69,8 @@ Rules, first match wins:
 4. Evidence: gap texts once, the barrier (a nonzero exit blocks), overrides.
 5. Outline: like Plan. Its record, and each ``write-<n>``'s, is current
    only while its ``keys_digest`` is today's (a key rename stales them);
-   the outline's also only while its brief holds today's shared works.
+   the outline's also only while its ``shared_digest`` (of the shared works
+   its brief was issued with, saved in ``outline_shared_sha256``) is today's.
 6. Write: like Research without the thin rule; a second attempt carries the
    support-lines note.
 7. Build: once, by its flag.
@@ -160,6 +161,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -1156,6 +1158,8 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict | None:
                 continue
             fields["manifest_sha256"] = sha
         fields["attempt"] = attempt
+        if spec.role == "synthesis-planner":
+            state["outline_shared_sha256"] = {attempt: shared_digest(fields["shared_works"])}
         note = " ".join(NOTE_TEXT[k] for k in kinds if k in NOTE_TEXT)
         if spec.role == "assembler":
             fields["round_note"] = " ".join(x for x in (note, fields.get("round_note", "")) if x)
@@ -1402,6 +1406,12 @@ def complete_unit(ctx, unit: str, attempt: str | None, *, state: dict | None = N
     errors = _semantic_errors(ctx, unit, spec, n, data, result)
     if errors:
         return reject("; ".join(errors))
+    if spec.role == "synthesis-planner":
+        # The digest of the shared works the brief of THIS attempt carried
+        # (saved at issue): the outline is current while it is today's.
+        issued = (state if state is not None else ctx.store.load_state()).get(
+            "outline_shared_sha256")
+        result["shared_digest"] = issued.get(attempt) if isinstance(issued, dict) else None
     if manifest(ctx.workdir, bound()) != owned:
         return reject("an output of the unit changed while it was being validated")
     inputs = list(dict.fromkeys([*spec.inputs(n), *spec.bound_inputs(ctx.workdir, n)]))
@@ -1592,26 +1602,26 @@ def describe_plan(ctx, state: dict, domains) -> DescribePlan:
                         blocked=tuple((cid, int(k)) for cid, k in plan.blocked_batch.items()))
 
 
+def shared_digest(text: str) -> str:
+    """sha256 of the outline brief's shared-works text."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _outline_current(ctx, shared: str | None, digest: str | None) -> bool:
-    """The outline record is current, binds today's ``keys_digest`` and its
-    brief holds today's list of shared works ``shared`` (the brief changes
+    """The outline record is current, binds today's ``keys_digest`` and was
+    planned from today's list of shared works ``shared`` (its
+    ``shared_digest``, saved when its brief was issued: the brief changes
     with the reconciled links, though a key may not)."""
-    if not _unit_current(ctx, "outline"):
+    if not _unit_current(ctx, "outline") or shared is None:
         return False
-    if digest is None or _result(_record(ctx, "outline")).get("keys_digest") != digest:
+    res = _result(_record(ctx, "outline"))
+    if digest is None or res.get("keys_digest") != digest:
         return False
-    try:
-        brief = (ctx.workdir / _brief_rel("outline")).read_text(encoding="utf-8")
-    except OSError:
-        return False
-    return shared is not None and shared in brief
+    return res.get("shared_digest") == shared_digest(shared)
 
 
 def _intent_verifies(ctx) -> bool:
-    """A deliver-intent exists and every checked file still holds its
-    checked bytes at its one expected location."""
-    intent = pipeline_steps._intent(ctx)
-    return intent is not None and not pipeline_steps.checked_mismatches(ctx, intent["inputs"])
+    return pipeline_steps.intent_verifies(ctx)
 
 
 def _ok_record(ctx, unit: str) -> bool:
@@ -1673,7 +1683,7 @@ def gather_facts(ctx, state: dict) -> Facts:
     # Once Deliver has begun decide never reads Research, Outline or Write
     # again, and their files may have moved (or, in a review researched by
     # the per-domain protocol, never existed): those facts are not computed.
-    delivering = deliver_started or any(flags.get(f) for f in pipeline_finish.DELIVER_FLAGS)
+    delivering = pipeline_steps.deliver_begun(ctx, state)
     barrier_rec = _record(ctx, "barrier")
     barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
         barrier_rec.get("outputs"), dict) else None
@@ -2110,7 +2120,7 @@ def _reset_stale_annotate(ctx, state: dict) -> None:
         if _record(ctx, unit) is not None and not _unit_current(ctx, unit):
             ctx.store.drop_record(unit)
             attempts[unit] = 0
-            ctx.store.journal("annotate_reset", unit=unit, why="its works slice changed")
+            ctx.store.journal("annotate_reset", unit=unit, why="stale after merge")
 
 
 # ----------------------------------------------------------------- start

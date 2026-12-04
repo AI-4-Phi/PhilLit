@@ -332,6 +332,7 @@ def test_describer_tools_read_and_write_only():
 # line here); line endings are normalised so a CRLF checkout agrees.
 _DESCRIBER_PROMPT_SHA256 = {
     1: "151f2169d9e8f202b1c5d1cd80d1d6ec0ffe15035aa058f54fa8332e09aa73b4",
+    2: "9369f84fa908b1cd08920f97a1a5a14262c7aeca9681b26cd6b3bb0da2c1a568",
 }
 
 

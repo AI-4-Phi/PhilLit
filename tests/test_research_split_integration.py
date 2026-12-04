@@ -539,7 +539,7 @@ def _shared_bibs(ctx, n_domains=2, drop=None):
         built = rb.build_shared_bib(w, n)
         assert built.inputs == rb.bib_inputs_shared(w, n)
         generation = ps.sha256_file(w / rm.WORKS_REL)
-        _enrich, clean, errs = st._bib_pass(ctx, n, built, set(), [], generation, {})
+        _enrich, clean, errs = st._bib_pass(ctx, n, built, set(), [], generation, [])
         assert errs == [], errs
         builds[n], cleans[n] = built, clean
     return works, anns, builds, cleans

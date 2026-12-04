@@ -769,14 +769,20 @@ def _retired(unit: str) -> bool:
     return unit in _RETIRED_STEPS or bool(_RETIRED_UNIT_RE.match(unit))
 
 
+def intent_verifies(ctx: Ctx) -> bool:
+    """A deliver-intent exists and every checked file still holds its
+    checked bytes at its one expected location."""
+    intent = _intent(ctx)
+    return intent is not None and not checked_mismatches(ctx, intent["inputs"])
+
+
 def deliver_begun(ctx: Ctx, state: dict) -> bool:
-    """A Deliver flag is set or a deliver-intent record exists."""
+    """Deliver has begun: a Deliver flag is set or a deliver-intent verifies.
+    The one rule for ``gather_facts`` and ``retire_pre_merge_units``."""
     import pipeline_finish  # noqa: PLC0415 (lazy: pipeline_finish imports the summary)
 
     flags = state.get("flags") if isinstance(state.get("flags"), dict) else {}
-    if any(flags.get(f) for f in pipeline_finish.DELIVER_FLAGS):
-        return True
-    return ctx.store.record_path(INTENT_UNIT).is_file()
+    return any(flags.get(f) for f in pipeline_finish.DELIVER_FLAGS) or intent_verifies(ctx)
 
 
 def retire_pre_merge_units(ctx: Ctx) -> list[str] | None:
@@ -785,7 +791,9 @@ def retire_pre_merge_units(ctx: Ctx) -> list[str] | None:
     it with the lock free (the worker's start).
 
     A review whose Deliver has begun is left alone: its delivered files
-    have moved, and ``decide`` never goes back from Deliver. Otherwise, in
+    have moved, and ``decide`` never goes back from Deliver. A review with an
+    agents action still out waits: it is retired at a worker start after
+    the action settles. Otherwise, in
     this order, each step saved: ``retiring`` is set and the phase reset to
     Research; the records of ``annotate-*``, ``bib-*``, ``bib``, ``gaps``,
     ``barrier``, ``overrides``, ``outline``, ``write-*``, ``refs``, ``check``
@@ -806,6 +814,12 @@ def retire_pre_merge_units(ctx: Ctx) -> list[str] | None:
                 store.save_state(state)
             return None
         if deliver_begun(ctx, state):
+            return None
+        action = state.get("action")
+        if isinstance(action, dict) and action.get("kind") == "agents" \
+                and not action.get("settled"):
+            # Its agents are still out: retire once they settle (the worker
+            # then refuses their reports, an action without protocol 2).
             return None
         state["retiring"] = True
         state["phase"] = "Research"

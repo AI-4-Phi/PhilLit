@@ -102,7 +102,7 @@ def test_effective_broaden_stale_set(rv):
     """New verified works in domain 2: merge, annotate-2, every bib and links
     go stale, annotate-1 (its slice unchanged) stays, and Describe gets the
     new works only."""
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     steps = researched(ctx)
     before = indexed(w)
     slice1 = (w / rm.slice_rel(1)).read_bytes()
@@ -125,7 +125,7 @@ def test_noop_broaden_stale_set(rv):
     harness's bib fake, which binds only works.json and the annotations; the
     real bib step also binds the find rounds, so it rebuilds that domain's
     bib (test_research_bib: test_a_noop_broaden_restales_only_its_own_bib_in_the_real_step)."""
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     steps = researched(ctx)
     works = (w / rm.WORKS_REL).read_bytes()
     kept = {u: ctx.store.read_record(u) for u in ("annotate-1", "annotate-2", "bib-1",
@@ -157,7 +157,7 @@ def _rename(ctx, n, old, new):
 
 
 def test_shared_rename_leaves_research_agents_current_and_stales_outline(rv):
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     steps = FakeSteps(same={(2, 1): (1, 1)})           # domain 2's first work is domain 1's
     researched(ctx, steps=steps)
     links = json.loads((w / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]
@@ -182,8 +182,23 @@ def test_shared_rename_leaves_research_agents_current_and_stales_outline(rv):
     assert f"`{shared['key']}renamed`" in brief
 
 
+def test_outline_binds_the_exact_digest_of_its_shared_works(rv):
+    """The outline is current only while the digest of the shared works its
+    brief was issued with equals today's: no substring test."""
+    w, _ws, _run, ctx = rv
+    researched(ctx, steps=FakeSteps(same={(2, 1): (1, 1)}))
+    written(ctx)
+    shared = pl.shared_works_text(ctx)
+    rec = ctx.store.read_record("outline")
+    assert rec["result"]["shared_digest"] == pl.shared_digest(shared)
+    assert facts(ctx).outline_ok
+    ctx.store.write_record("outline", inputs=rec["inputs"], outputs=rec["outputs"],
+                           result={**rec["result"], "shared_digest": pl.shared_digest(shared[:-1])})
+    assert not facts(ctx).outline_ok
+
+
 def test_nonshared_rename_stales_outline_and_writes(rv):
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     steps = researched(ctx)
     written(ctx)
     brief = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
@@ -247,7 +262,7 @@ def _complete(ctx, action):
 def test_kill_after_registration_before_manifest(rv):
     """The batch is registered and saved, then the issue dies: the next
     decision reissues it, and the issue writes its manifest then."""
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     _annotated_review(ctx)
     [ids] = _plan(ctx).new
     with ctx.store.state_lock():
@@ -269,7 +284,7 @@ def test_kill_after_registration_before_manifest(rv):
 def test_kill_after_manifest_before_hash_saved(rv):
     """The manifest reached the disk, the hash did not reach state: the issue
     adopts a file with the right bytes and rewrites one with other bytes."""
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     _annotated_review(ctx)
     [ids] = _plan(ctx).new
     with ctx.store.state_lock():
@@ -298,7 +313,7 @@ def test_kill_after_manifest_before_hash_saved(rv):
 
 
 def test_output_without_report_fails_the_attempt(rv):
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     _annotated_review(ctx)
     action = _issue_describe(ctx)
     describer(w, "describe-1", action["attempts"]["describe-1"])
@@ -316,7 +331,7 @@ def test_invalid_report_restart_second_attempt(rv):
     """A report whose counts disagree with its output fails attempt 1; the
     second attempt reads the same manifest, carries the retry note and is
     accepted."""
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     _annotated_review(ctx)
     action = _issue_describe(ctx)
     describer(w, "describe-1", action["attempts"]["describe-1"])
@@ -341,7 +356,7 @@ def test_invalid_report_restart_second_attempt(rv):
 
 
 def test_late_old_attempt_report_rejected(rv):
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     _annotated_review(ctx)
     first = _issue_describe(ctx)
     # Attempt 1 wrote its output and died before its report.
@@ -383,7 +398,7 @@ def test_late_old_attempt_report_rejected(rv):
 
 
 def test_a_manifest_changed_after_issue_fails_the_attempt(rv):
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     _annotated_review(ctx)
     action = _issue_describe(ctx)
     describer(w, "describe-1", action["attempts"]["describe-1"])
@@ -395,7 +410,7 @@ def test_a_manifest_changed_after_issue_fails_the_attempt(rv):
 
 
 def test_a_batch_whose_manifest_cannot_be_issued_twice_blocks_not_loops(rv, monkeypatch):
-    w, ws, run, ctx = rv
+    w, _ws, run, ctx = rv
     _annotated_review(ctx)
 
     def broken(*a, **k):
@@ -432,6 +447,8 @@ def _per_domain_review(ctx):
         s["broadened"] = ["find-2"]
         s["attempts"].update({"find-2": 2, "annotate-1": 1, "write-1": 1, "assemble-1": 1})
         s["flags"] = {"build_done": True}
+        if isinstance(s.get("action"), dict):
+            s["action"]["settled"] = True                      # its agents are back
         s.update(fix_round=1, blocking_history=[["a"]], step_counts={"refs": 1},
                  phase="Check")
         store.save_state(s)
@@ -443,7 +460,7 @@ RETIRED = {"annotate-1", "annotate-2", "bib-1", "bib-2", "bib", "gaps", "barrier
 
 
 def test_retirement_interrupted_midway_completes(rv, monkeypatch):
-    w, ws, run, ctx = rv
+    w, _ws, _run, ctx = rv
     _per_domain_review(ctx)
     real = ps.Store.drop_record
     calls = []
@@ -469,7 +486,7 @@ def test_retirement_interrupted_midway_completes(rv, monkeypatch):
 
 
 def test_a_leftover_retiring_flag_is_popped_after_the_version(rv):
-    w, ws, run, ctx = rv
+    w, ws, _run, ctx = rv
     with ctx.store.state_lock():
         s = ctx.store.load_state()
         s["retiring"] = True
@@ -480,7 +497,7 @@ def test_a_leftover_retiring_flag_is_popped_after_the_version(rv):
 
 
 def test_part1_review_resumes_from_merge_with_broaden_history(rv):
-    w, ws, run, ctx = rv
+    w, ws, _run, ctx = rv
     _per_domain_review(ctx)
     run2 = pl.init_run(w, ws, NAME)
     steps = FakeSteps()
@@ -512,11 +529,44 @@ def test_part1_review_resumes_from_merge_with_broaden_history(rv):
     assert state(w)["ready_to_publish"] is True
 
 
+def test_an_unsettled_v1_action_defers_retirement_until_it_settles(rv):
+    """A v1 annotate action still out: nothing is retired and no annotator is
+    issued while it is out; once it settles, retirement runs and its report
+    is never adopted."""
+    w, _ws, run, ctx = rv
+    _per_domain_review(ctx)
+    a = {"id": 7, "kind": "agents", "phase": "Research", "units": ["annotate-1"],
+         "attempts": {"annotate-1": "a1-old"}, "agents": [], "settled": False}
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s["action"] = a
+        s["owner"] = run
+        ctx.store.save_state(s)
+    records = sorted(p.name for p in (w / PIPE / "records").glob("*.json"))
+    assert st.retire_pre_merge_units(ctx) is None
+    pl.run_worker(fake_ctx(w, w.parent.parent), run, steps=FakeSteps().table())
+    s = state(w)
+    assert s["action"] == a and "research_version" not in s and "retiring" not in s
+    assert sorted(p.name for p in (w / PIPE / "records").glob("*.json")) == records
+    assert not [e for e in journal(w) if e["event"] == "pre_merge_units_retired"]
+    annotator(w, "annotate-1", "a1-old")
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s["action"]["settled"] = True
+        ctx.store.save_state(s)
+    pl.run_worker(fake_ctx(w, w.parent.parent), run, steps=FakeSteps().table())
+    s = state(w)
+    assert s["research_version"] == 2
+    assert [e for e in journal(w) if e["event"] == "pre_merge_units_retired"]
+    rec = ps.Store(w).read_record("annotate-1")
+    assert rec is None or rec["result"].get("attempt") != "a1-old"
+
+
 def test_v1_action_report_not_adopted(rv):
     """An annotate action out when the review was retired: its report is
     never adopted, whether retirement clears the action (an old review) or
     the protocol check refuses it (an action without protocol 2)."""
-    w, ws, run, ctx = rv
+    w, ws, _run, ctx = rv
     planned(ctx)
     found(ctx)
     FakeSteps().table()["verify"](ctx, {"n_domains": 2})
@@ -584,7 +634,7 @@ def test_planner_brief_end_to_end_lists_reconciled_shared_works(rv):
     """Through the worker: a work two domains keep reaches the outline brief
     once, under its key, with both bibliography files; a work one domain
     drops after Merge joined it does not."""
-    w, ws, run, ctx = rv
+    w, _ws, run, ctx = rv
     steps = FakeSteps(same={(2, 1): (1, 1), (2, 2): (1, 2)})
     agents = default_agents()
 
@@ -622,7 +672,7 @@ def test_outline_links_failing_blocks_with_its_reason_not_a_crash(rv, monkeypatc
     """Build's dry dedupe for the outline brief fails while the links step
     runs: the links step fails with that reason and the review blocks; the
     worker never reaches an outline brief it cannot write."""
-    w, ws, run, ctx = rv
+    w, _ws, run, ctx = rv
     steps = FakeSteps()
     planned(ctx)
     found(ctx)

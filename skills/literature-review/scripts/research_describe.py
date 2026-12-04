@@ -122,7 +122,7 @@ from research_bib import _FILL_KEYS as FILL_KEYS  # noqa: E402
 from research_bib import fill_errors, forged_label_errors, text_errors  # noqa: E402
 from web_evidence import MAX_SPANS, SPAN_DELIM, span_shape_error  # noqa: E402
 
-DESCRIBE_CONTRACT = 1
+DESCRIBE_CONTRACT = 2
 
 # Written by code as a work's description when it has none to give. Plain text:
 # one line, no braces, backslashes, pipes or percent signs (the bib step writes

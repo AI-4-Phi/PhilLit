@@ -41,7 +41,7 @@ The manifest holds `works`, one per work to describe. The fields you use:
 The barrier checks a web work's spans against its capture, and for a web work that passes, the writer may characterise the work from your description alone. So anything you attribute to the page must appear in its `text`.
 
 - **`web_span`**: one or two runs of 6 to 40 words **copied** from the capture's `text`, each a separate string in the list. Copy, never paraphrase: spans are matched ignoring case, spacing, LaTeX escapes and Unicode compatibility forms, but nothing else. A span never contains `||`. A web work that does not abstain has at least one span.
-- **`fill`**: you may supply `title`, `authors` (a list of full names) or `date`, and only for a field named in the work's `missing`. Each value must appear in the capture's text as written there. Never fill a field the metadata has: the description is refused. **If `title` is in `missing`, fill it from the capture**, or the work cannot be cited.
+- **`fill`**: you may supply `title`, `authors` (a list of full names) or `date`, and only for a field named in the work's `missing`. Each value must appear in the capture's text as written there. Never fill a field the metadata has: the description is refused. **If `title` is in `missing`, fill it from the capture**, or the work cannot be cited. An abstaining description carries no fill, even when `title` is missing.
 - A non-web work has `web_span` `[]` and `fill` `{}`.
 
 ## Text rules
