@@ -82,7 +82,7 @@ counts once issued.
   ids is still needed and in no later batch; otherwise it is abandoned and its
   live ids are rebatched. An exhausted batch (`MAX_ATTEMPTS` attempts) blocks
   its live ids only when every id of it is still needed and it had
-  `MAX_ATTEMPTS` whole-report failures (ruling 3: no valid report after two
+  `MAX_ATTEMPTS` whole-report failures (no valid report after two
   attempts); otherwise (an orphan, or a valid report among its attempts) its
   live ids are rebatched. Any other batch with a live id is reissued from its
   manifest. Rebatched and never-batched

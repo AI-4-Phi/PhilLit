@@ -731,7 +731,7 @@ def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
     assert parsed["key_remaps"] == [(key_b, key_a)]
     assert key_b not in merged and merged[key_a]["note"] == note_a
     assert all(note_b != f.get("note") for f in merged.values())
-    # The Outline boundary (rulings R7b, R8d): the planner is not shown the
+    # The Outline boundary: the planner is not shown the
     # loser's key. Build's survivor key_a is held by both domains (domain 2
     # under the loser's key), so it is the link.
     (item,) = st.outline_links(ctx)["works"]

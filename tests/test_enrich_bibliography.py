@@ -2430,7 +2430,7 @@ class TestSourceIdsFlag:
 
 
 # =============================================================================
-# Corroboration by database id (PL-70, Task 12): for an entry without a DOI,
+# Corroboration by database id (PL-70): for an entry without a DOI,
 # the barrier's live check asks the work's own verified id, LIVE (never the
 # abstract cache), checks the record is the entry, and tries no other route.
 # =============================================================================

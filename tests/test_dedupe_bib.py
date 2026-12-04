@@ -2799,7 +2799,7 @@ def _expected_cli_streams(outcome, out_lines, err_lines, report):
 def test_dedupe_entries_matches_the_cli_bytes_and_lines(tmp_path, report_mode):
     """The core, with its lines collected through out/err, gives exactly the
     CLI's output bib and every stdout and stderr line: no line escapes the
-    callbacks (Task 8 runs it dry), and the CLI is the core plus I/O."""
+    callbacks (``outline_links`` runs it dry), and the CLI is the core plus I/O."""
     from dedupe_bib import dedupe_entries, render_bib
     for label, inputs in _core_cases(tmp_path):
         report = None

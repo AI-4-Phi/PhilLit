@@ -678,8 +678,8 @@ def _held(works_obj, slice_, n: int) -> tuple[list[dict], dict[str, list[str]]]:
 
 def _kept_by(work: dict, kept: dict) -> dict[int, list[dict]]:
     """Per keeping domain (ascending), its kept members' annotations in
-    local-key order (ruling R7a: a domain keeps a work when it keeps any of
-    its members)."""
+    local-key order (a domain keeps a work when it keeps any of its
+    members)."""
     out: dict[int, list[dict]] = {}
     for m, local in sorted((mem["domain"], mem["local"]) for mem in work.get("members") or []):
         if (m, local) in kept:
@@ -830,7 +830,7 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
     """Domain n's bib from Merge's `works.json`, every domain's slice and v2
     annotations, and Describe's index; writes nothing.
 
-    Each work n keeps (any of n's members kept, ruling R7a) is one entry under
+    Each work n keeps (any of n's members kept) is one entry under
     the key Merge gave it, with the merged fields, `keywords` = the union of
     every keeping domain's tags (domain order) and the highest importance any
     gave, and `note_text` of the work part and every keeping domain's
@@ -838,8 +838,8 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
     The work part is the indexed description, `NO_ARGUMENT_WORK_PART` when
     it abstained, and `NO_TEXT_WORK_PART` when the work needs none
     (`research_describe.needs_description`); a needed description missing
-    from the index raises (ruling R7c). A web work's fields, fills and drops
-    are `_web_entry`'s, from the pick's capture; its `web_span` is the
+    from the index raises. A web work's fields, fills and drops are
+    `_web_entry`'s, from the pick's capture; its `web_span` is the
     description's, and a web work without usable text gets neither fill nor
     span. Raws and the capture are the pick's, materialised under n's
     cleaner names and the work's key. So every keeping domain writes the

@@ -534,7 +534,7 @@ def test_a_merge_error_is_crashed_and_named(workdir):
 
 # ------------------------------------------------------------------- links
 #
-# `links`, `step_links`, `links_current`, `outline_links` (PL-43 Part 2, Task 8).
+# `links`, `step_links`, `links_current`, `outline_links` (PL-43 Part 2).
 
 import pipeline_briefs as pb  # noqa: E402
 import research_bib as rb  # noqa: E402

@@ -1096,7 +1096,7 @@ def step_links(ctx: Ctx, n_domains: int, *,
 
 def outline_links(ctx: Ctx) -> dict:
     """The links the Outline planner is shown: what Build will make of the
-    domain bibs (ruling R8d). Build's dedupe (``dedupe_bib.dedupe_entries``)
+    domain bibs, so the planner is never shown a key Build removes. Build's dedupe (``dedupe_bib.dedupe_entries``)
     runs dry over the same files in the same order and under the same source
     names as ``step_build``, with no evidence report (the re-stamp comes
     after every merge, so it decides none). Each survivor S is listed when

@@ -214,7 +214,7 @@ def test_shared_objects_are_aliases():
     assert rd.capture_provenance is web_evidence.capture_provenance
 
 
-# ===================================================== batches (Task 6)
+# ============================================================ batches
 
 CAP_REL = f"{research_bib.RESEARCH_DIR}/captures-1/web1.json"
 CAP_TEXT = ("The extended mind thesis says that cognition can reach beyond "

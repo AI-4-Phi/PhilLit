@@ -67,7 +67,7 @@ holds one record per verified record of domain N, in verified order:
 `{"key": <the domain-local key>, "outcome", "detail", "entry_type", "fields",
 "abstract", "abstract_sha256", "capture_sha256", "web", "pointers"}`, and for
 a web work `"missing"`. `key` and `pointers` are the record's own. **A slice
-never names another domain** (ruling R5e): `detail`, and for a web work the
+never names another domain**: `detail`, and for a web work the
 capture (`web.capture_path` under `captures-N`, `capture_sha256`), are
 those of domain N's own member of the work (its first in verified order;
 every web member of N was fetched by Verify-N). The rest is the work's

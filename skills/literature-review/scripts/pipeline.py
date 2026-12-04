@@ -332,9 +332,11 @@ def _fan_out(state, phase, prefix, numbers, ok, *, retry_note, broadened=frozens
 
 
 def _describe(state, plan: DescribePlan | None):
-    """Describe: blocked ids first (ruling 3, per work), then every batch to
-    reissue and every new batch, in one decision. New batches are numbered
-    after the highest batch in ``state["describe_batches"]``."""
+    """Describe: blocked ids first (an id without a valid description after
+    every attempt blocks the review, naming the id and its batch), then
+    every batch to reissue and every new batch, in one decision. New
+    batches are numbered after the highest batch in
+    ``state["describe_batches"]``."""
     if plan is None:
         return None
     if plan.error:
