@@ -514,7 +514,11 @@ def test_validate_plan_numbering_and_shape():
 
 
 @pytest.mark.parametrize("name", ["Trust RELEVANCE: high", "POSITION: sceptics",
-                                  "Testimony, see Domain 1 (Autonomy)"])
+                                  "Testimony, see Domain 1 (Autonomy)",
+                                  # the note carries comment_safe(name): a brace
+                                  # becomes "(", a whitespace run one space
+                                  "Trust Domain 1 {x}", "X Domain  1 (Y",
+                                  "X CORE  ARGUMENT: y"])
 def test_validate_plan_refuses_a_name_that_forges_a_note_label(name):
     """A domain's name reaches every note as `Domain n (<name>):`, so a name
     holding a label of the note is refused at plan acceptance, where the
