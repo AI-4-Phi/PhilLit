@@ -90,14 +90,16 @@ def test_happy_path_from_empty_folder_to_published(review):
         ("agents", "Plan", ["Plan the review's domains"]),
         ("agents", "Research", ["Domain 1: Topic 1", "Domain 2: Topic 2"]),
         ("agents", "Research", ["Domain 1: Topic 1 (notes)", "Domain 2: Topic 2 (notes)"]),
+        ("wait", "Evidence", []),    # PL-66: the worker names the phase before it runs
         ("agents", "Outline", ["Plan synthesis structure"]),
         ("agents", "Write", ["Write section 1: Section 1: Theme 1",
                              "Write section 2: Section 2: Theme 2"]),
+        ("wait", "Check", []),
         ("agents", "Check", ["Fix round 1"]),
         ("wait", "Publish", []),     # ready after the wait: the publish is the next call's
         ("done", None, []),
     ]
-    assert [r["id"] for r in replies] == [1, 2, 3, 4, 5, 6, 6, 6]
+    assert [r["id"] for r in replies] == [1, 2, 3, 3, 4, 5, 5, 6, 6, 6]
     done = replies[-1]
     assert done["status"] == "published" and done["reason"] is None
     assert done["summary_path"] == (ws / "reviews" / NAME / fin.RUN_SUMMARY_PATH).as_posix()
@@ -261,6 +263,10 @@ def test_wait_while_the_worker_runs_a_long_step(review):
         for t in threads:
             t.join(10)
         play(w, agents)
+    entering = nxt(w, run, r["id"], ensure, timeout=10)         # PL-66: the phase yield
+    for t in threads:
+        t.join(10)
+    assert entering == {"action": "wait", "id": 3, "phase": "Evidence"}
     waiting = nxt(w, run, r["id"], ensure, timeout=0.3)
     assert waiting == {"action": "wait", "id": 3, "phase": "Evidence"}
     assert pw.worker_running(w)
@@ -317,6 +323,9 @@ def test_a_superseded_worker_mid_step_exits_without_writing(review):
         for t in threads:
             t.join(10)
         play(w, agents)
+    assert nxt(w, run, r["id"], ensure, timeout=10)["action"] == "wait"      # PL-66: phase yield
+    for t in threads:
+        t.join(10)
     assert nxt(w, run, r["id"], ensure, timeout=0.2)["action"] == "wait"
     assert entered.wait(5)
     new = pl.init_run(w, ws, NAME)
@@ -372,8 +381,8 @@ def test_a_unit_without_a_report_is_reissued_once_then_blocks(review):
     agents = default_agents(outline=lambda w, u, a: None)      # the synthesis planner dies
     ensure = inline_ensure(w, ws, FakeSteps())
     replies = drive(w, run, ensure, agents)
-    assert [r.get("phase") for r in replies] == ["Plan", "Research", "Research", "Outline",
-                                                 "Outline", None]
+    assert [r.get("phase") for r in replies] == ["Plan", "Research", "Research", "Evidence",
+                                                 "Outline", "Outline", None]
     brief2 = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
     assert pb.RETRY_NOTE in brief2
     done = replies[-1]
@@ -923,8 +932,9 @@ def test_cli_next_prints_one_compact_json_line(review, real_home):
 
 # ------------------------------------------- PL-55: call-bound hosts
 
-def _to_evidence(review, ensure, agents):
-    """Drive the review until the next action after Research settles."""
+def _research_settled(review, ensure, agents):
+    """Drive the review until the annotators have run: the next call runs the
+    bib step and then reaches the Evidence phase."""
     w, ws, run = review
     r = nxt(w, run, 0, ensure)                      # plan
     settled = play(w, agents)
@@ -932,6 +942,16 @@ def _to_evidence(review, ensure, agents):
     settled = play(w, agents)
     r = nxt(w, run, settled, ensure, timeout=1000.0)   # verify fits; annotate
     return r, play(w, agents)
+
+
+def _to_evidence(review, ensure, agents):
+    """Drive the review until the worker has entered Evidence (the phase yield
+    PL-66 ends that call); the next call runs the Evidence steps."""
+    w, ws, run = review
+    r, settled = _research_settled(review, ensure, agents)
+    r = nxt(w, run, settled, ensure, timeout=1000.0)
+    assert r["action"] == "wait" and r["phase"] == "Evidence"
+    return r, settled
 
 
 def test_call_bound_mode_follows_the_override_and_the_sandbox(monkeypatch):
@@ -981,7 +1001,7 @@ def test_a_worker_that_is_not_call_bound_never_yields(review, monkeypatch):
     r, settled = _to_evidence(review, ensure, agents)
     r = nxt(w, run, settled, ensure, timeout=5.0)
     assert "barrier" in steps.calls
-    assert not [e for e in journal(w) if e["event"] == "yield"]
+    assert not [e for e in journal(w) if e["event"] == "yield" and e.get("why") != "phase"]
 
 
 def test_step_args_carry_until_only_when_call_bound(review, monkeypatch):
@@ -1203,6 +1223,8 @@ def test_a_bib_step_stopped_near_the_calls_end_yields_and_continues(review):
     r = nxt(w, run, settled, ensure, timeout=5.0)
     assert r["action"] == "wait" and r["phase"] == "Research"
     assert [e["why"] for e in journal(w) if e["event"] == "yield"] == ["until"]
+    r = nxt(w, run, settled, ensure, timeout=5.0)     # bib finishes; PL-66: Evidence is named
+    assert r["action"] == "wait" and r["phase"] == "Evidence"
     assert "done" not in state(w) and not state(w).get("verify_stalls")
     r = nxt(w, run, settled, ensure, timeout=5.0)
     assert r["action"] == "agents" and r["phase"] == "Outline"
@@ -1241,3 +1263,120 @@ def test_the_bib_step_gets_the_calls_until(review, monkeypatch):
     pl.default_steps()["bib"](fake_ctx(w, ws), {"n_domains": 2, "until": 123.0})
     assert seen["n"] == 2 and seen["until"] == 123.0 and callable(seen["current"])
     assert pl.STEP_FLOOR["bib"] == 120.0 and pl.step_floor("bib", 480.0) == 120.0
+
+
+# ------------------------------------- PL-66: a shown phase is named before it runs
+
+
+def _phase_yields(w):
+    return [e for e in journal(w) if e["event"] == "yield" and e.get("why") == "phase"]
+
+
+def test_entering_evidence_ends_the_call_with_its_phase(review):
+    """The worker that reaches the first Evidence step ends the call before it
+    runs, with the phase already stored: the wait reply names Evidence, so the
+    script shows it before the step-runner call that runs the stretch."""
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _research_settled(review, ensure, agents)
+    r = nxt(w, run, settled, ensure, timeout=60.0)
+    assert r["action"] == "wait" and r["phase"] == "Evidence"
+    assert steps.calls == ["verify", "bib"]              # nothing of Evidence ran
+    s = state(w)
+    assert s["phase"] == "Evidence" and s["worker_active"] is False
+    assert s["yielded_at"] == s["call_ends_at"] and "yield_streak" not in s
+    assert s.get("worker_restarts", 0) == 0
+    [e] = _phase_yields(w)
+    assert e["phase"] == "Evidence"
+    # the next call runs the stretch with its whole wait ahead
+    r = nxt(w, run, r["id"], ensure, timeout=60.0)
+    assert "gaps" in steps.calls and "barrier" in steps.calls
+    assert r["action"] == "agents" and r["phase"] == "Outline"
+    assert len(_phase_yields(w)) == 1
+
+
+def test_one_yield_per_shown_phase_transition(review):
+    """A whole fake review: the phase yields are exactly the shown phases a
+    worker enters through a `run` decision, Evidence and Check."""
+    w, ws, run = review
+    ensure = inline_ensure(w, ws, FakeSteps())
+    replies = drive(w, run, ensure, default_agents(), FakePublish())
+    assert replies[-1]["status"] == "published"
+    published = ws / "reviews" / NAME / PIPE / "journal.jsonl"
+    lines = [json.loads(x) for x in published.read_text(encoding="utf-8").splitlines() if x]
+    phase_yields = [e for e in lines if e["event"] == "yield" and e.get("why") == "phase"]
+    assert [e["phase"] for e in phase_yields] == ["Evidence", "Check"]
+    waits = [(r.get("phase")) for r in replies if r["action"] == "wait"]
+    assert waits[:2] == ["Evidence", "Check"]
+
+
+def test_resumed_call_in_the_same_phase_does_not_yield(review, monkeypatch):
+    """Once the phase is stored, later calls of the same phase (a call the
+    floor cut short, a restart) run on: one phase yield in all."""
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _research_settled(review, ensure, agents)
+    r = nxt(w, run, settled, ensure, timeout=1000.0)       # the phase yield
+    assert r["action"] == "wait" and r["phase"] == "Evidence"
+    r = nxt(w, run, r["id"], ensure, timeout=300.0)        # gaps; the barrier floors
+    assert r["action"] == "wait" and "gaps" in steps.calls and "barrier" not in steps.calls
+    r = nxt(w, run, r["id"], ensure, timeout=1000.0)       # resumed in Evidence
+    assert r["action"] == "agents" and r["phase"] == "Outline" and "barrier" in steps.calls
+    assert len(_phase_yields(w)) == 1
+
+
+def test_near_deadline_transition_yields_once_not_twice(review, monkeypatch):
+    """With the call-bound floor in force and a call too short for the first
+    Evidence step, the one call yields once, for the phase; the step floor's
+    yield (and its streak) belongs to the next call."""
+    monkeypatch.setenv("PHILLIT_CALL_BOUND", "1")
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _research_settled(review, ensure, agents)
+    r = nxt(w, run, settled, ensure, timeout=300.0)       # bib fits, gaps starts Evidence
+    assert r["action"] == "wait" and r["phase"] == "Evidence"
+    yields = [e for e in journal(w) if e["event"] == "yield"]
+    assert [e.get("why") for e in yields] == ["phase"]
+    assert "yield_streak" not in state(w) and "gaps" not in steps.calls
+    r = nxt(w, run, r["id"], ensure, timeout=300.0)       # gaps fits; the barrier floors
+    assert r["action"] == "wait" and "gaps" in steps.calls and "barrier" not in steps.calls
+    yields = [e for e in journal(w) if e["event"] == "yield"]
+    assert [e.get("why") for e in yields] == ["phase", None]
+    assert state(w)["yield_streak"] == {"barrier": 1}
+
+
+def test_untimed_worker_does_not_yield(review):
+    """A worker whose call has no end time (only tests start one) runs on
+    through a phase change."""
+    w, ws, run = review
+    steps = FakeSteps()
+    ensure = inline_ensure(w, ws, steps)
+    agents = default_agents()
+    r, settled = _research_settled(review, ensure, agents)
+    store = ps.Store(w)
+    with store.state_lock():
+        s = state(w)
+        s.pop("call_ends_at", None)
+        s["action"]["settled"] = True            # what `next` records for its caller
+        store.save_state(s)
+    pl.run_worker(fake_ctx(w, ws), run, steps=steps.table())
+    assert "gaps" in steps.calls and "barrier" in steps.calls
+    assert not _phase_yields(w)
+    assert state(w)["phase"] == "Outline"
+
+
+def test_shown_phases_equal_the_script_titles():
+    """The worker's shown phases are the script's PHASE_TITLES, in order."""
+    text = (Path(pl.__file__).parent.parent.parent.parent / "workflows"
+            / "review-pipeline.js").read_text(encoding="utf-8")
+    import re  # noqa: PLC0415
+    listed = re.search(r"const PHASE_TITLES = \[([^\]]*)\]", text).group(1)
+    assert tuple(re.findall(r"'([^']+)'", listed)) == pl.SHOWN_PHASES
+    assert set(pl.SHOWN_PHASES) <= set(pl.PHASES)

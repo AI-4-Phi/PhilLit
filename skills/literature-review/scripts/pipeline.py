@@ -80,7 +80,11 @@ Around ``decide`` sit the parts that touch the disk:
 - ``run_worker`` is the body of ``pipeline.py worker``: a detached process
   that holds the worker lock, gathers the facts, asks ``decide`` and runs the
   deterministic steps until an agent stage, the ready-to-publish point or a
-  block. It never publishes.
+  block. It never publishes. When its call has an end time and the next
+  ``run`` step enters a phase the script shows (``SHOWN_PHASES``) other than
+  the stored one, it stores the phase and ends the call first (journal
+  ``yield`` with ``why="phase"``), so the ``wait`` reply names the phase
+  before the stretch runs (PL-66).
 - ``cmd_next`` is ``pipeline.py next``: it answers the workflow script with
   the current action, ``wait``, ``done`` or ``superseded``, starts the worker
   when there is work for it, and runs Publish itself for the owner.
@@ -176,6 +180,7 @@ THIN_BIB_ENTRIES = 5        # a domain bib with fewer entries gets one more, bro
 MAX_FIX_ROUNDS = 3
 PHASES = ("Plan", "Research", "Evidence", "Outline", "Write", "Build", "Check",
           "Deliver", "Publish")   # the pipeline's stages; the workflow shows six (Build, Deliver, Publish run inside the worker)
+SHOWN_PHASES = ("Plan", "Research", "Evidence", "Outline", "Write", "Check")  # the script's PHASE_TITLES (a test pins it)
 
 DECISION_KINDS = ("agents", "run", "publish", "blocked", "done")
 RUN_STEPS = ("verify", "bib", "gaps", "barrier", "overrides", "build", "refs", "check",
@@ -1601,6 +1606,23 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
                 # the bib step, an ok record that changed nothing): never loop.
                 d = _blocked(d.phase, f"The {d.step} step did not complete and was "
                                       "not run a second time.")
+            ends = _call_ends_at(state)
+            if (d.kind == "run" and d.phase in SHOWN_PHASES and d.phase != state.get("phase")
+                    and ends is not None):
+                # PL-66: a stretch of steps entering a phase the script shows
+                # runs inside one step-runner call, still labelled with the
+                # phase before. End this call with the new phase stored: its
+                # `wait` reply names it, the script shows it, and the next
+                # call runs the stretch. Only the first step of the stretch
+                # is held back; a resumed call finds the phase already set
+                # and runs on. No step has run, so no yield streak changes.
+                state["phase"] = d.phase
+                state["worker_active"] = False
+                state["yielded_at"] = ends
+                store.journal("yield", step=d.step, why="phase", phase=d.phase)
+                store.save_state(state)
+                write_progress(ctx, state)
+                return
             if d.phase:
                 state["phase"] = d.phase
             if d.kind == "agents":

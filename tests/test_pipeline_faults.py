@@ -474,9 +474,10 @@ def test_a_fabricated_done_is_not_a_publish(tmp_path):
     r = Review(tmp_path)
     agents = default_agents()
     reply, settled = None, 0
-    for _ in range(5):                                  # Plan, Find, Annotate, Outline, Write
+    for _ in range(6):                  # Plan, Find, Annotate, (Evidence named), Outline, Write
         reply = r.next(settled)
-        settled = play(r.w, agents)
+        if reply["action"] == "agents":
+            settled = play(r.w, agents)
     assert reply["phase"] == "Write"
     # the workflow script now returns {"action": "done", "status": "published"}
     # without Python having said so: the outcome reads the disk instead

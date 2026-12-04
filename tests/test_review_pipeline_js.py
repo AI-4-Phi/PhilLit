@@ -322,3 +322,35 @@ def test_a_log_that_throws_never_ends_the_run():
     t = run({"args": ARGS, "replies": [agents_action(1, 1, "Research"), done()],
              "throwingLogMatching": "Stage: "})
     assert t["result"]["status"] == "published"
+
+
+@needs_node
+def test_wait_with_a_new_phase_shows_it():
+    """A wait that names a shown phase other than the current one shows it
+    before the next step-runner call runs under it."""
+    wait_ev = {"action": "wait", "id": 1, "phase": "Evidence"}
+    t = run({"args": ARGS, "replies": [agents_action(1, 1, "Research"), wait_ev, wait_ev,
+                                       done()]})
+    assert t["phases"] == ["Research", "Evidence"]
+    labelled = [c["opts"]["phase"] for c in t["calls"]
+                if c["opts"]["label"] == "Ask the pipeline for the next step"]
+    assert labelled == ["Plan", "Research", "Evidence", "Evidence"]
+
+
+@needs_node
+def test_wait_with_the_same_phase_calls_no_phase():
+    wait_re = {"action": "wait", "id": 1, "phase": "Research"}
+    t = run({"args": ARGS, "replies": [agents_action(1, 1, "Research"), wait_re, done()]})
+    assert t["phases"] == ["Research"]
+    # a phase the script does not show (Build) and a missing phase call none
+    t = run({"args": ARGS, "replies": [{"action": "wait", "id": 1, "phase": "Build"},
+                                       {"action": "wait", "id": 1}, done()]})
+    assert t["phases"] == []
+
+
+@needs_node
+def test_a_throwing_phase_on_a_wait_does_not_end_the_run():
+    wait_ev = {"action": "wait", "id": 1, "phase": "Evidence"}
+    t = run({"args": ARGS, "throwingPhase": True, "replies": [wait_ev, done()]})
+    assert t["result"]["status"] == "published"
+    assert any("could not be shown" in x for x in t["logs"])

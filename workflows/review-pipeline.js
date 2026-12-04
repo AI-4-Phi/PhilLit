@@ -198,6 +198,20 @@ for (let turn = 0; turn < MAX_TURNS; turn++) {
       lastId = reply.id
     }
     if (typeof reply.phase === 'string') {
+      // A wait that names another phase the script shows (the worker ends its
+      // call on entering Evidence or Check): show it before the next
+      // step-runner call, which then runs under it.
+      if (reply.phase !== currentPhase && PHASE_TITLES.includes(reply.phase)) {
+        try {
+          phase(reply.phase)
+        } catch (error) {
+          try {
+            log('the phase ' + reply.phase + ' could not be shown: ' + shortText(error))
+          } catch (ignored) {
+            // the progress view is optional
+          }
+        }
+      }
       currentPhase = reply.phase
     }
   }
