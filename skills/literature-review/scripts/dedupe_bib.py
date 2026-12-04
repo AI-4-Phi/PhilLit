@@ -16,7 +16,9 @@ import argparse
 import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable, Iterable
 
 from pybtex.database import parse_string
 
@@ -43,7 +45,14 @@ _normalize_title = title_key
 IMPORTANCE_ORDER = {'High': 3, 'Medium': 2, 'Low': 1}
 
 
-def check_intra_entry_duplicates(content: str) -> list[str]:
+def _print_err(line: str) -> None:
+    """The default `err` sink: one line to the CURRENT sys.stderr, looked up
+    at call time (a default of sys.stderr itself would bind at import, past
+    any later redirect)."""
+    print(line, file=sys.stderr)
+
+
+def check_intra_entry_duplicates(content: str, out: Callable[[str], None] = print) -> list[str]:
     """Warn about duplicate field names within BibTeX entries.
 
     Lightweight safety-net check for the Build stage. Does not crash or
@@ -99,7 +108,7 @@ def check_intra_entry_duplicates(content: str) -> list[str]:
                         f"(lines {fields_seen[field_name]} and {line_num})"
                     )
                     warnings.append(msg)
-                    print(msg)
+                    out(msg)
                 else:
                     fields_seen[field_name] = line_num
 
@@ -275,7 +284,8 @@ def _has_verified_fulltext(entry: str) -> bool:
     return "EVIDENCE-FULLTEXT" in tokens and bool(_extract_fulltext_file_value(entry))
 
 
-def merge_entries(entry1: str, entry2: str) -> tuple[str, str, int]:
+def merge_entries(entry1: str, entry2: str, *,
+                  err: Callable[[str], None] = _print_err) -> tuple[str, str, int]:
     """
     Merge duplicate entries, preferring one with abstract and higher importance.
 
@@ -359,10 +369,9 @@ def merge_entries(entry1: str, entry2: str) -> tuple[str, str, int]:
     if loser_removed:
         base, failed = _remove_fields_text(base, loser_removed)
         if failed:
-            print("  [DEDUPE] warning: could not strip cleaner-flagged "
-                  + ", ".join(sorted(failed))
-                  + " (malformed entry); the field ships UNVETTED",
-                  file=sys.stderr)
+            err("  [DEDUPE] warning: could not strip cleaner-flagged "
+                + ", ".join(sorted(failed))
+                + " (malformed entry); the field ships UNVETTED")
         applied = loser_removed - failed
         if applied:
             base = _fold_removals_into_marker(base, applied)
@@ -397,11 +406,10 @@ def merge_entries(entry1: str, entry2: str) -> tuple[str, str, int]:
     if winner_suffix and loser_suffix and winner_suffix != loser_suffix:
         winner_key = _entry_key(entry1 if winner == 1 else entry2)
         loser_key = _entry_key(loser_text)
-        print(
+        err(
             f"  [SUFFIX] conflict: '{winner_key}' and '{loser_key}' carry "
             f"'{winner_suffix}' and '{loser_suffix}' - keeping "
-            f"'{winner_suffix}', not picking one",
-            file=sys.stderr)
+            f"'{winner_suffix}', not picking one")
     elif not winner_suffix and loser_suffix:
         # No `blocked` guard here, unlike _union_substantive_fields_text
         # beside it: "year_suffix" is outside metadata_cleaner's
@@ -422,11 +430,10 @@ def merge_entries(entry1: str, entry2: str) -> tuple[str, str, int]:
     winner_ft = _extract_fulltext_file_value(base)
     loser_ft = _extract_fulltext_file_value(loser_text)
     if winner_ft and loser_ft and winner_ft != loser_ft:
-        print(
+        err(
             f"  [FULLTEXT] conflict: '{_entry_key(entry1 if winner == 1 else entry2)}' "
             f"and '{_entry_key(loser_text)}' name '{winner_ft}' and '{loser_ft}' - "
-            f"keeping '{winner_ft}'",
-            file=sys.stderr)
+            f"keeping '{winner_ft}'")
     elif not winner_ft and loser_ft:
         base = _insert_field_text(base, "fulltext_file", loser_ft)
         reason += ", copied fulltext_file from loser"
@@ -441,11 +448,10 @@ def merge_entries(entry1: str, entry2: str) -> tuple[str, str, int]:
     loser_sn = (_field(loser_text, "status_notice").value.strip()
                 if _field(loser_text, "status_notice") is not None else "")
     if loser_sn and loser_sn != winner_sn:
-        print(
+        err(
             f"  [STATUS] '{_entry_key(entry1 if winner == 1 else entry2)}' keeps "
             f"status_notice '{winner_sn or 'none'}'; dropped '{loser_sn or 'none'}' "
-            f"from '{_entry_key(loser_text)}'",
-            file=sys.stderr)
+            f"from '{_entry_key(loser_text)}'")
 
     return base, reason, winner
 
@@ -688,6 +694,10 @@ def dedupe_by_title_key(
     origin: dict[str, tuple] | None = None,
     merged_from: dict[tuple, set] | None = None,
     remaps: dict[str, str] | None = None,
+    *,
+    events: list | None = None,
+    out: Callable[[str], None] = print,
+    err: Callable[[str], None] = _print_err,
 ) -> list[str]:
     """Third dedup pass: catch same-work duplicates that share no DOI, keyed on
     (normalized_title, year, first-author surname). Winner via merge_entries()
@@ -703,6 +713,8 @@ def dedupe_by_title_key(
     tracking is maintained across merges: the removed key's provenance is
     absorbed transitively into the survivor's. When `remaps` is given, each
     merge records `removed key -> surviving key` in it (see format_key_remaps).
+    When `events` and `origin` are given, each merge appends
+    `("title", winner identity, loser identity, reason)` (see DedupeOutcome).
     """
     seen_titles: dict[tuple, str] = {}
     group_dois: dict[str, set] = {}
@@ -721,12 +733,12 @@ def dedupe_by_title_key(
             # Distinct non-empty DOI sets => genuinely different works; keep both.
             if new_dois and existing_dois and new_dois != existing_dois:
                 continue
-            merged, reason, winner = merge_entries(seen[existing_key], entry)
+            merged, reason, winner = merge_entries(seen[existing_key], entry, err=err)
             merged_dois = existing_dois | new_dois
             if winner == 2:
                 # New entry (key) won; union the loser's (existing) fields in.
                 merged = _union_substantive_fields_text(merged, seen[existing_key])
-                print(f"  [DEDUPE-TITLE] '{key}' and '{existing_key}' share title-key - keeping '{key}' ({reason})")
+                out(f"  [DEDUPE-TITLE] '{key}' and '{existing_key}' share title-key - keeping '{key}' ({reason})")
                 del seen[existing_key]
                 seen[key] = merged
                 seen_titles[fkey] = key
@@ -735,18 +747,22 @@ def dedupe_by_title_key(
                 title_dupes.append(existing_key)
                 if remaps is not None:
                     remaps[existing_key] = key
+                if events is not None and origin is not None:
+                    events.append(("title", origin[key], origin[existing_key], reason))
                 if origin is not None and merged_from is not None:
                     _absorb(merged_from, origin[key], origin.pop(existing_key))
             else:
                 # Existing entry won; union the loser's (new) fields in.
                 merged = _union_substantive_fields_text(merged, entry)
-                print(f"  [DEDUPE-TITLE] '{key}' and '{existing_key}' share title-key - keeping '{existing_key}' ({reason})")
+                out(f"  [DEDUPE-TITLE] '{key}' and '{existing_key}' share title-key - keeping '{existing_key}' ({reason})")
                 seen[existing_key] = merged
                 del seen[key]
                 group_dois[existing_key] = merged_dois
                 title_dupes.append(key)
                 if remaps is not None:
                     remaps[key] = existing_key
+                if events is not None and origin is not None:
+                    events.append(("title", origin[existing_key], origin[key], reason))
                 if origin is not None and merged_from is not None:
                     _absorb(merged_from, origin[existing_key], origin.pop(key))
         else:
@@ -774,30 +790,73 @@ def format_key_remaps(remaps: dict[str, str]) -> list[str]:
     return lines
 
 
-def deduplicate_bib(
-    input_files: list[Path],
-    output_file: Path,
-    evidence_report: Path | None = None,
-) -> list[str]:
+@dataclass
+class DedupeOutcome:
+    """Everything one dedupe run decided, before anything is written.
+
+    `comments` are the verbatim blocks, in input order; `seen` maps each
+    surviving key to its merged (and, given a report, re-stamped) text, in
+    output order. An entry's IDENTITY is `(source, key)` -- a key is unique
+    only within one source. `origin` maps a surviving key to the identity
+    whose text survived under it; `merged_from` maps a surviving identity to
+    every identity absorbed into it. `remaps` maps a key removed by a DOI or
+    title merge to the key that absorbed it (one hop; format_key_remaps
+    resolves chains). `duplicates` lists removed keys, same-key copies
+    included, in pass order.
+
+    `survivor_of` maps EVERY input identity to its final survivor's identity,
+    transitively (A absorbed into B, B into C: A and B both map to C); a
+    survivor maps to itself. Verbatim blocks and headerless chunks have no
+    identity and are not in it; two same-key entries of one source share one
+    identity. `events` lists every merge in the order it happened, as
+    `(pass, winner, loser, reason)`: `pass` is "key", "doi" or "title",
+    `winner`/`loser` are identities and `reason` is merge_entries' reason. A
+    refused merge is no event.
     """
-    Deduplicate BibTeX entries across files.
+    comments: list[str]
+    seen: dict[str, str]
+    origin: dict[str, tuple]
+    merged_from: dict[tuple, set]
+    remaps: dict[str, str]
+    duplicates: list[str]
+    survivor_of: dict[tuple, tuple]
+    events: list[tuple[str, tuple, tuple, str]]
 
-    When merging duplicates:
-    - Prefers entry with abstract over entry without
-    - Upgrades importance to highest among duplicates
-    - Removes INCOMPLETE flag if merged entry has abstract
-    - Second pass catches same paper with different keys via DOI
-    - Third pass catches same paper with no shared DOI via title/year/author
 
-    When `evidence_report` is given, every surviving entry's EVIDENCE-* token
-    is re-stamped from the report's attestations, re-verified against the
-    MERGED field values (see restamp_merged).
+def dedupe_entries(
+    chunks: Iterable[tuple[str, str]],
+    *,
+    evidence_report: Path | None = None,
+    out: Callable[[str], None] = print,
+    err: Callable[[str], None] = _print_err,
+) -> DedupeOutcome:
+    """The one owner of identity and merge priority: deduplicate BibTeX text
+    without reading or writing a file.
 
-    Returns list of duplicate keys that were removed.
+    `chunks` is `(source, text)` pairs in order; `text` is read exactly as
+    one input .bib file is (intra-entry check, split at `\\n@`), so a pair
+    may hold a whole file or a single entry. `source` names the input (a
+    bib's file name) and is half of every identity.
+
+    Passes, in order:
+    - same citation key: prefers the entry with abstract, upgrades
+      importance, removes the INCOMPLETE flag (merge_entries);
+    - DOI: the same paper under different keys, unless the two entries'
+      title AND first author differ (`_two_works`, refused);
+    - title/year/first-author surname (dedupe_by_title_key), for the same
+      work with no shared DOI.
+
+    When `evidence_report` is given, every surviving entry's EVIDENCE-*
+    token is re-stamped from the report's attestations, re-verified against
+    the MERGED field values (see restamp_merged).
+
+    Every line goes to `out` (what the CLI prints to stdout) or `err`
+    (stderr), never anywhere else, so a caller can run it silently.
     """
     seen: dict[str, str] = {}  # key -> entry_text
     comments: list[str] = []
     duplicates: list[str] = []
+    events: list[tuple[str, tuple, tuple, str]] = []
     # Contributor tracking for the attestation-aware re-stamp. An entry's
     # identity is (source_bib_filename, key) — citation keys are only unique
     # within one file (shared contract). `origin` maps each current seen-key
@@ -807,11 +866,9 @@ def deduplicate_bib(
     merged_from: dict[tuple, set] = {}
     remaps: dict[str, str] = {}  # removed key -> surviving key (DOI + title merges)
 
-    for bib_file in input_files:
-        content = bib_file.read_text(encoding='utf-8')
-
+    for source, content in chunks:
         # Safety-net: warn about duplicate fields within entries
-        check_intra_entry_duplicates(content)
+        check_intra_entry_duplicates(content, out=out)
 
         # Split into entries (handles @comment, @article, @book, etc.)
         entries = re.split(r'\n(?=@)', content)
@@ -830,8 +887,8 @@ def deduplicate_bib(
             # Extract citation key
             match = re.match(r'@(\w+)\{([^,]+),', entry)
             if not match:
-                print(f"WARNING: {bib_file.name}: dropped a chunk with no "
-                      f"`@type{{key,` header: {entry.strip()[:80]!r}", file=sys.stderr)
+                err(f"WARNING: {source}: dropped a chunk with no "
+                    f"`@type{{key,` header: {entry.strip()[:80]!r}")
                 continue
 
             entry_type = match.group(1).lower()
@@ -840,23 +897,24 @@ def deduplicate_bib(
             if key in seen:
                 duplicates.append(key)
                 existing = (key, _comparison_year(seen[key]), origin[key][0])
-                incoming = (key, _comparison_year(entry), bib_file.name)
-                merged, reason, winner = merge_entries(seen[key], entry)
+                incoming = (key, _comparison_year(entry), source)
+                merged, reason, winner = merge_entries(seen[key], entry, err=err)
                 conflict = _year_conflict_line("DEDUPE", existing, incoming, key, merged)
                 if conflict:
-                    print(conflict, file=sys.stderr)
-                incoming_id = (bib_file.name, key)
+                    err(conflict)
+                incoming_id = (source, key)
                 if winner == 2:
                     survivor_id, loser_id = incoming_id, origin[key]
                 else:
                     survivor_id, loser_id = origin[key], incoming_id
+                events.append(("key", survivor_id, loser_id, reason))
                 origin[key] = survivor_id
                 _absorb(merged_from, survivor_id, loser_id)
                 seen[key] = merged
-                print(f"  [DEDUPE] Duplicate '{key}' - {reason}")
+                out(f"  [DEDUPE] Duplicate '{key}' - {reason}")
             else:
                 seen[key] = entry
-                origin[key] = (bib_file.name, key)
+                origin[key] = (source, key)
 
     # Second pass: DOI-based deduplication (catches same paper with different keys)
     seen_dois: dict[str, str] = {}  # normalized_doi -> key
@@ -869,20 +927,21 @@ def deduplicate_bib(
             existing_key = seen_dois[doi]
             existing_entry = seen[existing_key]
             if _two_works(existing_entry, entry):
-                print(f"  [DEDUPE-DOI-REFUSED] '{key}' and '{existing_key}' share DOI {doi} "
-                      "but title and first author differ: kept both")
+                out(f"  [DEDUPE-DOI-REFUSED] '{key}' and '{existing_key}' share DOI {doi} "
+                    "but title and first author differ: kept both")
                 continue
-            merged, reason, winner = merge_entries(existing_entry, entry)
+            merged, reason, winner = merge_entries(existing_entry, entry, err=err)
             conflict = _year_conflict_line(
                 "DEDUPE-DOI",
                 (existing_key, _comparison_year(existing_entry), origin[existing_key][0]),
                 (key, _comparison_year(entry), origin[key][0]),
                 key if winner == 2 else existing_key, merged, doi=doi)
             if conflict:
-                print(conflict, file=sys.stderr)
+                err(conflict)
             if winner == 2:
                 # New entry won — replace
-                print(f"  [DEDUPE-DOI] '{key}' and '{existing_key}' share DOI {doi} - keeping '{key}' ({reason})")
+                out(f"  [DEDUPE-DOI] '{key}' and '{existing_key}' share DOI {doi} - keeping '{key}' ({reason})")
+                events.append(("doi", origin[key], origin[existing_key], reason))
                 del seen[existing_key]
                 seen[key] = merged
                 seen_dois[doi] = key
@@ -891,7 +950,8 @@ def deduplicate_bib(
                 _absorb(merged_from, origin[key], origin.pop(existing_key))
             else:
                 # Existing entry won
-                print(f"  [DEDUPE-DOI] '{key}' and '{existing_key}' share DOI {doi} - keeping '{existing_key}' ({reason})")
+                out(f"  [DEDUPE-DOI] '{key}' and '{existing_key}' share DOI {doi} - keeping '{existing_key}' ({reason})")
+                events.append(("doi", origin[existing_key], origin[key], reason))
                 seen[existing_key] = merged
                 del seen[key]
                 doi_dupes.append(key)
@@ -904,27 +964,60 @@ def deduplicate_bib(
 
     # Third pass: title-key deduplication (catches the same work with no shared
     # DOI — e.g. after a cleaner stripped DOIs from both copies).
-    title_dupes = dedupe_by_title_key(seen, origin, merged_from, remaps)
+    title_dupes = dedupe_by_title_key(seen, origin, merged_from, remaps,
+                                      events=events, out=out, err=err)
     duplicates.extend(title_dupes)
 
     # Attestation-aware re-stamp of the merged entries (before writing).
     if evidence_report is not None:
-        restamp_merged(seen, origin, merged_from, evidence_report)
+        restamp_merged(seen, origin, merged_from, evidence_report, out=out, err=err)
+
+    # Every input identity -> its survivor's. _absorb keeps merged_from
+    # transitive, so one level per survivor covers every chain.
+    survivor_of: dict[tuple, tuple] = {}
+    for key in seen:
+        me = origin[key]
+        survivor_of[me] = me
+        for member in merged_from.get(me, ()):
+            survivor_of[member] = me
+
+    return DedupeOutcome(
+        comments=comments, seen=seen, origin=origin, merged_from=merged_from,
+        remaps=remaps, duplicates=duplicates, survivor_of=survivor_of,
+        events=events)
+
+
+def render_bib(outcome: DedupeOutcome) -> str:
+    """The output .bib text: every verbatim block, then every survivor, each
+    right-stripped and followed by a blank line."""
+    parts = [comment.rstrip() + '\n\n' for comment in outcome.comments]
+    parts += [entry.rstrip() + '\n\n' for entry in outcome.seen.values()]
+    return ''.join(parts)
+
+
+def deduplicate_bib(
+    input_files: list[Path],
+    output_file: Path,
+    evidence_report: Path | None = None,
+) -> list[str]:
+    """Deduplicate BibTeX entries across files: read each input, run
+    dedupe_entries, write `output_file`, then print the [KEY-REMAP] lines.
+
+    Returns list of duplicate keys that were removed.
+    """
+    # A generator, so each file is read when the core reaches it, as before.
+    chunks = ((bib_file.name, bib_file.read_text(encoding='utf-8'))
+              for bib_file in input_files)
+    outcome = dedupe_entries(chunks, evidence_report=evidence_report)
 
     # Write output
     with output_file.open('w', encoding='utf-8') as f:
-        for comment in comments:
-            f.write(comment.rstrip())
-            f.write('\n\n')
+        f.write(render_bib(outcome))
 
-        for key, entry in seen.items():
-            f.write(entry.rstrip())
-            f.write('\n\n')
-
-    for line in format_key_remaps(remaps):
+    for line in format_key_remaps(outcome.remaps):
         print(line)
 
-    return duplicates
+    return outcome.duplicates
 
 
 def restamp_merged(
@@ -932,6 +1025,9 @@ def restamp_merged(
     origin: dict[str, tuple],
     merged_from: dict[tuple, set],
     report_path: Path,
+    *,
+    out: Callable[[str], None] = print,
+    err: Callable[[str], None] = _print_err,
 ) -> None:
     """Re-stamp every surviving entry's EVIDENCE-* token after dedup.
 
@@ -1034,10 +1130,9 @@ def restamp_merged(
     try:
         report = json.loads(Path(report_path).read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        print(
+        err(
             f"[DEDUPE] warning: evidence report unreadable at {report_path}; "
-            "all entries re-stamp EVIDENCE-NONE",
-            file=sys.stderr,
+            "all entries re-stamp EVIDENCE-NONE"
         )
         report = {}
     if not isinstance(report, dict):
@@ -1173,7 +1268,7 @@ def restamp_merged(
                 claimed, ok, why = _fulltext_check(_blob(c), fields)
                 if claimed and not ok:
                     via = "" if c == me else f" (from {c[0]}:{c[1]})"
-                    print(f"[FULLTEXT-LOST] {key}: {why}{via}")
+                    out(f"[FULLTEXT-LOST] {key}: {why}{via}")
 
 
 def main():

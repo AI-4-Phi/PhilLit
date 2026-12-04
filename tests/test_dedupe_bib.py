@@ -2661,3 +2661,244 @@ def test_a_refused_doi_merge_is_information_for_build():
            "10.1/jiang but title and first author differ: kept both\n  No duplicates found\n")
     res = pipeline_parse.parse_dedupe(0, out, "")
     assert res["status"] == "ok" and res["removed"] == 0
+
+
+# =============================================================================
+# The pure core: dedupe_entries and its survivor map (PL-43 Part 2)
+# =============================================================================
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+_OVERRIDES = FIXTURES_DIR / "pipeline" / "overrides"
+
+# One inline multi-source case that drives every pass and stream: a same-key
+# merge with a year conflict (stderr), a [SUFFIX] conflict (stderr), a DOI
+# merge, a refused DOI merge, a title merge, an intra-entry duplicate field
+# ([WARN]), a verbatim @comment block and a dropped headerless chunk (stderr).
+_CORE_CASE_A = """@comment{ Domain A, with, commas }
+
+@article{smith2020same,
+  author = {Smith, Jane},
+  title = {Same Key Work},
+  year = {2020},
+  year_suffix = {a},
+  keywords = {topic, Medium}
+}
+
+@article{doi2019one,
+  author = {Doe, John},
+  title = {A Work With a DOI},
+  year = {2019},
+  doi = {10.1000/shared},
+  keywords = {topic, Low}
+}
+
+@article{refused2021one,
+  author = {Alpha, Ann},
+  title = {First Work Under One DOI},
+  year = {2021},
+  doi = {10.1000/twoworks},
+  keywords = {topic, High}
+}
+
+@article{title2018one,
+  author = {Roe, Rita},
+  title = {The Title Pass Work},
+  year = {2018},
+  keywords = {topic, Low}
+}
+
+@misc{warn2000dup,
+  title = {An Entry With a Duplicate Field},
+  year = {2000},
+  keywords = {topic, Low},
+  keywords = {again, Low}
+}
+"""
+
+_CORE_CASE_B = """junk without a header
+
+@article{smith2020same,
+  author = {Smith, Jane},
+  title = {Same Key Work},
+  year = {2021},
+  year_suffix = {b},
+  abstract = {A long enough abstract for the same-key copy in source B.},
+  keywords = {topic, High}
+}
+
+@article{doi2019two,
+  author = {Doe, John},
+  title = {A Work With a DOI},
+  year = {2019},
+  doi = {https://doi.org/10.1000/SHARED},
+  abstract = {The DOI copy that carries an abstract, so it wins the DOI pass.},
+  keywords = {topic, Medium}
+}
+
+@article{refused2021two,
+  author = {Beta, Bob},
+  title = {Second Work Entirely Different},
+  year = {2021},
+  doi = {10.1000/twoworks},
+  keywords = {topic, Low}
+}
+
+@article{title2018two,
+  author = {Roe, Rita},
+  title = {The Title Pass Work},
+  year = {2018},
+  journal = {Journal of Title Passes},
+  keywords = {topic, High}
+}
+"""
+
+
+def _core_cases(tmp_path):
+    """(label, [input paths]) for every existing .bib fixture alone, the
+    override domains together, and the inline all-passes case."""
+    cases = [(str(p.relative_to(FIXTURES_DIR)), [p])
+             for p in sorted(FIXTURES_DIR.rglob("*.bib"))]
+    assert len(cases) >= 5
+    cases.append(("overrides together",
+                  sorted(_OVERRIDES.glob("literature-domain-*.bib"))))
+    a = tmp_path / "literature-domain-1.bib"
+    b = tmp_path / "literature-domain-2.bib"
+    a.write_text(_CORE_CASE_A, encoding="utf-8")
+    b.write_text(_CORE_CASE_B, encoding="utf-8")
+    cases.append(("inline all passes", [a, b]))
+    return cases
+
+
+def _expected_cli_streams(outcome, out_lines, err_lines, report):
+    """What main() prints around the core: its own warning first on stderr,
+    the [KEY-REMAP] lines and the summary after the core's stdout."""
+    from dedupe_bib import format_key_remaps
+    stdout = list(out_lines) + format_key_remaps(outcome.remaps)
+    if outcome.duplicates:
+        stdout.append(f"\n  Removed {len(outcome.duplicates)} duplicate entries")
+    else:
+        stdout.append("\n  No duplicates found")
+    stderr = ([] if report is not None else
+              ["[DEDUPE] warning: no --evidence-report; tier tokens not re-stamped"])
+    stderr += list(err_lines)
+    return ("".join(s + "\n" for s in stdout), "".join(s + "\n" for s in stderr))
+
+
+@pytest.mark.parametrize("report_mode", ["none", "unreadable"])
+def test_dedupe_entries_matches_the_cli_bytes_and_lines(tmp_path, report_mode):
+    """The core, with its lines collected through out/err, gives exactly the
+    CLI's output bib and every stdout and stderr line: no line escapes the
+    callbacks (Task 8 runs it dry), and the CLI is the core plus I/O."""
+    from dedupe_bib import dedupe_entries, render_bib
+    for label, inputs in _core_cases(tmp_path):
+        report = None
+        if report_mode == "unreadable":
+            report = tmp_path / "intermediate_files" / "json" / "evidence_report.json"
+        cli_out = tmp_path / "cli.bib"
+        argv = [sys.executable, str(SCRIPT_PATH), str(cli_out)] + [str(p) for p in inputs]
+        if report is not None:
+            argv += ["--evidence-report", str(report)]
+        proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
+        assert proc.returncode == 0, (label, proc.stderr)
+
+        out_lines, err_lines = [], []
+        outcome = dedupe_entries(
+            [(p.name, p.read_text(encoding="utf-8")) for p in inputs],
+            evidence_report=report, out=out_lines.append, err=err_lines.append)
+        want_out, want_err = _expected_cli_streams(outcome, out_lines, err_lines, report)
+
+        assert render_bib(outcome) == cli_out.read_text(encoding="utf-8"), label
+        assert want_out == proc.stdout, label
+        assert want_err == proc.stderr, label
+
+
+def test_the_inline_core_case_reaches_every_pass_and_both_streams(tmp_path):
+    """Guard for the test above: its inline case really drives every pass,
+    a refusal and stderr, so byte equality there is not vacuous."""
+    from dedupe_bib import dedupe_entries
+    a = tmp_path / "literature-domain-1.bib"
+    b = tmp_path / "literature-domain-2.bib"
+    a.write_text(_CORE_CASE_A, encoding="utf-8")
+    b.write_text(_CORE_CASE_B, encoding="utf-8")
+    out_lines, err_lines = [], []
+    outcome = dedupe_entries([(a.name, _CORE_CASE_A), (b.name, _CORE_CASE_B)],
+                             out=out_lines.append, err=err_lines.append)
+    assert {e[0] for e in outcome.events} == {"key", "doi", "title"}
+    text = "\n".join(out_lines)
+    assert "[DEDUPE-DOI-REFUSED]" in text and "[WARN]" in text
+    errs = "\n".join(err_lines)
+    assert "year conflict" in errs and "[SUFFIX] conflict" in errs
+    assert "dropped a chunk" in errs
+    assert len(outcome.comments) == 1
+
+
+def _core_entry(key, *, doi=None, importance, abstract):
+    lines = [f"@article{{{key},", "  author = {Noller, Jakob},",
+             "  title = {Extended Judgment},", "  year = {2026},"]
+    if doi:
+        lines.append(f"  doi = {{{doi}}},")
+    lines.append(f"  abstract = {{{abstract}}},")
+    lines.append(f"  keywords = {{topic, {importance}}}")
+    return "\n".join(lines) + "\n}\n"
+
+
+def test_survivor_map_after_doi_then_title_merge_with_a_tie():
+    """A and B share a DOI and B wins on importance; C, first in order and
+    without a DOI, then ties with B in the title pass and keeps its place.
+    The chain A -> B -> C resolves transitively: every member maps to C, and
+    the surviving text is C's own (the abstracts differ)."""
+    from dedupe_bib import dedupe_entries
+    abs_a = "Abstract of copy A, long enough to count as an abstract."
+    abs_b = "Abstract of copy B, long enough to count as an abstract."
+    abs_c = "Abstract of copy C, long enough to count as an abstract."
+    chunks = [
+        ("c.bib", _core_entry("noller2026c", importance="High", abstract=abs_c)),
+        ("a.bib", _core_entry("noller2026a", doi="10.1/x", importance="Medium", abstract=abs_a)),
+        ("b.bib", _core_entry("noller2026b", doi="10.1/x", importance="High", abstract=abs_b)),
+    ]
+    lines = []
+    outcome = dedupe_entries(chunks, out=lines.append, err=lines.append)
+    A, B, C = ("a.bib", "noller2026a"), ("b.bib", "noller2026b"), ("c.bib", "noller2026c")
+    assert outcome.survivor_of == {A: C, B: C, C: C}
+    assert outcome.events == [
+        ("doi", B, A, "upgraded importance to High"),
+        ("title", C, B, "kept existing (High)"),
+    ]
+    assert list(outcome.seen) == ["noller2026c"]
+    assert abs_c in outcome.seen["noller2026c"]
+    assert abs_a not in outcome.seen["noller2026c"] and abs_b not in outcome.seen["noller2026c"]
+    assert outcome.remaps == {"noller2026a": "noller2026b", "noller2026b": "noller2026c"}
+    assert outcome.duplicates == ["noller2026a", "noller2026b"]
+
+
+def test_survivor_map_follows_a_same_key_winner_into_later_passes():
+    """The same-key pass can hand the key to the INCOMING copy; the map and
+    the event name that copy, and a later DOI merge carries both copies on."""
+    from dedupe_bib import dedupe_entries
+    first = _core_entry("k1", doi="10.1/y", importance="Low", abstract="x")
+    second = _core_entry("k1", doi="10.1/y", importance="Low",
+                         abstract="An abstract long enough for the incoming copy to win.")
+    third = _core_entry("k2", doi="10.1/y", importance="High",
+                        abstract="The highest-importance copy, carrying its own abstract.")
+    lines = []
+    outcome = dedupe_entries(
+        [("a.bib", first), ("b.bib", second), ("c.bib", third)],
+        out=lines.append, err=lines.append)
+    A1, B1, C2 = ("a.bib", "k1"), ("b.bib", "k1"), ("c.bib", "k2")
+    assert outcome.events[0] == ("key", B1, A1, "preferred entry with abstract")
+    assert outcome.events[1][:3] == ("doi", C2, B1)
+    assert outcome.survivor_of == {A1: C2, B1: C2, C2: C2}
+
+
+def test_dedupe_entries_prints_nothing_by_itself(tmp_path, capsys):
+    """Run dry with collecting callbacks, the core writes no file and no
+    line reaches the real streams."""
+    from dedupe_bib import dedupe_entries
+    before = sorted(tmp_path.iterdir())
+    sink = []
+    dedupe_entries([("a.bib", _CORE_CASE_A), ("b.bib", _CORE_CASE_B)],
+                   evidence_report=tmp_path / "missing.json",
+                   out=sink.append, err=sink.append)
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+    assert sink and sorted(tmp_path.iterdir()) == before
