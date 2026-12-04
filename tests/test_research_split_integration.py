@@ -3,6 +3,7 @@
 subprocesses; Verify's lookups, enrichment's lookups and the barrier's
 network passes are faked. No network."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -450,3 +451,288 @@ def test_a_review_without_legacy_records_keeps_its_outline(tmp_path, monkeypatch
     ctx.store.write_record("outline", inputs={}, outputs={}, result={"step_status": "ok"})
     assert st.step_bib(ctx, 1)["status"] == "ok"
     assert ctx.store.read_record("outline") is not None
+
+
+# ============================================ shared entries (PL-43 Part 2)
+#
+# Merge -> v2 annotations and Describe's index (written here) -> the shared
+# build through `pipeline_steps._bib_pass` (the real enrichment with faked
+# lookups, the real cleaner) -> the barrier (faked network) -> the real
+# dedupe. The builder is not wired into the step yet (Task 9).
+
+import pipeline_parse  # noqa: E402
+import research_bib as rb  # noqa: E402
+import research_describe as rd  # noqa: E402
+import research_merge as rm  # noqa: E402
+from bib_build import _NEWLINE_RUN_RE  # noqa: E402
+
+OVERVIEW = {"DOMAIN_OVERVIEW": "Overview.", "KEY_POSITIONS": "- A: b.",
+            "NOTABLE_GAPS": "Gaps.", "SYNTHESIS_GUIDANCE": "Guide.",
+            "RELEVANCE_TO_PROJECT": "Relevant."}
+NAMES = {1: "Free will", 2: "Moral luck"}
+
+
+class SharedRunner(Runner):
+    """Runner with enrichment's abstract per domain (`abstracts`: domain ->
+    DOIs it resolves) and, for `clean-2` only, an extra first json dir
+    (`contra`): a CrossRef record that cleaner alone sees."""
+
+    def __init__(self, workspace, monkeypatch, *, abstracts=None, contra=None):
+        super().__init__(workspace, monkeypatch)
+        self.abstracts = abstracts if abstracts is not None else {1: {FRANKFURT_DOI},
+                                                                  2: {FRANKFURT_DOI}}
+        self.contra = contra
+        self.step = ""
+        monkeypatch.setattr(eb, "resolve_abstract_for_entry", self._resolve)
+
+    def _resolve(self, entry, *a, **k):
+        n = int(self.step.split("-")[1])
+        doi = entry["fields"].get("doi")
+        return (ABSTRACT, "s2") if doi in self.abstracts.get(n, set()) else (None, None)
+
+    def __call__(self, step, argv):
+        self.step = step
+        if step == "clean-2" and self.contra is not None:
+            argv = [argv[0], argv[1], str(self.contra), *argv[2:]]
+        return super().__call__(step, argv)
+
+
+def _annotate_v2(w, n, drop=()):
+    sl = json.loads((w / rm.slice_rel(n)).read_text(encoding="utf-8"))
+    works = []
+    for rec in sl["records"]:
+        if rec["key"] in drop:
+            works.append({"key": rec["key"], "decision": "drop", "reason": "off topic"})
+            continue
+        works.append({"key": rec["key"], "decision": "keep", "reason": "on topic",
+                      "relevance": f"Relevance of {rec['key']} to domain {n}.",
+                      "position": f"Position of {rec['key']} in domain {n}.",
+                      "importance": "High", "tags": [f"tag-{n}"],
+                      "basis_sha256": rec["abstract_sha256"] or rec["capture_sha256"]})
+    ann = {"version": 2, "domain": n, "works": works, "overview": OVERVIEW}
+    wj(w, rb.annotations_rel(n), ann)
+    return ann
+
+
+def _describe_all(w, anns):
+    """One index entry per needed id: what Describe accepts."""
+    works = json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))
+    load = rb._json_loader(w)
+    for cid, work in rd.needed(works, anns, load_capture=load).items():
+        web = work.get("web") is not None
+        wj(w, rd.index_rel(cid), {
+            "version": rd.INDEX_VERSION, "id": cid, "abstained": False,
+            "note": f"Described: {work['fields']['title']}.",
+            "web_span": [SPAN] if web else [], "fill": {},
+            "basis_sha256": work["capture_sha256"] if web else work["abstract_sha256"],
+            "batch": 1, "attempt": "a1", "manifest_sha256": "0" * 64})
+    return works
+
+
+def _shared_bibs(ctx, n_domains=2, drop=None):
+    """Merge, annotate, describe, and build every domain's shared bib
+    through the bib step's write-enrich-clean pass, in domain order."""
+    w = ctx.workdir
+    rm.write_merge(w, n_domains)
+    anns = {n: _annotate_v2(w, n, (drop or {}).get(n, ())) for n in range(1, n_domains + 1)}
+    works = _describe_all(w, anns)
+    builds, cleans = {}, {}
+    for n in range(1, n_domains + 1):
+        built = rb.build_shared_bib(w, n)
+        assert built.inputs == rb.bib_inputs_shared(w, n)
+        _enrich, clean, errs = st._bib_pass(ctx, n, built, set(), [])
+        assert errs == [], errs
+        builds[n], cleans[n] = built, clean
+    return works, anns, builds, cleans
+
+
+def _build_dedupe(ctx):
+    """Build's dedupe over the post-barrier domain bibs: (merged entries by
+    key, the parsed result)."""
+    w = ctx.workdir
+    merged = w / "literature-all.bib"
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "dedupe_bib.py"), str(merged), "--evidence-report",
+         str(w / J / "evidence_report.json"),
+         str(w / "literature-domain-1.bib"), str(w / "literature-domain-2.bib")],
+        cwd=str(w), capture_output=True, text=True)
+    parsed = pipeline_parse.parse_dedupe(proc.returncode, proc.stdout, proc.stderr)
+    assert parsed["status"] == "ok", proc.stdout + proc.stderr
+    return {e["key"]: e["fields"] for e in st.read_bib_entries(merged)}, parsed, proc.stdout
+
+
+def _entry(w, n, key):
+    return next(e["fields"] for e in st.read_bib_entries(w / f"literature-domain-{n}.bib")
+                if e["key"] == key)
+
+
+def _flat(note):
+    return _NEWLINE_RUN_RE.sub(" ", note).strip()
+
+
+def _verified_review(tmp_path, monkeypatch, **runner):
+    """The module's two Verify'd domains (Frankfurt in both), before any bib."""
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / "topic"
+    (w / J).mkdir(parents=True)
+    wj(w, f"{P}/plan.json", {"domains": [
+        {"n": n, "name": NAMES[n], "focus": "f", "key_questions": []} for n in (1, 2)]})
+    cap = fetch_web.build_record_from_response(URL, URL, 200, "text/html", HTML)
+    wj(w, f"{R}/captures-1/luck.json", cap)
+    s2f = f"{J}/s2_1_main.json"
+    _find(w, 1, [{"file": s2f, "record": "P1", "stage": "s2", "why": "x"},
+                 {"stage": "web", "url": URL, "capture": "luck.json", "why": "x"}],
+          ["Semantic Scholar"])
+    _find(w, 2, [{"file": f"{J}/s2_2_main.json", "record": "P1", "stage": "s2", "why": "x"},
+                 {"file": f"{J}/s2_2_main.json", "record": "P2", "stage": "s2", "why": "x"}],
+          ["Semantic Scholar", "CrossRef"])
+    fake = lookups()
+    for n in (1, 2):
+        assert rv.verify_domain(w, n, until=None, lookups=fake)["status"] == "ok"
+    return st.Ctx(workdir=w, workspace=ws, name="topic", store=ps.Store(w), scripts=SCRIPTS,
+                  run=SharedRunner(ws, monkeypatch, **runner))
+
+
+@pytest.mark.parametrize("case", ["symmetric", "asymmetric_abstract_and_pages_strip"])
+def test_shared_work_keeps_the_whole_note(tmp_path, monkeypatch, case):
+    runner = {}
+    if case != "symmetric":
+        contra = tmp_path / "contra"
+        frank = cr("Freedom of the Will and the Concept of a Person", 1971,
+                   family="Frankfurt", given="Harry G.", doi=FRANKFURT_DOI,
+                   container="The Journal of Philosophy")
+        frank.update(volume="68", issue="1", page="5-21")
+        wj(contra, "crossref_frankfurt.json", {"status": "success", "source": "crossref",
+                                               "query": FRANKFURT_DOI, "results": [frank],
+                                               "count": 1, "errors": []})
+        runner = {"abstracts": {1: {FRANKFURT_DOI}}, "contra": contra}
+    ctx = _verified_review(tmp_path, monkeypatch, **runner)
+    w = ctx.workdir
+    works, anns, builds, cleans = _shared_bibs(ctx)
+    work = next(x for x in works["works"] if x["fields"].get("doi") == FRANKFURT_DOI)
+    key = work["key"]
+    assert {m["domain"] for m in work["members"]} == {1, 2}
+    e1, e2 = _entry(w, 1, key), _entry(w, 2, key)
+    if case == "symmetric":
+        assert ("abstract" in e1) and ("abstract" in e2) and e1["pages"] == e2["pages"]
+    else:                               # the asymmetry happened before the note is asserted
+        assert "abstract" in e1 and "abstract" not in e2
+        assert e1["pages"] == "5-20" and "pages" not in e2
+        assert "pages=5-20" in cleans[2]["summary"]["cleaned_entries"][key]
+    parts = [(n, NAMES[n], next(a for a in anns[n]["works"] if a["key"] == "frankfurt1971freedom"))
+             for n in (1, 2)]
+    whole = _flat(rb.note_text(f"Described: {work['fields']['title']}.", parts))
+    assert e1["note"] == e2["note"] == whole
+    assert "Domain 1 (Free will)" in whole and "Domain 2 (Moral luck)" in whole
+    report = _barrier(ctx, monkeypatch)
+    assert report["status"] == "complete", report.get("degraded_by") or report
+    merged, parsed, _out = _build_dedupe(ctx)
+    assert merged[key]["note"] == whole
+    assert parsed["key_remaps"] == []
+    if case != "symmetric":            # Build kept the copy with the abstract
+        assert "abstract" in merged[key]
+
+
+ABS_A = ("Jones argues that luck in outcomes leaves agency intact, because agency is "
+         "a matter of the control an agent exercises over the shape of her choices.")
+ABS_B = ("A second abstract under the same title, which the metadata of another "
+         "record attaches to a different DOI, as the search sources reported it.")
+
+
+def _record(n, key, fields, *, abstract, raw=None):
+    return {"key": key, "outcome": "matched", "detail": "", "entry_type": "article",
+            "fields": fields, "field_sources": {k: "crossref" for k in fields},
+            "abstract": abstract,
+            "abstract_sha256": hashlib.sha256(abstract.encode("utf-8")).hexdigest(),
+            "abstract_source": "s2", "capture_sha256": None, "pointers": [],
+            "web": None, "raw": raw or {}}
+
+
+def _handmade(tmp_path, monkeypatch, records, crossref, **runner):
+    """Two domains from hand-written verified files. `crossref`: {(n, local):
+    CrossRef record} written as Verify's raw file of that record."""
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / "topic"
+    (w / J).mkdir(parents=True)
+    wj(w, f"{P}/plan.json", {"domains": [
+        {"n": n, "name": NAMES[n], "focus": "f", "key_questions": []} for n in (1, 2)]})
+    for n in (1, 2):
+        recs = []
+        for rec in records[n]:
+            cr_rec = crossref.get((n, rec["key"]))
+            if cr_rec is not None:
+                rel = f"{R}/raw-{n}/{rec['key']}-crossref.json"
+                wj(w, rel, {"status": "success", "source": "crossref", "query": cr_rec["doi"],
+                            "results": [cr_rec], "count": 1, "errors": []})
+                rec = {**rec, "raw": {"crossref": rel}}
+            recs.append(rec)
+        wj(w, rv.verified_rel(n), {"version": 1, "domain": n, "records": recs, "drops": []})
+        wj(w, f"{R}/slugs-{n}.json", {"sep_entries": [], "iep_entries": []})
+        wj(w, f"{P}/reports/find-{n}.json", {
+            "candidates_path": f"{R}/candidates-{n}.json", "sources": 1,
+            "source_issues": [], "gaps": [], "listed_per_search": {},
+            "search_date": "2026-11-30", "search_sources": ["CrossRef"]})
+    return st.Ctx(workdir=w, workspace=ws, name="topic", store=ps.Store(w), scripts=SCRIPTS,
+                  run=SharedRunner(ws, monkeypatch, **runner))
+
+
+LUCK = {"author": "Jones, Bob", "title": "Luck and Agency", "journal": "Ratio",
+        "year": "2010"}
+
+
+def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
+    doi_a, doi_b = "10.1111/rati.1", "10.1111/rati.2"
+    a = _record(1, "jones2010luck", {**LUCK, "doi": doi_a}, abstract=ABS_A)
+    b = _record(2, "jones2010luck", {**LUCK, "doi": doi_b}, abstract=ABS_B)
+    ctx = _handmade(tmp_path, monkeypatch, {1: [a], 2: [b]},
+                    {(1, "jones2010luck"): cr("Luck and Agency", 2010, family="Jones",
+                                              given="Bob", doi=doi_a, container="Ratio")},
+                    abstracts={1: {doi_a}, 2: {doi_a}})
+    w = ctx.workdir
+    works, anns, builds, cleans = _shared_bibs(ctx)
+    # Merge kept the two apart (their DOIs differ) and gave both a suffixed key.
+    key_a = next(x["key"] for x in works["works"] if x["fields"]["doi"] == doi_a)
+    key_b = next(x["key"] for x in works["works"] if x["fields"]["doi"] == doi_b)
+    assert key_a != key_b and key_a.startswith("jones2010luck") \
+        and key_b.startswith("jones2010luck")
+    # The cleaner stripped B's DOI after Merge (A's CrossRef record contradicts it).
+    eb_ = _entry(w, 2, key_b)
+    assert "doi" not in eb_ and f"doi={doi_b}" in cleans[2]["summary"]["cleaned_entries"][key_b]
+    note_a, note_b = _entry(w, 1, key_a)["note"], eb_["note"]
+    assert note_a != note_b
+    report = _barrier(ctx, monkeypatch)
+    assert report["status"] == "complete", report.get("degraded_by") or report
+    merged, parsed, out = _build_dedupe(ctx)
+    # Build's title pass joined them: the remap names the loser, the
+    # survivor (the copy with the abstract) keeps its own note, and the
+    # loser's note is gone from the merged bib.
+    assert parsed["key_remaps"] == [(key_b, key_a)]
+    assert key_b not in merged and merged[key_a]["note"] == note_a
+    assert all(note_b != f.get("note") for f in merged.values())
+    # TODO(Task 8, ruling R7b): assert the reconciled links -- `outline_links`
+    # drops or re-keys a link that this remap touches. Task 8 builds links.
+
+
+def test_noller_pair_reaches_build_as_two_entries(tmp_path, monkeypatch):
+    noller = {"author": "Noller, Jörg", "journal": "Synthese", "year": "2026"}
+    ej, ev = "10.1007/s11229-026-0001", "10.1007/s11229-026-0002"
+    a = _record(1, "noller2026extended", {**noller, "title": "Extended Judgment", "doi": ej},
+                abstract=ABS_A)
+    b = _record(2, "noller2026extended", {**noller, "title": "Extended Virtues", "doi": ev},
+                abstract=ABS_B)
+    crs = {(1, "noller2026extended"): cr("Extended Judgment", 2026, family="Noller",
+                                         given="Jörg", doi=ej, container="Synthese"),
+           (2, "noller2026extended"): cr("Extended Virtues", 2026, family="Noller",
+                                         given="Jörg", doi=ev, container="Synthese")}
+    ctx = _handmade(tmp_path, monkeypatch, {1: [a], 2: [b]}, crs,
+                    abstracts={1: {ej, ev}, 2: {ej, ev}})
+    works, _anns, builds, _cleans = _shared_bibs(ctx)
+    keys = sorted(x["key"] for x in works["works"])
+    assert len(keys) == 2 and all(k.startswith("noller2026extended") and k != "noller2026extended"
+                                  for k in keys)
+    assert sorted([*builds[1].final_keys.values(), *builds[2].final_keys.values()]) == keys
+    report = _barrier(ctx, monkeypatch)
+    assert report["status"] == "complete", report.get("degraded_by") or report
+    merged, parsed, out = _build_dedupe(ctx)
+    assert sorted(merged) == keys
+    assert parsed["key_remaps"] == [] and "DEDUPE-KEY-REFUSED" not in out

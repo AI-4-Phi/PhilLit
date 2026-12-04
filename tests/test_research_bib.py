@@ -741,3 +741,379 @@ def test_an_entry_whose_names_do_not_parse_is_a_drop_not_a_crash(workdir, monkey
     result = ctx.store.read_record("bib-1")["result"]
     assert [d["reason"].split(":")[0] for d in result["drops"]] == ["entry fails validation"]
     assert result["entries"] == 1
+
+
+# =================================================== shared entries (PL-43 Part 2)
+
+import bib_fields  # noqa: E402
+import research_describe as rd  # noqa: E402
+import research_merge as rm  # noqa: E402
+from pybtex.database import parse_string  # noqa: E402
+
+DESC = "The work argues that persons are those who have second-order volitions."
+SMITH = {"author": "Smith, Anna", "title": "Moral Luck Revisited", "journal": "Mind",
+         "year": "2005"}
+
+
+def _loader(w):
+    def load(rel):
+        try:
+            return json.loads((w / rel).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+    return load
+
+
+def index_entry(w, cid, work, **over):
+    entry = {"version": rd.INDEX_VERSION, "id": cid, "abstained": False, "note": DESC,
+             "web_span": [SPAN] if work.get("web") else [], "fill": {},
+             "basis_sha256": work["capture_sha256"] if work.get("web")
+             else work["abstract_sha256"],
+             "batch": 1, "attempt": "a1", "manifest_sha256": "0" * 64}
+    entry.update(over)
+    if entry["abstained"]:
+        entry["note"] = None
+    wj(w, rd.index_rel(cid), entry)
+
+
+def one_plan(w, ndom):
+    names = ["Free will", "Moral luck"]
+    wj(w, f"{P}/plan.json", {"domains": [{"n": i, "name": names[i - 1], "focus": "f",
+                                          "key_questions": []} for i in range(1, ndom + 1)]})
+
+
+def merge_and_annotate(w, records, decisions=None, *, describe=None, edit_works=None):
+    """Verified files from `records` ({n: [record]}), Merge, v2 annotations
+    (every record kept with per-domain texts unless `decisions` says
+    otherwise: {n: {local: overrides | "drop"}}) and one index entry per
+    needed id (`describe(work) -> overrides | None`; None writes none)."""
+    decisions = decisions or {}
+    ndom = max(records)
+    one_plan(w, ndom)
+    for n in range(1, ndom + 1):
+        domain(w, n, records.get(n, []), [])
+    rm.write_merge(w, ndom)
+    if edit_works:
+        works = json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))
+        edit_works(works)
+        wj(w, rm.WORKS_REL, works)
+    anns = {}
+    for n in range(1, ndom + 1):
+        sl = json.loads((w / rm.slice_rel(n)).read_text(encoding="utf-8"))
+        works = []
+        for rec in sl["records"]:
+            d = (decisions.get(n) or {}).get(rec["key"], {})
+            if d == "drop":
+                works.append({"key": rec["key"], "decision": "drop", "reason": "off topic"})
+                continue
+            work = {"key": rec["key"], "decision": "keep", "reason": "relevant",
+                    "relevance": f"Relevant to domain {n}.",
+                    "position": f"Position in domain {n}.", "importance": "High",
+                    "tags": ["free-will"],
+                    "basis_sha256": rec["abstract_sha256"] or rec["capture_sha256"]}
+            work.update(d)
+            works.append(work)
+        anns[n] = {"version": 2, "domain": n, "works": works, "overview": overview()}
+        wj(w, rb.annotations_rel(n), anns[n])
+    works = json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))
+    for cid, work in rd.needed(works, anns, load_capture=_loader(w)).items():
+        over = describe(work) if describe else {}
+        if over is not None:
+            index_entry(w, cid, work, **over)
+    return works
+
+
+def build(w, n, **kw):
+    """build_shared_bib, asserting its inputs are exactly what
+    bib_inputs_shared lists (the step hashes one against the other)."""
+    built = rb.build_shared_bib(w, n, **kw)
+    assert built.inputs == rb.bib_inputs_shared(w, n)
+    return built
+
+
+def chunk(text, key):
+    for c in split_entries(text):
+        if c.lstrip().startswith("@") and not research_notes.is_comment_block(c) \
+                and c.split("{", 1)[1].split(",", 1)[0].strip() == key:
+            return c.strip()
+    raise KeyError(key)
+
+
+def work_key(works, title):
+    return next(x["key"] for x in works["works"] if x["fields"].get("title") == title)
+
+
+FRANK_TITLE = "Freedom of the Will and the Concept of a Person"
+
+
+def _frank_both(w, **kw):
+    return merge_and_annotate(w, {
+        1: [api_record(w, 1, "frankfurt1971freedom")],
+        2: [api_record(w, 2, "frankfurt1971freedom"),
+            api_record(w, 2, "smith2005moral", fields=dict(SMITH), abstract=None)]}, **kw)
+
+
+def test_shared_entry_text_identical_in_both_bibs(workdir):
+    works = _frank_both(workdir)
+    key = work_key(works, FRANK_TITLE)
+    b1, b2 = build(workdir, 1), build(workdir, 2)
+    assert b1.final_keys == {"frankfurt1971freedom": key}
+    assert b2.final_keys["frankfurt1971freedom"] == key
+    assert chunk(b1.text, key) == chunk(b2.text, key)
+    fields = bib_fields.parse_entry_fields(chunk(b1.text, key))
+    assert fields["note"].startswith(DESC + " Domain 1 (Free will): RELEVANCE: ")
+    assert "Domain 2 (Moral luck): RELEVANCE: Relevant to domain 2." in fields["note"]
+
+
+def test_importance_highest_tags_union(workdir):
+    works = _frank_both(workdir, decisions={
+        1: {"frankfurt1971freedom": {"importance": "Low", "tags": ["luck", "free-will"]}},
+        2: {"frankfurt1971freedom": {"importance": "Medium", "tags": ["free-will", "agency"]}}})
+    key = work_key(works, FRANK_TITLE)
+    for n in (1, 2):
+        fields = bib_fields.parse_entry_fields(chunk(build(workdir, n).text, key))
+        assert fields["keywords"] == "luck, free-will, agency, Medium"
+
+
+@pytest.mark.parametrize("first", ["keep", "drop"])
+def test_two_members_of_one_domain_give_one_entry(workdir, first):
+    other = dict(api_record(workdir, 1, "frankfurt1971freedomb"))
+    decisions = {1: {"frankfurt1971freedom": {"importance": "Low", "tags": ["a"],
+                                              "relevance": "First relevance."},
+                     "frankfurt1971freedomb": {"importance": "High", "tags": ["b"],
+                                               "relevance": "Second relevance."}}}
+    if first == "drop":
+        decisions[1]["frankfurt1971freedom"] = "drop"
+    works = merge_and_annotate(workdir, {
+        1: [api_record(workdir, 1, "frankfurt1971freedom"), other]}, decisions)
+    [work] = works["works"]
+    assert len(work["members"]) == 2
+    built = build(workdir, 1)
+    rep = "frankfurt1971freedom" if first == "keep" else "frankfurt1971freedomb"
+    assert built.final_keys == {rep: work["key"]}
+    other_local = ({"frankfurt1971freedom", "frankfurt1971freedomb"} - {rep}).pop()
+    assert built.aliases == {other_local: work["key"]}
+    assert built.drops == []          # a member of a kept work is no drop
+    fields = bib_fields.parse_entry_fields(chunk(built.text, work["key"]))
+    if first == "keep":
+        assert "RELEVANCE: First relevance." in fields["note"]
+        assert fields["keywords"] == "a, b, High"
+    else:
+        assert "RELEVANCE: Second relevance." in fields["note"]
+        assert fields["keywords"] == "b, High"
+    assert [k["key"] for k in built.kept] == [work["key"]]
+
+
+def test_single_domain_note_layout(workdir):
+    works = _frank_both(workdir, decisions={2: {"frankfurt1971freedom": "drop"}})
+    key = work_key(works, FRANK_TITLE)
+    want = (f"CORE ARGUMENT: {DESC}\nRELEVANCE: Relevant to domain 1.\n"
+            "POSITION: Position in domain 1.")
+    assert rb.note_text(DESC, [(1, "Free will", {"relevance": "Relevant to domain 1.",
+                                                 "position": "Position in domain 1."})]) == want
+    b1, b2 = build(workdir, 1), build(workdir, 2)
+    note = bib_fields.parse_entry_fields(chunk(b1.text, key))["note"]
+    assert note == want.replace("\n", " ")
+    assert key not in b2.final_keys.values()
+    assert {"key": "frankfurt1971freedom", "stage": "annotate", "reason": "off topic"}.items() \
+        <= b2.drops[0].items()
+
+
+def test_shared_note_layout(workdir):
+    parts = [(2, "Moral luck", {"relevance": "r2", "position": "p2"}),
+             (1, "Free will", {"relevance": "r1", "position": "p1"})]
+    assert rb.note_text("W.", parts) == (
+        "W.\n\nDomain 1 (Free will):\nRELEVANCE: r1\nPOSITION: p1"
+        "\n\nDomain 2 (Moral luck):\nRELEVANCE: r2\nPOSITION: p2")
+    works = _frank_both(workdir)
+    key = work_key(works, FRANK_TITLE)
+    note = bib_fields.parse_entry_fields(chunk(build(workdir, 2).text, key))["note"]
+    assert note == (f"{DESC} Domain 1 (Free will): RELEVANCE: Relevant to domain 1. "
+                    "POSITION: Position in domain 1. Domain 2 (Moral luck): RELEVANCE: "
+                    "Relevant to domain 2. POSITION: Position in domain 2.")
+
+
+def test_fixed_work_parts_without_text_or_argument(workdir):
+    works = _frank_both(workdir, describe=lambda work: {"abstained": True})
+    built = build(workdir, 2)
+    frank = bib_fields.parse_entry_fields(chunk(built.text, work_key(works, FRANK_TITLE)))
+    smith = bib_fields.parse_entry_fields(chunk(built.text, "smith2005moral"))
+    assert frank["note"].startswith(rd.NO_ARGUMENT_WORK_PART + " Domain 1")
+    assert smith["note"] == f"CORE ARGUMENT: {rd.NO_TEXT_WORK_PART} RELEVANCE: " \
+                            "Relevant to domain 2. POSITION: Position in domain 2."
+    kept = {k["key"]: k for k in built.kept}
+    assert kept["smith2005moral"]["basis_sha256"] is None
+    assert kept[work_key(works, FRANK_TITLE)]["basis_sha256"] == sha(ABSTRACT)
+
+
+def test_a_missing_description_fails_closed(workdir):
+    works = _frank_both(workdir, describe=lambda work: None)
+    with pytest.raises(rb.BibStepError, match=work_key(works, FRANK_TITLE)):
+        rb.build_shared_bib(workdir, 1)
+
+
+def _web_both(w, meta, *, describe=None, text=PAGE):
+    """One web work held by both domains (works.json joined by hand: Merge
+    never groups a web work missing a title, year or author)."""
+    recs = {n: [web_record(w, n, meta=meta, text=text)] for n in (1, 2)}
+
+    def join(works):
+        a, b = works["works"]
+        a["members"] = sorted(a["members"] + b["members"],
+                              key=lambda m: (m["domain"], m["local"]))
+        works["works"] = [a]
+    return merge_and_annotate(w, recs, describe=describe, edit_works=join)
+
+
+@pytest.mark.parametrize("fill", [
+    {"authors": ["John Roe"]},                                  # misleading
+    {"authors": ["Jane Moral"]},                                # assembled from fragments
+    {"authors": ["Jane Do\\'e"]},                               # a LaTeX escape
+    {"authors": ["Ｊane Ｄoe"]},                        # compatibility forms
+    {"authors": ["Jane \n  Doe"]},                              # whitespace
+], ids=["misleading", "fragments", "latex", "nfkc", "whitespace"])
+def test_fills_delegate_to_web_entry(workdir, fill):
+    meta = {"title": "Luck and the Problem of Moral Responsibility", "authors": [],
+            "date": "2021-03-03"}
+    works = _web_both(workdir, meta, describe=lambda work: {"fill": fill})
+    [work] = works["works"]
+    capture = json.loads((workdir / work["web"]["capture_path"]).read_text(encoding="utf-8"))
+    want, why = rb._web_entry({"web": work["web"]}, {"fill": fill}, capture)
+    b1, b2 = build(workdir, 1), build(workdir, 2)
+    strip = [{k: v for k, v in d.items() if k not in ("key", "pointers")}
+             for d in (b1.drops + b2.drops)]
+    if want is None:
+        assert strip == [{"stage": "bib", **why}] * 2
+        assert b1.final_keys == b2.final_keys == {}
+    elif b1.final_keys:
+        assert chunk(b1.text, work["key"]) == chunk(b2.text, work["key"])
+        fields = bib_fields.parse_entry_fields(chunk(b1.text, work["key"]))
+        assert fields["author"] == want["author"]
+    else:
+        assert strip[0] == strip[1] and strip[0]["reason"].startswith("entry fails validation")
+
+
+def test_web_without_verbatim_text_kept_with_no_fill_span_or_claim(workdir):
+    rec = web_record(workdir, 1)
+    cap_rel = f"{R}/captures-1/cap1.json"
+    cap = json.loads((workdir / cap_rel).read_text(encoding="utf-8"))
+    cap.update(provenance="agent", fetched_with="WebFetch")
+    wj(workdir, cap_rel, cap)
+    rec["capture_sha256"] = ps.sha256_file(workdir / cap_rel)
+    works = merge_and_annotate(workdir, {1: [rec]})
+    [work] = works["works"]
+    assert work["content_id"] is None
+    assert not (workdir / rd.DESCRIBE_DIR).exists()
+    built = build(workdir, 1)
+    fields = bib_fields.parse_entry_fields(chunk(built.text, work["key"]))
+    assert "web_span" not in fields
+    assert fields["note"].startswith(f"CORE ARGUMENT: {rd.NO_TEXT_WORK_PART} RELEVANCE:")
+    assert fields["title"] == "Luck and the Problem of Moral Responsibility"
+    assert built.kept[0]["basis_sha256"] is None and built.kept[0]["web"] is True
+
+
+EVIL = "a {b} title = {x} @article{evil, title = {y}} @comment{z} done"
+
+
+def test_round_trip_cannot_inject_a_field_or_entry(workdir):
+    a = api_record(workdir, 1, "frankfurt1971freedom")
+    one_plan(workdir, 1)
+    domain(workdir, 1, [a], [])
+    rm.write_merge(workdir, 1)
+    sl = json.loads((workdir / rm.slice_rel(1)).read_text(encoding="utf-8"))
+    base = {"key": "frankfurt1971freedom", "decision": "keep", "reason": "r",
+            "relevance": "ok", "position": "ok", "importance": "High", "tags": ["t"],
+            "basis_sha256": sha(ABSTRACT)}
+    ann = {"version": 2, "domain": 1, "works": [base], "overview": overview()}
+    assert rb.validate_domain_annotations(ann, sl) == []
+    refused = [("relevance", "a } b"), ("position", "{"), ("tags", ["x}"]),
+               ("tags", ["a,b"]), ("relevance", "CORE ARGUMENT: x"),
+               ("position", "fine\nRELEVANCE: x"), ("relevance", "x\r  POSITION: y"),
+               ("relevance", "x\n DOMAIN OVERVIEW (A): y")]
+    for name, value in refused:
+        bad = {**ann, "works": [{**base, name: value}]}
+        assert rb.validate_domain_annotations(bad, sl), (name, value)
+    for ok in ("SEP entries are thin here.", "As NASA puts it: fine.", "x\n" + EVIL):
+        good = {**ann, "works": [{**base, "relevance": ok}]}
+        assert rb.validate_domain_annotations(good, sl) == [], ok
+    evil = {**base, "relevance": "r\n" + EVIL, "position": EVIL + "\np",
+            "tags": ["t {title = {x}} @article{e}", "@comment{c}"]}
+    wj(workdir, rb.annotations_rel(1), {**ann, "works": [evil]})
+    works = json.loads((workdir / rm.WORKS_REL).read_text(encoding="utf-8"))
+    [work] = works["works"]
+    index_entry(workdir, work["content_id"], work, note=EVIL + "\n" + EVIL)
+    text = build(workdir, 1).text
+    chunks = [c for c in split_entries(text) if c.strip()]
+    assert len(chunks) == 2 and research_notes.is_research_block(chunks[0])
+    research_notes.parse_block(chunks[0])
+    fields = bib_fields.parse_entry_fields(chunks[1])
+    assert set(fields) == {"author", "title", "journal", "year", "volume", "number", "pages",
+                           "doi", "note", "keywords"}
+    assert fields["title"] == FRANK_TITLE
+    assert EVIL in fields["note"]
+    assert list(parse_string(text, "bibtex").entries) == [work["key"]]
+
+
+def test_cleaner_finds_verify_files_under_the_final_key_when_the_pick_is_another_domains(
+        workdir, monkeypatch):
+    cr_rec = {"doi": "10.2307/2024717", "title": FRANK_TITLE,
+              "authors": [{"family": "Frankfurt", "given": "Harry G."}], "year": 1971,
+              "container_title": "The Journal of Philosophy", "volume": "68",
+              "issue": "1", "page": "5-20"}
+    s2_rec = {"paperId": "P1", "title": FRANK_TITLE, "year": 1971, "doi": "10.2307/2024717",
+              "authors": [{"name": "Harry G. Frankfurt"}], "venue": None, "journal": None}
+    a1 = api_record(workdir, 1, "frankfurt1971freedom", raws=("crossref",),
+                    raw_results=[cr_rec])
+    a2 = api_record(workdir, 2, "frankfurt1971freedom", raws=("s2",), raw_results=[s2_rec])
+    for rel in a2["raw"].values():
+        raw = json.loads((workdir / rel).read_text(encoding="utf-8"))
+        wj(workdir, rel, {**raw, "source": "semantic_scholar"})
+    # A broad search dump that finds the work by DOI with no venue: without
+    # the pick's verify record the cleaner would strip the journal.
+    wj(workdir, f"{J}/dump_main.json", {"status": "success", "source": "semantic_scholar",
+                                        "query": "q", "results": [s2_rec], "count": 1,
+                                        "errors": []})
+    works = merge_and_annotate(workdir, {1: [a1], 2: [a2]})
+    [work] = works["works"]
+    assert work["pick"] == {"domain": 1, "local": "frankfurt1971freedom"}
+    built = build(workdir, 2)
+    key = work["key"]
+    assert built.raw == {f"{J}/verify_2_{key}.json":
+                         workdir / R / "raw-1" / "frankfurt1971freedom-crossref.json"}
+    ctx = ctx_for(workdir, Runner(monkeypatch, real_clean=True))
+    enrich, clean, errs = st._bib_pass(ctx, 2, built, set(), [])
+    assert errs == []
+    assert clean["summary"]["total_fields_removed"] == 0, clean
+    [e] = bib_entries(workdir, 2)
+    assert e["key"] == key and e["fields"]["journal"] == "The Journal of Philosophy"
+    assert e["fields"]["pages"] == "5--20"
+
+
+# ------------------------------------------------------------- captures
+
+
+def test_capture_writers_of_one_generation_must_agree(workdir):
+    a, b = workdir / R / "captures-1" / "a.json", workdir / R / "captures-2" / "b.json"
+    wj(workdir, f"{R}/captures-1/a.json", {"text": "A"})
+    wj(workdir, f"{R}/captures-2/b.json", {"text": "B"})
+    rel = rb.capture_out_rel("doe2021luck0a1b2c")
+    rec_g1 = {"inputs": {rm.WORKS_REL: "g1"}, "outputs": {rel: ps.sha256_file(a)}}
+    rb.publish_capture(workdir, "doe2021luck0a1b2c", a, "g1", [rec_g1, None])
+    assert (workdir / rel).read_bytes() == a.read_bytes()
+    rb.publish_capture(workdir, "doe2021luck0a1b2c", a, "g1", [rec_g1])   # same bytes
+    with pytest.raises(rb.BibStepError, match="other bytes"):
+        rb.publish_capture(workdir, "doe2021luck0a1b2c", b, "g1", [rec_g1])
+    assert (workdir / rel).read_bytes() == a.read_bytes()
+    rb.publish_capture(workdir, "doe2021luck0a1b2c", b, "g2", [rec_g1])   # older generation
+    assert (workdir / rel).read_bytes() == b.read_bytes()
+    with pytest.raises(rb.BibStepError, match="web_captures"):
+        rb.publish_capture(workdir, "other", workdir / rel, "g2", [])
+
+
+def test_stale_captures_lists_what_no_current_record_lists(workdir):
+    for k in ("a", "b", "c"):
+        wj(workdir, rb.capture_out_rel(k), {"k": k})
+    recs = [{"outputs": {rb.capture_out_rel("a"): "x"}},
+            {"outputs": {rb.capture_out_rel("c"): "y", "literature-domain-1.bib": "z"}}]
+    assert rb.stale_captures(workdir, recs) == [rb.capture_out_rel("b")]
+    assert (workdir / rb.capture_out_rel("b")).is_file()
