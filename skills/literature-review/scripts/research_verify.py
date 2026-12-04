@@ -142,7 +142,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 19
+VERIFY_VERSION = 20
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -873,9 +873,11 @@ _ABSTRACT_OUTAGES = (LookupUnavailable, requests.exceptions.RequestException,
 def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None, str | None, bool]:
     """(text, where from, outage) for Annotate's choosing; never a drop.
     `outage`: the resolver could not be asked; the text is then missing for
-    now and a later call asks again."""
+    now and a later call asks again. A text with unbalanced braces is never
+    kept: no bib field can hold it (`bib_build.entry_text` refuses it), and
+    Merge renders every record."""
     own = raw.get("abstract") if isinstance(raw.get("abstract"), str) else None
-    own = own.strip() if own and own.strip() else None
+    own = own.strip() if own and own.strip() and bib_build._balanced(own) else None
     if own and unusable_reason(own, fields) is None:
         return own, source, False
     resolve = getattr(L, "resolve_abstract", None) or _default_resolve_abstract
@@ -885,10 +887,11 @@ def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None,
                               author=first_author_surname(fields.get("author") or "",
                                                           fields.get("editor") or "") or None,
                               year=fields.get("year"),
-                              accept=lambda t: unusable_reason(t, fields) is None)
+                              accept=lambda t: bib_build._balanced(t)
+                              and unusable_reason(t, fields) is None)
     except _ABSTRACT_OUTAGES:
         return None, None, True
-    if isinstance(text, str) and text.strip():
+    if isinstance(text, str) and text.strip() and bib_build._balanced(text):
         return text.strip(), where, False
     return (own, source, False) if own else (None, None, False)
 

@@ -554,6 +554,28 @@ def test_the_abstract_is_the_sources_own_when_usable(workdir):
     assert not any(c[0] == "resolve_abstract" for c in fake.calls)
 
 
+_BRACE_TEXT = ("Static probes show that such judges accept degenerate answers like a lone "
+               "\"{\" or a stock phrase, but not which flaw a policy will find; we show that "
+               "the first exploited loophole can be predicted before training begins.")
+
+
+@pytest.mark.parametrize("resolved,want", [
+    ((_BRACE_TEXT.replace('"{"', "brace"), "openalex"), _BRACE_TEXT.replace('"{"', "brace")),
+    ((_BRACE_TEXT, "core"), None),
+    ((None, None), None)])
+def test_an_abstract_with_unbalanced_braces_is_never_kept(workdir, resolved, want):
+    """A lone brace cannot go into a bib field (bib_build.entry_text refuses it,
+    and Merge would fail the review): the source's own text is not used, a
+    balanced resolver text is, and an unbalanced one is not."""
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, abstract=_BRACE_TEXT)},
+                abstract=resolved)
+    run(workdir, fake)
+    assert one_record(workdir)["abstract"] == want
+    assert fake.abstract_kw[0]["accept"](_BRACE_TEXT) is False
+
+
 # ------------------------------------------------------------------ the step
 
 
@@ -1266,7 +1288,7 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_current():
-    assert rv.VERIFY_VERSION == 19
+    assert rv.VERIFY_VERSION == 20
 
 
 def test_a_record_names_its_own_source(workdir):
