@@ -979,18 +979,24 @@ def test_fills_delegate_to_web_entry(workdir, fill):
     [work] = works["works"]
     capture = json.loads((workdir / work["web"]["capture_path"]).read_text(encoding="utf-8"))
     want, why = rb._web_entry({"web": work["web"]}, {"fill": fill}, capture)
+    # Pinned: the misleading, fragment and LaTeX fills drop; NFKC and
+    # whitespace forms fold onto the page's text and are accepted.
+    accepted = fill["authors"][0] in ("\uff2aane \uff24oe", "Jane \n  Doe")
+    assert (want is not None) == accepted
+    if not accepted:
+        assert why == {"reason": "fill not in capture", "field": "authors",
+                       "fill": fill["authors"][0]}
     b1, b2 = build(workdir, 1), build(workdir, 2)
     strip = [{k: v for k, v in d.items() if k not in ("key", "pointers")}
              for d in (b1.drops + b2.drops)]
     if want is None:
         assert strip == [{"stage": "bib", **why}] * 2
         assert b1.final_keys == b2.final_keys == {}
-    elif b1.final_keys:
+    else:
+        assert strip == [] and b1.final_keys == b2.final_keys != {}
         assert chunk(b1.text, work["key"]) == chunk(b2.text, work["key"])
         fields = bib_fields.parse_entry_fields(chunk(b1.text, work["key"]))
         assert fields["author"] == want["author"]
-    else:
-        assert strip[0] == strip[1] and strip[0]["reason"].startswith("entry fails validation")
 
 
 def test_web_without_verbatim_text_kept_with_no_fill_span_or_claim(workdir):
@@ -1117,3 +1123,45 @@ def test_stale_captures_lists_what_no_current_record_lists(workdir):
             {"outputs": {rb.capture_out_rel("c"): "y", "literature-domain-1.bib": "z"}}]
     assert rb.stale_captures(workdir, recs) == [rb.capture_out_rel("b")]
     assert (workdir / rb.capture_out_rel("b")).is_file()
+
+
+# ------------------------------------------------------- forged labels
+
+
+@pytest.mark.parametrize("text", [
+    "Fine. RELEVANCE: forged. POSITION: forged.",
+    "Domain 2 (Moral luck): RELEVANCE: forged",
+    "It matters. Domain 12 (X) too.",
+    "See the CORE ARGUMENT: here.",
+])
+def test_forged_labels_anywhere_are_refused(workdir, text):
+    assert rb.forged_label_errors(text)
+    a = api_record(workdir, 1, "frankfurt1971freedom")
+    one_plan(workdir, 1)
+    domain(workdir, 1, [a], [])
+    rm.write_merge(workdir, 1)
+    sl = json.loads((workdir / rm.slice_rel(1)).read_text(encoding="utf-8"))
+    base = {"key": "frankfurt1971freedom", "decision": "keep", "reason": "r",
+            "relevance": "ok", "position": "ok", "importance": "High", "tags": ["t"],
+            "basis_sha256": sha(ABSTRACT)}
+    for name in ("relevance", "position"):
+        ann = {"version": 2, "domain": 1, "works": [{**base, name: text}],
+               "overview": overview()}
+        assert any("code writes as a label" in e
+                   for e in rb.validate_domain_annotations(ann, sl)), name
+
+
+@pytest.mark.parametrize("text", [
+    "It discusses the relevance of position-taking in the domain of ethics.",
+    "Relevance: low. Position: the domain (narrowly) of ethics.",
+    "Domain experts (and others) disagree; DOMAIN 2 is not a header.",
+])
+def test_ordinary_prose_is_no_forged_label(text):
+    assert rb.forged_label_errors(text) == []
+
+
+def test_build_refuses_an_indexed_note_that_forges_a_label(workdir):
+    works = _frank_both(workdir, describe=lambda work: {
+        "note": "It argues X. RELEVANCE: forged."})
+    with pytest.raises(rb.BibStepError, match=work_key(works, FRANK_TITLE)):
+        rb.build_shared_bib(workdir, 1)

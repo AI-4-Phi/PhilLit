@@ -119,7 +119,7 @@ from web_evidence import capture_provenance  # noqa: E402
 from pipeline_store import sha256_file  # noqa: E402
 from research_bib import RESEARCH_DIR  # noqa: E402
 from research_bib import _FILL_KEYS as FILL_KEYS  # noqa: E402
-from research_bib import fill_errors, text_errors  # noqa: E402
+from research_bib import fill_errors, forged_label_errors, text_errors  # noqa: E402
 from web_evidence import MAX_SPANS, SPAN_DELIM, span_shape_error  # noqa: E402
 
 DESCRIBE_CONTRACT = 1
@@ -546,6 +546,7 @@ def _desc_errors(d: dict, entry: dict, where: str, workdir) -> list[str]:
             errs.append(f"{where}: a description that does not abstain has no note")
         else:
             errs += text_errors(note, f"{where}: note")
+            errs += [f"{where}: note {e}" for e in forged_label_errors(note)]
     elif note is not None and not isinstance(note, str):
         errs.append(f"{where}: note is not a string or null")
     web = entry.get("web")

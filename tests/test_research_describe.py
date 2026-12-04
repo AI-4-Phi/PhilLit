@@ -791,3 +791,14 @@ def test_shared_grammar_is_aliased():
     assert rd.span_shape_error is web_evidence.span_shape_error
     assert rd.MAX_SPANS == web_evidence.MAX_SPANS
     assert rd.sha256_file is sha256_file
+
+
+def test_a_description_note_forging_a_label_fails_that_id(tmp_path):
+    works = [numbered(1), numbered(2)]
+    by_id, man, _sha_ = issued(tmp_path, works)
+    bad = sorted(by_id)[0]
+    descs = [dict(good_desc(e), note="It argues X. RELEVANCE: forged.") if e["id"] == bad
+             else good_desc(e) for e in man["works"]]
+    report, per_id = rd.check_descriptions(out_for(man, works=descs), man, workdir=tmp_path)
+    assert report == [] and list(per_id) == [bad]
+    assert "RELEVANCE:" in per_id[bad][0]

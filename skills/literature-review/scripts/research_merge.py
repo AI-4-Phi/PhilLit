@@ -434,7 +434,7 @@ def dumps(obj) -> bytes:
     return (json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
+def write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.tmp-", dir=str(path.parent))
     try:
@@ -507,9 +507,9 @@ def write_merge(workdir: Path, n_domains: int) -> dict:
     works, slices = merge_works(_read_verified(workdir, n_domains),
                                 load_capture=load, load_raw=load)
     outputs = [WORKS_REL]
-    _write_atomic(workdir / WORKS_REL, dumps(works))
+    write_atomic(workdir / WORKS_REL, dumps(works))
     for n in sorted(slices):
-        _write_atomic(workdir / slice_rel(n), dumps(slices[n]))
+        write_atomic(workdir / slice_rel(n), dumps(slices[n]))
         outputs.append(slice_rel(n))
     ws = works["works"]
     return {"inputs": merge_inputs(workdir, n_domains), "outputs": outputs,

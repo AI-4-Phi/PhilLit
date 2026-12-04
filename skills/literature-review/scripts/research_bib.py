@@ -468,6 +468,28 @@ _WORK_KEYS_V2 = {"key", "decision", "reason", "relevance", "position", "importan
 _LABEL_LINE = research_notes._LABEL_RE
 
 
+# The labels code writes into a note (`note_text`). Agent text that holds
+# one anywhere would forge a part of the note: the bib folds the note onto
+# one line, so a line-start test alone protects nothing.
+FORGEABLE_LABELS = ("RELEVANCE:", "POSITION:", "CORE ARGUMENT:")
+_DOMAIN_HEADER = re.compile(r"Domain \d+ \(")
+
+
+def forged_label_errors(text: str) -> list[str]:
+    """Why `text` would forge a label of the note, or []: it holds, anywhere
+    and case-sensitively, `RELEVANCE:`, `POSITION:`, `CORE ARGUMENT:` or a
+    domain header `Domain <digits> (`. The one owner of this rule
+    (Annotate's and Describe's checks, and the shared build's backstop)."""
+    found = [lb for lb in FORGEABLE_LABELS if lb in text]
+    m = _DOMAIN_HEADER.search(text)
+    if m:
+        found.append(m.group(0))
+    if not found:
+        return []
+    return [f"holds {', '.join(repr(f) for f in found)}, which code writes as a label of "
+            f"the note; write it without that text"]
+
+
 def _label_line_errors(text: str, what: str) -> list[str]:
     """A line (any line break, leading whitespace ignored) that starts with
     ALL-CAPS words and a colon would read as one of the note's labels."""
@@ -540,6 +562,7 @@ def validate_domain_annotations(ann, slice_) -> list[str]:
             else:
                 errs += text_errors(text, f"{where}: {name}")
                 errs += _label_line_errors(text, f"{where}: {name}")
+                errs += [f"{where}: {name} {e}" for e in forged_label_errors(text)]
         if w.get("importance") not in IMPORTANCE:
             errs.append(f"{where}: importance is not High, Medium or Low")
         if "basis_sha256" not in w:
@@ -978,7 +1001,8 @@ def bib_inputs_shared(workdir: Path, n: int) -> list[str]:
     anns = {m: load(annotations_rel(m)) for m in domains}
     try:
         return _shared_inputs(workdir, n, domains, load(WORKS_REL), slices, anns)[0]
-    except Exception:  # noqa: BLE001 - a listing never raises; the build reports
+    except (BibStepError, KeyError, TypeError, ValueError, OSError):
+        # A listing never raises on malformed inputs; the build reports them.
         return [WORKS_REL, *(slice_rel(m) for m in domains),
                 *(annotations_rel(m) for m in domains), PLAN_JSON,
                 *report_round_rels(workdir, n), *slug_round_rels(workdir, n)]
@@ -1032,6 +1056,10 @@ def _work_part(work: dict, cid: str | None, entry: dict | None) -> tuple[str, di
     if not isinstance(note, str) or not note.strip() or text_errors(note, "note"):
         raise BibStepError(f"work {work['key']}: the indexed description {cid} has no "
                            f"note the bib can hold")
+    forged = forged_label_errors(note)
+    if forged:
+        raise BibStepError(f"work {work['key']}: the indexed description {cid} note "
+                           + forged[0])
     return note.strip(), entry
 
 
@@ -1137,6 +1165,11 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
         else:
             spans = []
         parts = [(m, names.get(m, str(m)), by[m][0]) for m in by]
+        for m, _name, a in parts:
+            for name in ("relevance", "position"):
+                forged = forged_label_errors(a[name])
+                if forged:
+                    raise BibStepError(f"work {key}: domain {m}'s {name} " + forged[0])
         anns_all = [a for m in by for a in by[m]]
         importance = min((a["importance"] for a in anns_all), key=IMPORTANCE.index)
         tags: list[str] = []
@@ -1212,7 +1245,7 @@ def publish_capture(workdir: Path, key: str, src, generation: str, records) -> N
     the file raises BibStepError: one generation's writers must agree. A
     record of another generation does not bind: the file is replaced. The
     write is atomic and skipped when the file already holds the bytes."""
-    from research_merge import WORKS_REL, _write_atomic  # noqa: PLC0415
+    from research_merge import WORKS_REL, write_atomic  # noqa: PLC0415
 
     workdir = Path(workdir)
     published = (workdir / "intermediate_files" / CAPTURE_DIR).resolve()
@@ -1238,7 +1271,7 @@ def publish_capture(workdir: Path, key: str, src, generation: str, records) -> N
             return
     except OSError:
         pass
-    _write_atomic(target, data)
+    write_atomic(target, data)
 
 
 def stale_captures(workdir: Path, current_records) -> list[str]:
