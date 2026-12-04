@@ -7,22 +7,25 @@ names a citekey: it names a CONTENT ID, an exact lookup into code-written
 inputs. This module owns that id and the one predicate that decides whether a
 work needs a description.
 
-**The work dict.** A "work" is the merged-work record Merge produces; it has the
-shape of a Verify record (`research_verify`) plus the merge. The keys read:
+**The work dict.** A "work" is a record of Merge's `works.json`:
+`{key, content_id, members, pick, outcome, detail, entry_type, fields,
+field_sources, abstract, abstract_sha256, abstract_source, capture_sha256, web,
+raw, source_id, disagreements, dedupe_events}`. The keys read:
 
 * `fields` -- the work's bib fields (`title`, `year`, `author`, `editor`, `url`),
   as `bib_build` wrote them.
-* `web` -- `None` for a non-web work; for a web work `{"url": str, "capture":
-  dict}` (the capture as `web_evidence` loads it: `provenance`, `fetched_with`,
-  `http_status`, `text`).
-* `abstract_sha256` -- the sha256 of the abstract's text, or `None` (a web work
-  has none).
+* `web` -- `None` for a non-web work; for a web work `{"url", "capture_path",
+  "meta", "missing"}`. `missing` lists the field names the capture metadata
+  lacks, which Describe may fill (a non-web work has none: its fillable fields
+  are `[]`). The capture itself is not in the record: a caller passes
+  `load_capture(capture_path) -> dict | None` (the review folder's loader).
+* `abstract_sha256` -- the sha256 of the abstract's text, or `None`.
 * `capture_sha256` -- the sha256 of a web work's capture text, or `None`.
-* `missing` -- the field names a web work's capture metadata lacks, which
-  Describe may fill (empty or absent for a non-web work).
 
-Anything else on the dict (key, file paths, raws, field sources) is ignored, so
-a rename or a moved file never changes an id.
+Anything else on the dict (key, an earlier `content_id`, members, raws, field
+sources) is ignored, so a rename or a moved file never changes an id. A web
+work fails CLOSED: with no loader, a loader that returns None or raises, or a
+capture `web_evidence.capture_provenance` refuses, it has no basis.
 
 **The content id** is the full sha256 hex of the canonical JSON (sorted keys,
 compact separators, `ensure_ascii=False`, UTF-8 bytes) of
@@ -30,7 +33,7 @@ compact separators, `ensure_ascii=False`, UTF-8 bytes) of
     {"contract": DESCRIBE_CONTRACT,
      "work": {"title_key", "year", "surname_key", "url"},
      "basis": {"kind": "abstract" | "capture", "sha256"},
-     "fillable": sorted missing fields}
+     "fillable": sorted web["missing"] (a web work), else []}
 
 The work part holds rename-independent identity only: a preprint and its
 published version with one abstract, or two mirrors serving one page, differ in
@@ -51,6 +54,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -62,7 +66,6 @@ for _p in (str(_HERE), str(_HOOKS)):
 from bib_identity import first_author_surname  # noqa: E402
 from bib_identity import title_key as _title_key  # noqa: E402
 from bib_identity import year_key as _year_key  # noqa: E402
-from web_evidence import VERBATIM_FETCHERS  # noqa: E402,F401  (the verbatim-text test)
 from web_evidence import capture_provenance  # noqa: E402
 
 DESCRIBE_CONTRACT = 1
@@ -79,37 +82,56 @@ NO_ARGUMENT_WORK_PART = (
 )
 
 
+Loader = Callable[[str], "dict | None"]
+
+
 def _is_web(work: dict) -> bool:
-    return bool(work.get("web"))
+    return work.get("web") is not None
 
 
-def description_basis(work: dict) -> tuple[str, str] | None:
+def _loaded_capture(work: dict, load_capture: Loader | None) -> dict | None:
+    """The web work's capture dict, or None (fail closed)."""
+    if load_capture is None:
+        return None
+    path = work["web"].get("capture_path")
+    if not path:
+        return None
+    try:
+        capture = load_capture(path)
+    except Exception:
+        return None
+    return capture if isinstance(capture, dict) else None
+
+
+def description_basis(work: dict, *, load_capture: Loader | None = None
+                      ) -> tuple[str, str] | None:
     """`(kind, sha256)` of the text Describe reads, or None when the work has
-    none. A web work's basis is its capture, and only when
-    `web_evidence.capture_provenance` accepts it (a verbatim fetcher, a 2xx
-    scripted fetch); any other work's is its abstract."""
+    none. A web work's basis is its capture (`capture_sha256`), and only when
+    the loaded capture passes `web_evidence.capture_provenance` (a verbatim
+    fetcher, a 2xx scripted fetch); any other work's is its abstract."""
     if _is_web(work):
-        capture = work["web"].get("capture")
         digest = work.get("capture_sha256")
-        if not isinstance(capture, dict) or not digest:
-            return None
-        if capture_provenance(capture) is not None:
+        capture = _loaded_capture(work, load_capture) if digest else None
+        if capture is None or capture_provenance(capture) is not None:
             return None
         return ("capture", digest)
     digest = work.get("abstract_sha256")
     return ("abstract", digest) if digest else None
 
 
-def needs_description(work: dict, kept_by: set[int]) -> bool:
+def needs_description(work: dict, kept_by: set[int], *,
+                      load_capture: Loader | None = None) -> bool:
     """True when some domain kept the work and it has a usable basis. The one
     predicate `needed` and `build_shared_bib` both ask."""
-    return bool(kept_by) and description_basis(work) is not None
+    return bool(kept_by) and description_basis(
+        work, load_capture=load_capture) is not None
 
 
 def _work_part(work: dict) -> dict:
     fields = work.get("fields") or {}
     year = fields.get("year")
-    url = work["web"].get("url") if _is_web(work) else fields.get("url")
+    url = (work["web"].get("url") if _is_web(work)
+           else fields.get("url"))
     return {
         "title_key": _title_key(fields.get("title") or ""),
         "year": _year_key(year) if year else "",
@@ -119,15 +141,16 @@ def _work_part(work: dict) -> dict:
     }
 
 
-def _payload(work: dict) -> dict:
-    basis = description_basis(work)
+def _payload(work: dict, load_capture: Loader | None = None) -> dict:
+    basis = description_basis(work, load_capture=load_capture)
     if basis is None:
         raise ValueError("a work without a description basis has no content id")
+    fillable = (work["web"].get("missing") or []) if _is_web(work) else []
     return {
         "contract": DESCRIBE_CONTRACT,
         "work": _work_part(work),
         "basis": {"kind": basis[0], "sha256": basis[1]},
-        "fillable": sorted(work.get("missing") or []),
+        "fillable": sorted(fillable),
     }
 
 
@@ -140,22 +163,22 @@ def _digest(payload: dict) -> str:
     return hashlib.sha256(_canonical(payload)).hexdigest()
 
 
-def content_id(work: dict) -> str:
+def content_id(work: dict, *, load_capture: Loader | None = None) -> str:
     """The work's content id (full hex). Raises ValueError for a work with no
     description basis: ask `needs_description` first."""
-    return _digest(_payload(work))
+    return _digest(_payload(work, load_capture))
 
 
-def ids_unique(works) -> list[str]:
+def ids_unique(works, *, load_capture: Loader | None = None) -> list[str]:
     """Errors for a digest shared by two works whose payloads differ (a sha256
     collision, or a payload the digest does not separate). Works without a
     basis have no id and are skipped; equal payloads share an id by design."""
     seen: dict[str, bytes] = {}
     errors: list[str] = []
     for work in works:
-        if description_basis(work) is None:
+        if description_basis(work, load_capture=load_capture) is None:
             continue
-        payload = _payload(work)
+        payload = _payload(work, load_capture)
         digest, raw = _digest(payload), _canonical(payload)
         if digest in seen and seen[digest] != raw:
             errors.append(f"content id {digest} is shared by two different works")
