@@ -49,12 +49,15 @@ every work).
 **Batches** (the deterministic machinery around the describer agent; the
 pipeline wires it). `needed` maps the content id of every work that needs a
 description to its work. Batch k is registered in state as `{"ids",
-"manifest_sha256": null}` and carries an `"attempts"` count once issued.
+"manifest_sha256": null}` and carries `"attempts"` and `"report_failures"`
+counts once issued.
 
 * Its manifest `research/describe/batch-<k>.json` (`manifest`, `write_manifest`,
   `issue_manifest`) is written once, from the payloads of ids still needed,
-  sorted by id, and never rewritten: a retry reads it back (its hash must equal
-  the one saved in state), a file a killed issue left behind is adopted.
+  sorted by id, and never rewritten once issued: a retry reads it back (its
+  hash must equal the one saved in state). A file a killed issue left behind
+  (no hash in state) is adopted when it has the bytes the work map gives, and
+  rewritten otherwise: nothing was issued from it.
 * The agent writes `research/describe-<k>.out.json` = `{"version": 1, "batch",
   "manifest_sha256", "works": [{"id", "abstained", "note", "basis_sha256",
   "web_span", "fill"}]}`; `check_descriptions` / `validate_descriptions` check
@@ -67,18 +70,22 @@ description to its work. Batch k is registered in state as `{"ids",
   the content-addressed index `research/describe/index/<id>.json` when absent:
   the first acceptance wins, and the index is the store (`described` reads only
   the index). The batch's out file is transport only.
-* **Two counters** (`charge_attempt`). Every attempt costs its batch one of
-  `MAX_ATTEMPTS`; an attempt whose report fails as a whole charges no id; each
-  invalid description charges its id one (`state["describe_id_attempts"]`).
+* **Counters** (`charge_attempt`). Every attempt costs its batch one of
+  `MAX_ATTEMPTS` (`attempts`). An attempt whose report fails as a whole (no
+  output included) adds one to the batch's `report_failures` and charges no
+  id; each invalid description charges its id one
+  (`state["describe_id_attempts"]`).
 * `plan_batches` decides per call. A live id (needed and not yet described)
   belongs to the highest-numbered batch listing it. A batch with no live id
   neither runs nor blocks. A live id with `MAX_ATTEMPTS` failures blocks. A
   never-issued batch (no manifest hash) is issued only while every one of its
   ids is still needed and in no later batch; otherwise it is abandoned and its
   live ids are rebatched. An exhausted batch (`MAX_ATTEMPTS` attempts) blocks
-  its live ids when every id of it is still needed (ruling 3), and rebatches
-  them when some are orphans (the failure may be the orphan's). Any other batch
-  with a live id is reissued from its manifest. Rebatched and never-batched
+  its live ids only when every id of it is still needed and it had
+  `MAX_ATTEMPTS` whole-report failures (ruling 3: no valid report after two
+  attempts); otherwise (an orphan, or a valid report among its attempts) its
+  live ids are rebatched. Any other batch with a live id is reissued from its
+  manifest. Rebatched and never-batched
   live ids form new batches of `BATCH_SIZE`, sorted by id.
 
 The index, manifest and out files are written by the one worker that holds the
@@ -113,9 +120,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from research_bib import RESEARCH_DIR  # noqa: E402
 from research_bib import _FILL_KEYS as FILL_KEYS  # noqa: E402
 from research_bib import fill_errors, text_errors  # noqa: E402
-from web_evidence import MAX_SPAN_WORDS, MAX_SPANS, MIN_SPAN_WORDS  # noqa: E402
-from web_evidence import SPAN_DELIM  # noqa: E402
-from web_evidence import _fold as span_fold  # noqa: E402
+from web_evidence import MAX_SPANS, SPAN_DELIM, span_shape_error  # noqa: E402
 
 DESCRIBE_CONTRACT = 1
 
@@ -237,7 +242,6 @@ def ids_unique(works, *, load_capture: Loader | None = None) -> list[str]:
             errors.append(f"content id {digest} is shared by two different works")
         seen.setdefault(digest, raw)
     return errors
-
 
 
 # ================================================================ batches
@@ -393,11 +397,11 @@ def plan_batches(batches: dict, id_attempts: dict, missing: set, needed: set
             elif rest:
                 reissue.append(kk)
         elif b.get("attempts", 0) >= MAX_ATTEMPTS:
-            if orphaned:
-                pool += rest
-            else:
+            if not orphaned and b.get("report_failures", 0) >= MAX_ATTEMPTS:
                 for c in rest:
                     blocked[c] = kk
+            else:
+                pool += rest
         elif rest:
             reissue.append(kk)
     pool += [c for c in live if c not in owner]
@@ -468,25 +472,30 @@ def issue_manifest(workdir, k: int, batch: dict, works_by_id: dict
                    ) -> tuple[dict, str]:
     """`(manifest, sha256)` to issue batch k with. A batch whose hash is in
     state is reissued from the file on disk, which must still hash to it (a
-    retry never reads the work map). A never-issued batch adopts a manifest a
-    killed issue left behind when it lists exactly the batch's ids, else
-    writes one from `works_by_id`. Raises ManifestError (and KeyError for an
-    id no longer derivable: `plan_batches` abandons such a batch first)."""
+    retry never reads the work map). A never-issued batch's manifest is
+    built from `works_by_id`: a file a killed issue left behind is adopted
+    when its bytes are equal and rewritten when they are not (nothing was
+    issued from it, so nothing binds it). Raises ManifestError (and KeyError
+    for an id no longer derivable: `plan_batches` abandons such a batch
+    first). Task 9 charges a ManifestError as a whole-report failure."""
     saved = batch.get("manifest_sha256")
-    found = _read_manifest(workdir, k)
     if saved is not None:
+        found = _read_manifest(workdir, k)
         if found is None:
             raise ManifestError(f"{manifest_rel(k)} was lost after issue")
         if found[1] != saved:
             raise ManifestError(f"{manifest_rel(k)} changed since issue")
         return found
-    if found is not None:
-        if sorted(e.get("id") for e in found[0]["works"]
-                  if isinstance(e, dict)) != sorted(set(batch.get("ids") or [])):
-            raise ManifestError(f"{manifest_rel(k)} does not list batch {k}'s ids")
-        return found
     obj = manifest(works_by_id, batch.get("ids") or [], k)
-    return obj, write_manifest(workdir, k, obj)
+    data = manifest_bytes(obj)
+    path = Path(workdir) / manifest_rel(k)
+    try:
+        same = path.read_bytes() == data
+    except FileNotFoundError:
+        same = False
+    if not same:
+        _write_atomic(path, data)
+    return obj, sha256_bytes(data)
 
 
 # ------------------------------------------------------------------ validation
@@ -508,12 +517,9 @@ def _capture_error(workdir, web: dict) -> str | None:
 def _span_errors(spans, where: str) -> list[str]:
     errs = []
     for s in spans:
-        if SPAN_DELIM in s:
-            errs.append(f"{where}: a web_span contains {SPAN_DELIM!r}")
-        n = len(span_fold(s).split())
-        if not MIN_SPAN_WORDS <= n <= MAX_SPAN_WORDS:
-            errs.append(f"{where}: a web_span has {n} words "
-                        f"({MIN_SPAN_WORDS}-{MAX_SPAN_WORDS} words allowed)")
+        shape = span_shape_error(s)
+        if shape:
+            errs.append(f"{where}: {shape}")
         errs += text_errors(s, f"{where}: web_span")
     if len(spans) > MAX_SPANS:
         errs.append(f"{where}: at most {MAX_SPANS} web_span entries")
@@ -552,6 +558,11 @@ def _desc_errors(d: dict, entry: dict, where: str, workdir) -> list[str]:
     if not isinstance(fill, dict):
         errs.append(f"{where}: fill is not an object")
         fill = {}
+    if abstained is True:
+        if spans:
+            errs.append(f"{where}: an abstaining description has a web_span")
+        if fill:
+            errs.append(f"{where}: an abstaining description has a fill")
     if web is None:
         if spans:
             errs.append(f"{where}: web_span on a work that is not a web work")
@@ -699,8 +710,11 @@ def charge_attempt(batch: dict, id_attempts: dict, acceptance: Acceptance
                    ) -> tuple[dict, dict]:
     """`(batch, id_attempts)` after one attempt: the batch's `attempts` + 1,
     and + 1 for each id whose description failed. A report that fails as a
-    whole charges no id (only the batch)."""
+    whole (`acceptance.errors`; no output, a changed manifest) charges no id
+    and adds one to the batch's `report_failures`."""
     batch = dict(batch, attempts=batch.get("attempts", 0) + 1)
+    if acceptance.errors:
+        batch["report_failures"] = batch.get("report_failures", 0) + 1
     counts = dict(id_attempts)
     for cid in acceptance.failed:
         counts[cid] = counts.get(cid, 0) + 1

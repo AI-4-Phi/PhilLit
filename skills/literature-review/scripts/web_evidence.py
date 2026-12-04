@@ -226,6 +226,19 @@ def split_spans(raw: str) -> list[str]:
     return [s.strip() for s in (raw or "").split(SPAN_DELIM) if s.strip()]
 
 
+def span_shape_error(span: str) -> str | None:
+    """Why one span is malformed, or None: it holds `SPAN_DELIM`, or its
+    folded word count is outside MIN_SPAN_WORDS-MAX_SPAN_WORDS. The one span
+    shape rule (`check_capture` and Describe's check)."""
+    if SPAN_DELIM in span:
+        return f"a web_span contains {SPAN_DELIM!r}"
+    n = len(_fold(span).split())
+    if not (MIN_SPAN_WORDS <= n <= MAX_SPAN_WORDS):
+        return (f"a web_span has {n} words "
+                f"({MIN_SPAN_WORDS}-{MAX_SPAN_WORDS} words allowed)")
+    return None
+
+
 def _title_tokens(text: str) -> set[str]:
     return {t for t in re.split(r"\W+", _fold(text)) if len(t) > 3}
 
@@ -313,10 +326,9 @@ def check_capture(capture: dict | None, entry_url: str, title: str,
     if not listed or len(listed) > MAX_SPANS:
         return False, "span_malformed"
     for span in listed:
-        words = _fold(span).split()
-        if not (MIN_SPAN_WORDS <= len(words) <= MAX_SPAN_WORDS):
+        if span_shape_error(span) is not None:
             return False, "span_malformed"
-        if " ".join(words) not in folded:
+        if " ".join(_fold(span).split()) not in folded:
             return False, "span_unverified"
 
     return True, "ok"

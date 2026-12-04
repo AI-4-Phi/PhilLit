@@ -4,8 +4,11 @@ network."""
 
 import copy
 import hashlib
+import json
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).parent.parent
 SCRIPTS = ROOT / "skills" / "literature-review" / "scripts"
@@ -14,8 +17,10 @@ for _p in (str(SCRIPTS), str(HOOKS)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import research_bib  # noqa: E402
 import research_describe as rd  # noqa: E402
 import web_evidence  # noqa: E402
+from pipeline_store import sha256_file  # noqa: E402
 
 WORK_KEYS = {"key", "content_id", "members", "pick", "outcome", "detail",
              "entry_type", "fields", "field_sources", "abstract",
@@ -211,13 +216,6 @@ def test_shared_objects_are_aliases():
 
 # ===================================================== batches (Task 6)
 
-import json  # noqa: E402
-
-import pytest  # noqa: E402
-
-import research_bib  # noqa: E402
-from pipeline_store import sha256_file  # noqa: E402
-
 CAP_REL = f"{research_bib.RESEARCH_DIR}/captures-1/web1.json"
 CAP_TEXT = ("The extended mind thesis says that cognition can reach beyond "
             "the skull into notebooks and phones, and this page argues for it "
@@ -363,13 +361,36 @@ def test_retry_uses_the_manifest_not_the_work_map(tmp_path):
         w["fields"]["journal"] = "Changed"         # same ids, other payload
     obj, got = rd.issue_manifest(tmp_path, 1, batch, changed)
     assert got == sha and obj == man
-    # a manifest-less batch whose file a killed issue left behind is adopted
+    assert sha256_file(tmp_path / rd.manifest_rel(1)) == sha
+
+
+def test_never_issued_manifest_is_adopted_only_with_equal_bytes(tmp_path):
+    works = [numbered(1), numbered(2)]
+    by_id, man, sha = issued(tmp_path, works)
     fresh = {"ids": sorted(by_id), "manifest_sha256": None}
-    assert rd.issue_manifest(tmp_path, 1, fresh, changed) == (man, sha)
-    # a manifest-less batch with no file writes one from the work map
-    obj2, sha2 = rd.issue_manifest(tmp_path, 2, {"ids": sorted(by_id),
-                                                 "manifest_sha256": None}, changed)
-    assert obj2["works"][0]["fields"]["journal"] == "Changed" and sha2 != sha
+    path = tmp_path / rd.manifest_rel(1)
+    mtime = path.stat().st_mtime_ns
+    assert rd.issue_manifest(tmp_path, 1, fresh, by_id) == (man, sha)
+    assert path.stat().st_mtime_ns == mtime          # adopted, not rewritten
+
+
+def test_edited_never_issued_manifest_is_rewritten(tmp_path):
+    works = [numbered(1), numbered(2)]
+    by_id, man, sha = issued(tmp_path, works)
+    path = tmp_path / rd.manifest_rel(1)
+    edited = copy.deepcopy(man)
+    edited["works"][0]["abstract"] = "Tampered."      # same id list
+    path.write_bytes(rd.manifest_bytes(edited))
+    fresh = {"ids": sorted(by_id), "manifest_sha256": None}
+    assert rd.issue_manifest(tmp_path, 1, fresh, by_id) == (man, sha)
+    assert sha256_file(path) == sha
+    # the work map decides a never-issued manifest's bytes
+    changed = {i: copy.deepcopy(w) for i, w in by_id.items()}
+    for w in changed.values():
+        w["fields"]["journal"] = "Changed"
+    obj, sha2 = rd.issue_manifest(tmp_path, 1, fresh, changed)
+    assert obj["works"][0]["fields"]["journal"] == "Changed"
+    assert sha2 != sha and sha256_file(path) == sha2
 
 
 def test_issue_refuses_a_manifest_changed_or_lost_after_issue(tmp_path):
@@ -486,11 +507,34 @@ def test_id_failing_twice_blocks_naming_it(tmp_path):
 def test_exhausted_all_needed_batch_blocks(tmp_path):
     works = [numbered(1), numbered(2)]
     by_id, batch, ida = _run(tmp_path, works, 1, ["none", "none"])
-    assert batch["attempts"] == 2 and ida == {}
+    assert batch["attempts"] == 2 and batch["report_failures"] == 2 and ida == {}
     plan = rd.plan_batches({"1": batch}, ida, set(by_id), set(by_id))
     assert plan.blocked == sorted(by_id)
     assert plan.blocked_batch == {i: 1 for i in by_id}
     assert plan.reissue == [] and plan.new == []
+
+
+def test_exhausted_with_valid_reports_rebatches_once_failed_ids(tmp_path):
+    works = [numbered(1), numbered(2), numbered(3)]
+    x, y, _ = sorted(rd.content_id(w) for w in works)
+    by_id, batch, ida = _run(tmp_path, works, 1, [f"bad:{x}", f"bad:{y}"])
+    assert batch["attempts"] == 2 and batch.get("report_failures", 0) == 0
+    assert ida == {x: 1, y: 1}
+    # each was indexed on its other attempt; the planner's verdict on the
+    # counters alone (as if both were still missing): a once-failed id in a
+    # batch with valid reports is rebatched, never blocked
+    plan = rd.plan_batches({"1": batch}, ida, {x, y}, set(by_id))
+    assert plan.blocked == [] and plan.reissue == [] and plan.new == [[x, y]]
+
+
+def test_valid_then_whole_failure_rebatches_the_failed_id(tmp_path):
+    works = [numbered(1), numbered(2)]
+    x = sorted(rd.content_id(w) for w in works)[0]
+    by_id, batch, ida = _run(tmp_path, works, 1, [f"bad:{x}", "none"])
+    assert batch["attempts"] == 2 and batch["report_failures"] == 1
+    assert ida == {x: 1}
+    plan = rd.plan_batches({"1": batch}, ida, {x}, set(by_id))
+    assert plan.blocked == [] and plan.new == [[x]]
 
 
 def test_exhausted_partly_orphaned_rebatches_without_blocking(tmp_path):
@@ -555,9 +599,6 @@ def test_index_entry_survives_its_batch_record_going_stale(tmp_path):
     by_id, man, sha = issued(tmp_path, [numbered(1)])
     rd.accept(tmp_path, out_for(man, sha), 1, "att-0", manifest_sha256=sha)
     (tmp_path / rd.manifest_rel(1)).unlink()
-    out = tmp_path / rd.output_rel(1)
-    if out.exists():
-        out.unlink()
     (cid,) = by_id
     got = rd.described(tmp_path, {cid})
     assert set(got) == {cid}
@@ -688,6 +729,9 @@ def _paper(b):
     ("web", lambda d: d.update(fill={"date": ""}), "date is not a non-empty"),
     ("web", lambda d: d.update(fill={"title": "A Page"}), "not a missing field"),
     ("web", lambda d: d.update(fill=[]), "fill is not an object"),
+    ("web", lambda d: d.update(abstained=True, note=None), "abstaining description has a web_span"),
+    ("web", lambda d: d.update(abstained=True, note=None, web_span=[],
+                               fill={"authors": ["Doe, Jane"]}), "abstaining description has a fill"),
 ])
 def test_per_work_errors(batch1, which, mutate, needle):
     target = _web(batch1) if which == "web" else _paper(batch1)
@@ -700,8 +744,11 @@ def test_per_work_errors(batch1, which, mutate, needle):
     assert any(needle in e for e in per_id[target]), per_id[target]
 
 
-def test_span_bounds_are_web_evidences():
-    assert rd.MIN_SPAN_WORDS == 6 and rd.MAX_SPAN_WORDS == 40
+def test_span_shape_rule_is_web_evidences():
+    assert web_evidence.MIN_SPAN_WORDS == 6 and web_evidence.MAX_SPAN_WORDS == 40
+    assert web_evidence.span_shape_error(" ".join(["w"] * 6)) is None
+    assert web_evidence.span_shape_error(" ".join(["w"] * 5))
+    assert web_evidence.span_shape_error("a b c || d e f g")
 
 
 def test_spans_of_six_and_forty_words_pass(batch1):
@@ -741,6 +788,6 @@ def test_shared_grammar_is_aliased():
     assert rd.fill_errors is research_bib.fill_errors
     assert rd.FILL_KEYS is research_bib._FILL_KEYS
     assert rd.SPAN_DELIM is web_evidence.SPAN_DELIM
-    assert rd.span_fold is web_evidence._fold
+    assert rd.span_shape_error is web_evidence.span_shape_error
     assert rd.MAX_SPANS == web_evidence.MAX_SPANS
     assert rd.sha256_file is sha256_file
