@@ -380,7 +380,8 @@ def forged_label_errors(text: str) -> list[str]:
     """Why `text` would forge a label of the note, or []: it holds, anywhere
     and case-sensitively, `RELEVANCE:`, `POSITION:`, `CORE ARGUMENT:` or a
     domain header `Domain <digits> (`. The one owner of this rule
-    (Annotate's and Describe's checks, and the shared build's backstop)."""
+    (Annotate's and Describe's checks, plan acceptance's check of the domain
+    names, and the shared build's backstop)."""
     found = [lb for lb in FORGEABLE_LABELS if lb in text]
     m = _DOMAIN_HEADER.search(text)
     if m:

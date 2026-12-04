@@ -421,7 +421,9 @@ _DOMAIN_RE = re.compile(r"^###\s+Domain\s+(\d+)\s*:\s*(.+?)\s*$")
 
 
 def validate_plan(data: object, markdown: str) -> list[str]:
-    """The plan's JSON side file against ``lit-review-plan.md``."""
+    """The plan's JSON side file against ``lit-review-plan.md``. A domain's
+    name must not forge a label of the note (``research_bib.forged_label_errors``)."""
+    from research_bib import forged_label_errors  # noqa: PLC0415
     if not isinstance(data, dict) or not isinstance(data.get("domains"), list):
         return ['plan.json must be an object with a "domains" list']
     errors = []
@@ -456,6 +458,8 @@ def validate_plan(data: object, markdown: str) -> list[str]:
         if d["name"].strip() != name:
             errors.append(f"domain {n}: plan.json names it {d['name']!r}, "
                           f"the plan names it {name!r}")
+        # The name reaches every note as `Domain n (<name>):`.
+        errors += [f"domain {n}: its name {e}" for e in forged_label_errors(d["name"])]
     return errors
 
 

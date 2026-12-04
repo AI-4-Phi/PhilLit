@@ -513,6 +513,19 @@ def test_validate_plan_numbering_and_shape():
     assert pb.validate_plan(None, PLAN_MD)
 
 
+@pytest.mark.parametrize("name", ["Trust RELEVANCE: high", "POSITION: sceptics",
+                                  "Testimony, see Domain 1 (Autonomy)"])
+def test_validate_plan_refuses_a_name_that_forges_a_note_label(name):
+    """A domain's name reaches every note as `Domain n (<name>):`, so a name
+    holding a label of the note is refused at plan acceptance, where the
+    planner can retry."""
+    d = plan_data()
+    d["domains"][1]["name"] = name
+    md = PLAN_MD.replace("Testimony and Trust (Foundations)", name)
+    errors = pb.validate_plan(d, md)
+    assert len(errors) == 1 and errors[0].startswith("domain 2: its name holds ")
+
+
 def test_validate_plan_markdown_without_domains():
     assert pb.validate_plan({"domains": []}, "# nothing here\n")
 
