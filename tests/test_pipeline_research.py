@@ -185,7 +185,7 @@ def test_shared_rename_leaves_research_agents_current_and_stales_outline(rv):
 def test_outline_binds_the_exact_digest_of_its_shared_works(rv):
     """The outline is current only while the digest of the shared works its
     brief was issued with equals today's: no substring test."""
-    w, _ws, _run, ctx = rv
+    _w, _ws, _run, ctx = rv
     researched(ctx, steps=FakeSteps(same={(2, 1): (1, 1)}))
     written(ctx)
     shared = pl.shared_works_text(ctx)
