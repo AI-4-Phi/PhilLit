@@ -318,11 +318,75 @@ def test_effective_broaden_changes_exactly_the_holders_slices():
 
 
 def test_noop_broaden_changes_no_byte():
-    v1 = vf(1, rec("smith2020free", "Free Will", abstract="A"))
+    # The broaden's new record dedupes into an existing work without changing
+    # the pick or any field: no other slice changes, and works.json changes
+    # only in that work's members and dedupe events.
+    v1 = vf(1, rec("smith2020free", "Free Will", doi="10.1/x", abstract="The abstract here."))
     v2 = vf(2, rec("jones2019luck", "Luck", "2019", "Jones, Ann", n=2))
-    first = _bytes(merged({1: v1, 2: v2}))
-    again = _bytes(merged({1: json.loads(json.dumps(v1)), 2: json.loads(json.dumps(v2))}))
-    assert first == again
+    before = _bytes(merged({1: v1, 2: v2, 3: vf(3)}))
+    copy = rec("smith2020free", "Free Will", doi="10.1/x", abstract="The abstract here.", n=3)
+    copy["raw"] = {}
+    after = _bytes(merged({1: v1, 2: v2, 3: vf(3, copy)}))
+    assert after[1][1] == before[1][1] and after[1][2] == before[1][2]
+    old_w = {w["key"]: w for w in json.loads(before[0])["works"]}
+    new_w = {w["key"]: w for w in json.loads(after[0])["works"]}
+    assert set(old_w) == set(new_w)
+    for key, w in new_w.items():
+        changed = {k for k in w if w[k] != old_w[key][k]}
+        assert changed <= {"members", "dedupe_events"}
+    assert len(new_w["smith2020free"]["members"]) == 2
+
+
+def test_record_order_within_a_domain_changes_no_work():
+    # works.json does not depend on the order of records in one domain when
+    # no two of them tie; slices keep verified order by design, and a tie
+    # inside one domain is decided by verified order (dedupe keeps the
+    # earlier copy), so full order-independence there is not a goal.
+    a = rec("smith2020free", "Free Will", doi="10.1/x", abstract="The abstract here.")
+    b = rec("jones2019luck", "Luck", "2019", "Jones, Ann")
+    c = rec("smith2020freea", "Free Agency")
+    d2 = vf(2, rec("smith2020free", "Free Will", doi="10.1/x", n=2))
+    one = _bytes(merged({1: vf(1, a, b, c), 2: d2}))
+    two = _bytes(merged({1: vf(1, c, a, b), 2: d2}))
+    assert one[0] == two[0] and one[1][2] == two[1][2]
+    by_key = lambda raw: sorted(json.dumps(r, sort_keys=True)
+                                for r in json.loads(raw)["records"])
+    assert by_key(one[1][1]) == by_key(two[1][1])
+
+
+def test_a_slice_never_names_another_domain():
+    url = "https://example.org/essay"
+    pick = web("webx", url, "x.json", title="An Essay", authors=["Jane Smith"], date="2020")
+    pick["detail"] = "detail of domain one"
+    other = web("weby", url, "y.json", title="An Essay", authors=["Jane Smith"], date="2020")
+    other["detail"] = "detail of domain two"
+    other["capture_sha256"] = "d" * 64
+    works, slices = merged({1: vf(1, pick), 2: vf(2, other)})
+    w = only_work(works)
+    assert w["pick"]["domain"] == 1 and w["web"]["capture_path"] == f"{R}/captures-1/x.json"
+    assert w["detail"] == "detail of domain one"
+    text = rm.dumps(slices[2]).decode("utf-8")
+    assert "captures-1" not in text and "domain one" not in text and "c" * 64 not in text
+    r = slices[2]["records"][0]
+    assert r["web"]["capture_path"] == f"{R}/captures-2/y.json"
+    assert r["capture_sha256"] == "d" * 64 and r["detail"] == "detail of domain two"
+
+
+def test_an_entry_type_split_is_a_disagreement():
+    a = rec("smith2020free", "Free Will", doi="10.1/x")
+    b = rec("smith2020free", "Free Will", doi="10.1/x", n=2, entry_type="incollection",
+            extra={"booktitle": "Essays"})
+    w = only_work(merged({1: vf(1, a), 2: vf(2, b)})[0])
+    assert {"field": "entry_type", "values": [
+        {"domain": 1, "local": "smith2020free", "value": "article"},
+        {"domain": 2, "local": "smith2020free", "value": "incollection"}]} in w["disagreements"]
+
+
+def test_the_identity_sorts_its_members():
+    w = {"fields": {"title": "Free Will", "year": "2020", "author": "Smith, Jane"},
+         "web": None, "members": [{"domain": 2, "local": "b"}, {"domain": 1, "local": "z"},
+                                  {"domain": 1, "local": "a"}]}
+    assert rm.work_identity(w).endswith("|1:a,1:z,2:b")
 
 
 def test_rename_changes_only_works_json():
@@ -426,6 +490,20 @@ def test_a_kill_before_the_record_leaves_no_record_and_reruns_to_the_same_bytes(
     monkeypatch.undo()
     assert st.step_merge(ctx, 2)["status"] == "ok" and st.merge_current(ctx)
     assert (workdir / f"{R}/works.json").read_bytes() == first
+
+
+def test_any_other_exception_is_crashed(workdir, monkeypatch):
+    _setup(workdir)
+    ctx = _ctx(workdir)
+
+    def boom(*a, **k):
+        raise KeyError("x")
+
+    monkeypatch.setattr(rm, "merge_works", boom)
+    res = st.step_merge(ctx, 2)
+    assert res["status"] == "crashed" and res["blocking"] == ["merge failed: KeyError: 'x'"]
+    assert ctx.store.read_record("merge")["result"]["step_status"] == "crashed"
+    assert not st.merge_current(ctx)
 
 
 def test_a_merge_error_is_crashed_and_named(workdir):

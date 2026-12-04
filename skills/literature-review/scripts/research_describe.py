@@ -127,7 +127,11 @@ def needs_description(work: dict, kept_by: set[int], *,
         work, load_capture=load_capture) is not None
 
 
-def _work_part(work: dict) -> dict:
+def work_part(work: dict) -> dict:
+    """The rename-independent identity of a work: `title_key`, `year`
+    (`year_key`), `surname_key` (`title_key` of the first author's surname)
+    and `url` (the web URL, else the `url` field). The content id's work part,
+    and the core of Merge's key identity."""
     fields = work.get("fields") or {}
     year = fields.get("year")
     url = (work["web"].get("url") if _is_web(work)
@@ -148,7 +152,7 @@ def _payload(work: dict, load_capture: Loader | None = None) -> dict:
     fillable = (work["web"].get("missing") or []) if _is_web(work) else []
     return {
         "contract": DESCRIBE_CONTRACT,
-        "work": _work_part(work),
+        "work": work_part(work),
         "basis": {"kind": basis[0], "sha256": basis[1]},
         "fillable": sorted(fillable),
     }

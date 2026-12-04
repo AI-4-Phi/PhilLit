@@ -26,7 +26,8 @@ reads). It decides nothing about identity itself:
   same values), and a difference fails Merge.
 * **`disagreements`** lists, per field, every member's value where two
   members of one work carry different non-empty values (`null` for a member
-  without the field). Only `fields` are compared.
+  without the field). The bib `fields` are compared, and the entry type,
+  recorded under the name `entry_type`; the abstract is not.
 * **`source_id`** is `research_verify._source_id(source, raw record)` of the
   pick's own `source` (Verify writes it on every API record), read from the
   pick's raw envelope through `load_raw`. No `source` (a web work, an old
@@ -41,10 +42,9 @@ set())` of the work's merged fields. A base held by one work (compared
 case-insensitively; web works count) is its key. Every work sharing a base
 gets `suffixed_key(base, identity)` (6 hex digits). A web work's key is
 always suffixed. The identity is `DOI | title key | year | surname key | URL
-| members`, joined by `|`: the normalised DOI, `bib_identity.title_key` of
-the title, `year_key` of the year, `title_key` of the first author's surname,
-the web URL (else the `url` field), and the members as `domain:local`. The
-members part separates two ungrouped same-URL web records, also within one
+| members`, joined by `|`: the normalised DOI, the four parts of
+`research_describe.work_part` (the content id's own work identity), and the
+members as `domain:local`, sorted. The members part separates two ungrouped same-URL web records, also within one
 domain. A residual collision of the whole set (equal hashes, equal
 identities, or a suffixed key equal to another base) gives every collider 12
 hex digits; a collision after that raises `KeyCollision` naming both
@@ -52,7 +52,7 @@ identities, which blocks the review.
 
 **works.json** (`{"version": 1, "merge_version": 1, "works": [...]}`, sorted
 by key) holds per work: `key`, `content_id`, `members` (`[{"domain",
-"local"}]`, canonical order), `pick` (`{"domain", "local"}`), `outcome`,
+"local"}]`, sorted), `pick` (`{"domain", "local"}`), `outcome`,
 `detail`, `entry_type`, `fields`, `field_sources`, `abstract`,
 `abstract_sha256`, `abstract_source`, `capture_sha256`, `web` (`{"url",
 "capture_path", "meta", "missing"}` or null; `capture_path` is relative to
@@ -65,15 +65,19 @@ null), `disagreements` and `dedupe_events` (`[{"pass", "winner", "loser",
 holds one record per verified record of domain N, in verified order:
 `{"key": <the domain-local key>, "outcome", "detail", "entry_type", "fields",
 "abstract", "abstract_sha256", "capture_sha256", "web", "pointers"}`, and for
-a web work `"missing"`. Everything but `key` and `pointers` (the domain's own)
-is the work's merged projection, so every domain holding a work shows it the
-same text; `web` is `{"url", "capture_path", "meta"}` or null. No members, no
-other domain's key, no citekey: a rename never changes a slice, and a new
-member changes a holder's slice only when it changes the projection (a new
-pick, a unioned field). Residual: a web pick of another domain M shows its
-`capture_path` under `captures-M`; it changes only with the pick. Two
-records of one domain that dedupe joins give two slice records with one
-projection.
+a web work `"missing"`. `key` and `pointers` are the record's own. **A slice
+never names another domain** (ruling R5e): `detail`, and for a web work the
+capture (`web.capture_path` under `captures-N`, `capture_sha256`), are
+those of domain N's own member of the work (its first in verified order;
+every web member of N was fetched by Verify-N). The rest is the work's
+merged projection (`outcome`, `entry_type`, `fields`, the abstract, and the
+web `url`, `meta` and `missing`), so every domain holding a work shows it
+the same text. `web` is `{"url", "capture_path", "meta"}` or null; it is
+null also when N's own member is not a web record (it has no capture under
+`captures-N`). No members, no other domain's key, no citekey: a rename never
+changes a slice, and a new member changes a holder's slice only when it
+changes the projection (a new pick, a unioned field). Two records of one
+domain that dedupe joins give two slice records with one projection.
 
 Files are written atomically and deterministically (sorted keys, two-space
 indent, UTF-8, a trailing newline); the same verified files give the same
@@ -100,7 +104,7 @@ import bib_fields  # noqa: E402
 import dedupe_bib  # noqa: E402
 import research_describe  # noqa: E402
 import research_verify  # noqa: E402
-from bib_identity import first_author_surname, normalize_doi, title_key, year_key  # noqa: E402
+from bib_identity import normalize_doi  # noqa: E402
 
 MERGE_VERSION = 1
 WORKS_VERSION = 1
@@ -200,20 +204,15 @@ def _norm(value) -> str:
 
 
 def work_identity(work: dict) -> str:
-    """`DOI | title key | year | surname key | URL | members` of a work."""
+    """`DOI | title key | year | surname key | URL | members` of a work: the
+    normalised DOI, `research_describe.work_part` (one owner of the rest),
+    and the members as `domain:local`, sorted."""
     fields = work.get("fields") or {}
-    web = work.get("web")
-    year = fields.get("year")
-    url = (web or {}).get("url") if web else fields.get("url")
-    members = ",".join(f"{m['domain']}:{m['local']}" for m in work.get("members") or [])
-    return "|".join([
-        normalize_doi(fields.get("doi") or ""),
-        title_key(fields.get("title") or ""),
-        year_key(year) if year else "",
-        title_key(first_author_surname(fields.get("author"), fields.get("editor"))),
-        url or "",
-        members,
-    ])
+    part = research_describe.work_part(work)
+    members = ",".join(f"{d}:{loc}" for d, loc in sorted(
+        (m["domain"], m["local"]) for m in work.get("members") or []))
+    return "|".join([normalize_doi(fields.get("doi") or ""), part["title_key"],
+                     part["year"], part["surname_key"], part["url"], members])
 
 
 def validate_keys(keys) -> None:
@@ -318,6 +317,11 @@ def _disagreements(group: list, members: dict) -> list[dict]:
                 {"domain": d, "local": k,
                  "value": (members[syn][1].get("fields") or {}).get(f) if v else None}
                 for (d, k, v), syn in zip(values, group)]})
+    types = [(members[syn][0], members[syn][1]["key"],
+              members[syn][1].get("entry_type") or "misc") for syn in group]
+    if len({t for _, _, t in types}) > 1:
+        out.append({"field": "entry_type", "values": [
+            {"domain": d, "local": k, "value": t} for d, k, t in types]})
     return out
 
 
@@ -327,7 +331,6 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
     object}`. Pure apart from the two loaders (review-relative path -> dict
     or None). Raises MergeError and KeyCollision."""
     members: dict[str, tuple[int, dict]] = {}
-    order: dict[str, int] = {}
     chunks: list[tuple[str, str]] = []
     for n in sorted(verified):
         for rec in _records(n, verified[n]):
@@ -338,7 +341,6 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
             if rec.get("web"):
                 _capture_path(n, rec)
             members[syn] = (n, rec)
-            order[syn] = len(order)
             chunks.append((f"domain-{n}", text))
     lines: list[str] = []
     outcome = _dedupe(chunks, out=lines.append, err=lines.append)
@@ -361,7 +363,7 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
 
     works: list[dict] = []
     for pick_syn, group in groups.items():
-        group.sort(key=order.__getitem__)
+        group.sort(key=lambda s: (members[s][0], members[s][1]["key"]))
         n, rec = members[pick_syn]
         state = acc[pick_syn]
         if pick_syn not in text_of:
@@ -400,20 +402,27 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
     of_member = {(m["domain"], m["local"]): w for w in works for m in w["members"]}
     slices: dict[int, dict] = {}
     for n in sorted(verified):
-        recs = []
-        for rec in _records(n, verified[n]):
+        recs = _records(n, verified[n])
+        own: dict[str, dict] = {}                 # work key -> N's first member
+        for rec in recs:
+            own.setdefault(of_member[(n, rec["key"])]["key"], rec)
+        out_recs = []
+        for rec in recs:
             w = of_member[(n, rec["key"])]
-            out = {"key": rec["key"], "outcome": w["outcome"], "detail": w["detail"],
+            mine = own[w["key"]]
+            slice_web = None
+            if w["web"] and mine.get("web"):
+                slice_web = {"url": w["web"]["url"], "capture_path": _capture_path(n, mine),
+                             "meta": w["web"]["meta"]}
+            out = {"key": rec["key"], "outcome": w["outcome"], "detail": mine.get("detail"),
                    "entry_type": w["entry_type"], "fields": w["fields"],
                    "abstract": w["abstract"], "abstract_sha256": w["abstract_sha256"],
-                   "capture_sha256": w["capture_sha256"],
-                   "web": ({k: w["web"][k] for k in ("url", "capture_path", "meta")}
-                           if w["web"] else None),
-                   "pointers": rec.get("pointers") or []}
-            if w["web"]:
+                   "capture_sha256": mine.get("capture_sha256") if slice_web else None,
+                   "web": slice_web, "pointers": rec.get("pointers") or []}
+            if slice_web:
                 out["missing"] = w["web"]["missing"]
-            recs.append(out)
-        slices[n] = {"version": WORKS_VERSION, "domain": n, "records": recs}
+            out_recs.append(out)
+        slices[n] = {"version": WORKS_VERSION, "domain": n, "records": out_recs}
     return ({"version": WORKS_VERSION, "merge_version": MERGE_VERSION, "works": works},
             slices)
 

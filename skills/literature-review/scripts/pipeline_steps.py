@@ -373,7 +373,8 @@ def step_merge(ctx: Ctx, n_domains: int) -> StepResult:
     between them leaves no record, and the rerun writes the same bytes. A
     ``MergeError`` (a record ``render`` refuses, named) or ``KeyCollision``
     is ``crashed`` with that reason, recorded with no outputs; so is an
-    input that changed during the run."""
+    input that changed during the run, and any other exception (``merge
+    failed: <type>: <message>``)."""
     unit = "merge"
     ctx.store.journal("begin", unit=unit)
     rm = _research_merge(ctx)
@@ -381,11 +382,14 @@ def step_merge(ctx: Ctx, n_domains: int) -> StepResult:
     result: dict = {"merge_version": rm.MERGE_VERSION}
     try:
         out = rm.write_merge(ctx.workdir, n_domains)
-    except (rm.MergeError, rm.KeyCollision) as exc:
-        reason = f"Merge failed: {exc}"
+    except Exception as exc:     # fail closed: any failure is a recorded crash
+        if isinstance(exc, (rm.MergeError, rm.KeyCollision)):
+            reason = f"Merge failed: {exc}"
+        else:
+            reason = f"merge failed: {type(exc).__name__}: {exc}"
         step = StepResult(status="crashed", blocking=[reason], lines={"crash": [reason]})
         return _finish(ctx, unit, inputs=before, outputs_rel=[],
-                       result={**result, "error": str(exc)}, step=step)
+                       result={**result, "error": reason}, step=step)
     after = manifest(ctx.workdir, out["inputs"])
     if after != before:
         reason = "Merge failed: its inputs changed during the run"
