@@ -800,6 +800,20 @@ def test_outline_links_follow_the_survivor_not_the_old_links(workdir):
         st.outline_links(ctx))
 
 
+def test_outline_links_drop_a_refused_key_two_domains_hold_as_one_work(workdir):
+    ctx = _ctx(workdir)
+    _links_file(workdir)
+    a = ("same", "One Work", "Ng, Al", "2001", None)
+    b = ("same", "A Different Work", "Ng, Al", "2001", None)
+    _dry_bibs(workdir, _bib_text(a), _bib_text(b))
+    (workdir / "literature-domain-3.bib").write_text(_bib_text(a), encoding="utf-8")
+    # Files 1 and 3 hold `same` as work A, file 2 as work B: dedupe refuses
+    # file 2's copy, so the key names two works and no domain can cite it.
+    # (Domains 1 and 3 do hold A: the key is dropped regardless, and so is
+    # the key B was split into.)
+    assert st.outline_links(ctx)["works"] == []
+
+
 def test_outline_links_two_single_domain_keys_merge_into_a_new_link(workdir):
     ctx = _ctx(workdir)
     _links_file(workdir)
