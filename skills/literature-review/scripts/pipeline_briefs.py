@@ -168,6 +168,23 @@ def target_length_line(target: str | None) -> str:
     return f"Target length: {target.strip()}"
 
 
+def shared_works_block(links: dict) -> str:
+    """The works two or more domains' bibliographies hold, for the outline
+    planner: one line per work in key order (the brief changes with its
+    bytes, so the order is fixed): citekey, first author, year, title and the
+    bibliography files that hold it. A sentence when there are none."""
+    works = [w for w in (links or {}).get("works") or [] if isinstance(w, dict)]
+    if not works:
+        return "No work is held by more than one domain's bibliography."
+    lines = []
+    for w in sorted(works, key=lambda w: (str(w.get("key")).lower(), str(w.get("key")))):
+        files = ", ".join(f"literature-domain-{n}.bib" for n in sorted(w.get("domains") or []))
+        lines.append(f"- `{w['key']}`: {w.get('first_author') or 'unknown author'} "
+                     f"({w.get('year') or 'n.d.'}), {w.get('title') or 'untitled'}. "
+                     f"In {files}.")
+    return "\n".join(lines)
+
+
 def other_domains_text(plan_data: dict, n: int) -> str:
     """One line per domain other than ``n``: its number, name and focus."""
     lines = [f"Domain {d['n']}: {d['name']}. Focus: {d['focus']}"

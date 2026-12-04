@@ -684,7 +684,10 @@ def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
     doi_a, doi_b = "10.1111/rati.1", "10.1111/rati.2"
     a = _record(1, "jones2010luck", {**LUCK, "doi": doi_a}, abstract=ABS_A)
     b = _record(2, "jones2010luck", {**LUCK, "doi": doi_b}, abstract=ABS_B)
-    ctx = _handmade(tmp_path, monkeypatch, {1: [a], 2: [b]},
+    # Domain 1 also holds B (under its own local key): B is held by both
+    # domains, so Merge's links list it; A only by domain 1.
+    b1 = _record(1, "jones2010luckb", {**LUCK, "doi": doi_b}, abstract=ABS_B)
+    ctx = _handmade(tmp_path, monkeypatch, {1: [a, b1], 2: [b]},
                     {(1, "jones2010luck"): cr("Luck and Agency", 2010, family="Jones",
                                               given="Bob", doi=doi_a, container="Ratio")},
                     abstracts={1: {doi_a}, 2: {doi_a}})
@@ -698,8 +701,20 @@ def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
     # The cleaner stripped B's DOI after Merge (A's CrossRef record contradicts it).
     eb_ = _entry(w, 2, key_b)
     assert "doi" not in eb_ and f"doi={doi_b}" in cleans[2]["summary"]["cleaned_entries"][key_b]
-    note_a, note_b = _entry(w, 1, key_a)["note"], eb_["note"]
+    note_a = _entry(w, 1, key_a)["note"]
+    note_b = eb_["note"]
     assert note_a != note_b
+    # Links, before the barrier: B is held by both final bibs, A by one.
+    assert st.step_merge(ctx, 2)["status"] == "ok"
+    for n in (1, 2):
+        ctx.store.write_record(
+            f"bib-{n}", inputs=ps.manifest(w, [rm.WORKS_REL, rb.annotations_rel(1),
+                                               rb.annotations_rel(2)]),
+            outputs=ps.manifest(w, [rb.bib_rel(n), *builds[n].captures]),
+            result={"step_status": "ok", "final_keys": builds[n].final_keys})
+    assert st.step_links(ctx, 2)["status"] == "ok"
+    linked = json.loads((w / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]
+    assert [(x["key"], x["domains"]) for x in linked] == [(key_b, [1, 2])]
     report = _barrier(ctx, monkeypatch)
     assert report["status"] == "complete", report.get("degraded_by") or report
     merged, parsed, out = _build_dedupe(ctx)
@@ -709,8 +724,9 @@ def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
     assert parsed["key_remaps"] == [(key_b, key_a)]
     assert key_b not in merged and merged[key_a]["note"] == note_a
     assert all(note_b != f.get("note") for f in merged.values())
-    # TODO(Task 8, ruling R7b): assert the reconciled links -- `outline_links`
-    # drops or re-keys a link that this remap touches. Task 8 builds links.
+    # The Outline boundary (ruling R7b): the planner is not shown the loser's
+    # key. Its survivor is held by one bib only, so the link is dropped.
+    assert st.outline_links(ctx)["works"] == []
 
 
 def test_noller_pair_reaches_build_as_two_entries(tmp_path, monkeypatch):

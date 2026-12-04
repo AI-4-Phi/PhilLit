@@ -79,6 +79,15 @@ changes a slice, and a new member changes a holder's slice only when it
 changes the projection (a new pick, a unioned field). Two records of one
 domain that dedupe joins give two slice records with one projection.
 
+**links** (`links`, `display_of`; the `links` step writes `research/links.json`,
+`{"version": 1, "works": [{"key", "title", "first_author", "year",
+"domains"}]}`, sorted by key). A work is a link when two or more domains'
+FINAL bibs hold its key: Merge's `members` say which domains held the work,
+the bib step's final keys say which kept it. A work one domain dropped (at
+Annotate, in the bib step or at validation) is no link. The display values
+are read from the final bib entries after every fill (`display_of`), never
+from `works.json`.
+
 Files are written atomically and deterministically (sorted keys, two-space
 indent, UTF-8, a trailing newline); the same verified files give the same
 bytes in any input order.
@@ -104,12 +113,15 @@ import bib_fields  # noqa: E402
 import dedupe_bib  # noqa: E402
 import research_describe  # noqa: E402
 import research_verify  # noqa: E402
-from bib_identity import normalize_doi  # noqa: E402
+from bib_identity import first_author_prose_surname, normalize_doi  # noqa: E402
+from generate_bibliography import clean_bibtex_str  # noqa: E402
 
 MERGE_VERSION = 1
 WORKS_VERSION = 1
 RESEARCH_DIR = research_verify.RESEARCH_DIR
 WORKS_REL = f"{RESEARCH_DIR}/works.json"
+LINKS_VERSION = 1
+LINKS_REL = f"{RESEARCH_DIR}/links.json"
 
 # The one owner of identity and merge priority: an alias, not a copy.
 _dedupe = dedupe_bib.dedupe_entries
@@ -425,6 +437,49 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
         slices[n] = {"version": WORKS_VERSION, "domain": n, "records": out_recs}
     return ({"version": WORKS_VERSION, "merge_version": MERGE_VERSION, "works": works},
             slices)
+
+
+# ------------------------------------------------------------------ links
+
+
+def _one_line(text) -> str:
+    return " ".join(clean_bibtex_str(text or "").split())
+
+
+def display_of(fields: dict) -> dict:
+    """`{"title", "first_author", "year"}` of one final bib entry's fields
+    (`bib_fields.parse_entry_fields` of the entry), as running text: braces
+    and LaTeX accents resolved, whitespace collapsed. The first author is the
+    prose surname of the author list (the editors' for an edited volume)."""
+    who = (fields.get("author") or "").strip() or (fields.get("editor") or "").strip()
+    return {"title": _one_line(fields.get("title")),
+            "first_author": _one_line(first_author_prose_surname(who)),
+            "year": _one_line(fields.get("year"))}
+
+
+def links(works: list[dict], finals: dict, display: dict) -> dict:
+    """The links object: every work of `works` (`works.json`'s list) whose
+    key two or more domains' final bibs hold. `finals`: domain -> the keys of
+    its final bib; `display`: key -> `display_of` of the final entry. Sorted
+    by key; a link without display values is a bug and raises ValueError."""
+    held: dict[str, set[int]] = {}
+    for n, keys in finals.items():
+        for key in keys:
+            held.setdefault(key, set()).add(n)
+    out = []
+    for work in works:
+        key = work["key"]
+        domains = sorted(held.get(key, ()))
+        if len(domains) < 2:
+            continue
+        shown = display.get(key)
+        if not isinstance(shown, dict):
+            raise ValueError(f"link {key!r} has no display values")
+        out.append({"key": key, "title": shown["title"],
+                    "first_author": shown["first_author"], "year": shown["year"],
+                    "domains": domains})
+    out.sort(key=lambda w: (w["key"].lower(), w["key"]))
+    return {"version": LINKS_VERSION, "works": out}
 
 
 # -------------------------------------------------------------------- I/O

@@ -609,6 +609,25 @@ def test_target_length_line():
     assert pb.target_length_line("6000 words") == "Target length: 6000 words"
 
 
+def test_shared_works_block():
+    assert "No work is held" in pb.shared_works_block({"version": 1, "works": []})
+    links = {"version": 1, "works": [
+        {"key": "zed2001b", "title": "Second {Title}", "first_author": "Zed", "year": "2001",
+         "domains": [3, 1]},
+        {"key": "Alpha1999a", "title": "First Title", "first_author": "Alpha", "year": "1999",
+         "domains": [1, 2]}]}
+    text = pb.shared_works_block(links)
+    assert text == (
+        "- `Alpha1999a`: Alpha (1999), First Title. In literature-domain-1.bib, "
+        "literature-domain-2.bib.\n"
+        "- `zed2001b`: Zed (2001), Second {Title}. In literature-domain-1.bib, "
+        "literature-domain-3.bib.")
+    # Key order, not input order: the brief's bytes stay put.
+    links["works"].reverse()
+    assert pb.shared_works_block(links) == text
+    assert pb.shared_works_block({}) == pb.shared_works_block({"works": []})
+
+
 def test_other_domains_text_excludes_the_domain_itself():
     text = pb.other_domains_text(plan_data(), 1)
     assert "Testimony and Trust (Foundations)" in text

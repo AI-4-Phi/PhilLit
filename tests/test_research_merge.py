@@ -515,3 +515,275 @@ def test_a_merge_error_is_crashed_and_named(workdir):
     assert record["result"]["step_status"] == "crashed" and record["outputs"] == {}
     assert not st.merge_current(ctx)
     assert not (workdir / f"{R}/works.json").exists()
+
+
+# ------------------------------------------------------------------- links
+#
+# `links`, `step_links`, `links_current`, `outline_links` (PL-43 Part 2, Task 8).
+
+import pipeline_briefs as pb  # noqa: E402
+import research_bib as rb  # noqa: E402
+
+J = "intermediate_files/json"
+
+
+def _bib_text(*entries):
+    """`(key, title, author, year, doi[, extra fields])` as a bib's text."""
+    return "".join(bib_build.entry_text("article", key, {
+        "author": author, "title": title, "year": year, "journal": "Mind",
+        **({"doi": doi} if doi else {}), **(extra[0] if extra else {})}) + "\n"
+        for key, title, author, year, doi, *extra in entries)
+
+
+def _bib_record(ctx, n, keys, captures=()):
+    """A `bib-<n>` record as the bib step writes it: inputs the works file and
+    every annotations file, outputs the bib (hashed now) and its captures."""
+    w = ctx.workdir
+    ctx.store.write_record(
+        f"bib-{n}", inputs=ps.manifest(w, [rm.WORKS_REL, rb.annotations_rel(1),
+                                           rb.annotations_rel(2)]),
+        outputs=ps.manifest(w, [rb.bib_rel(n), *captures]),
+        result={"step_status": "ok", "final_keys": {f"local{i}": k for i, k in enumerate(keys)},
+                "entries": len(keys)})
+
+
+@pytest.fixture
+def lr(workdir):
+    """Two domains, three works after a real Merge: Free Will (both domains,
+    one DOI), Moral Luck (domain 1) and Epistemic Luck (domain 2); both bibs
+    and both `bib-<n>` records written; no links yet."""
+    free = rec("smith2020free", "Free Will", doi="10.1/x", abstract="A")
+    free2 = rec("smith2020free", "Free Will", doi="10.1/x", n=2)
+    luck = rec("jones2019luck", "Moral Luck", "2019", "Jones, Ann")
+    epist = rec("lee2018know", "Epistemic Luck", "2018", "Lee, Bo", n=2)
+    _write(workdir, f"{R}/verified-1.json", vf(1, free, luck))
+    _write(workdir, f"{R}/verified-2.json", vf(2, free2, epist))
+    for r_, n in ((free, 1), (luck, 1), (free2, 2), (epist, 2)):
+        _write(workdir, r_["raw"]["s2"], {"results": [{"paperId": f"{n}{r_['key']}"}]})
+    _write(workdir, rb.annotations_rel(1), {"version": 2, "domain": 1, "works": []})
+    _write(workdir, rb.annotations_rel(2), {"version": 2, "domain": 2, "works": []})
+    ctx = _ctx(workdir)
+    assert st.step_merge(ctx, 2)["status"] == "ok"
+    keys = {w["fields"]["title"]: w["key"]
+            for w in json.loads((workdir / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]}
+    ctx.keys = keys
+    entry = {"Free Will": ("Smith, Jane", "2020", "10.1/x"),
+             "Moral Luck": ("Jones, Ann", "2019", None),
+             "Epistemic Luck": ("Lee, Bo", "2018", None)}
+
+    def bib(n, titles):
+        (workdir / rb.bib_rel(n)).write_text(
+            _bib_text(*((keys[t], t, *entry[t]) for t in titles)), encoding="utf-8")
+        _bib_record(ctx, n, [keys[t] for t in titles])
+
+    ctx.bib = bib
+    bib(1, ["Free Will", "Moral Luck"])
+    bib(2, ["Free Will", "Epistemic Luck"])
+    return ctx
+
+
+def test_links_only_keys_in_two_final_bibs():
+    works = [{"key": "a"}, {"key": "b"}, {"key": "c"}]
+    shown = {k: {"title": k.upper(), "first_author": "X", "year": "2000"} for k in "abc"}
+    got = rm.links(works, {1: ["a", "b"], 2: ["a", "c"], 3: ["c", "a"]}, shown)
+    assert got["version"] == 1
+    assert got["works"] == [
+        {"key": "a", "title": "A", "first_author": "X", "year": "2000", "domains": [1, 2, 3]},
+        {"key": "c", "title": "C", "first_author": "X", "year": "2000", "domains": [2, 3]}]
+    with pytest.raises(ValueError, match="display"):
+        rm.links(works, {1: ["a"], 2: ["a"]}, {})
+
+
+def test_work_dropped_by_one_domain_leaves_links(lr):
+    # Merge saw Free Will in both domains; domain 2 dropped it (it is in no
+    # final bib of domain 2), so the work is held by one bib only.
+    lr.bib(2, ["Epistemic Luck"])
+    assert st.step_links(lr, 2)["status"] == "ok"
+    assert json.loads((lr.workdir / rm.LINKS_REL).read_text(encoding="utf-8"))["works"] == []
+
+
+def test_bib_drop_after_annotate_leaves_links(lr):
+    # Both domains kept Free Will at Annotate; the bib step dropped it from
+    # domain 1 (a validation drop). The slice and annotations still say
+    # "shared", the final bibs say otherwise.
+    ann = {"version": 2, "domain": 1, "works": [
+        {"key": "smith2020free", "decision": "keep"}]}
+    _write(lr.workdir, rb.annotations_rel(1), ann)
+    lr.bib(2, ["Free Will", "Epistemic Luck"])      # the records bind the new annotations
+    lr.bib(1, ["Moral Luck"])
+    assert st.step_links(lr, 2)["status"] == "ok"
+    assert json.loads((lr.workdir / rm.LINKS_REL).read_text(encoding="utf-8"))["works"] == []
+    # With the work in both bibs it is the link.
+    lr.bib(1, ["Free Will", "Moral Luck"])
+    assert st.step_links(lr, 2)["status"] == "ok"
+    got = json.loads((lr.workdir / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]
+    assert [(w["key"], w["domains"]) for w in got] == [(lr.keys["Free Will"], [1, 2])]
+
+
+def test_links_step_writes_its_record_and_current_rule(lr):
+    res = st.step_links(lr, 2)
+    assert res["status"] == "ok", res
+    rec_ = lr.store.read_record("links")
+    assert sorted(rec_["inputs"]) == sorted([rm.WORKS_REL, rb.annotations_rel(1),
+                                             rb.annotations_rel(2)])
+    assert list(rec_["outputs"]) == [rm.LINKS_REL]
+    digests = st.generation_digests(lr, [1, 2])
+    assert {k: rec_["result"][k] for k in digests} == digests and rec_["result"]["links"] == 1
+    assert st.links_current(lr, 2)
+    # An annotations file changes: stale.
+    _write(lr.workdir, rb.annotations_rel(2), {"version": 2, "domain": 2, "works": [], "x": 1})
+    assert not st.links_current(lr, 2)
+
+
+def test_links_not_computed_while_a_bib_is_stale(lr):
+    assert st.step_links(lr, 2)["status"] == "ok" and st.links_current(lr, 2)
+    record = lr.store.read_record("links")
+    # Domain 2's bib changes after its record (no barrier left this hash).
+    with open(lr.workdir / rb.bib_rel(2), "a", encoding="utf-8") as fh:
+        fh.write("% edited\n")
+    assert not st.links_current(lr, 2)
+    (lr.workdir / rm.LINKS_REL).unlink()
+    res = st.step_links(lr, 2)
+    assert res["status"] == "blocked" and "bib-2" in res["blocking"][0]
+    assert not (lr.workdir / rm.LINKS_REL).exists()          # nothing computed
+    assert lr.store.read_record("links") == record           # no new record
+    # The same for a bib whose record is gone.
+    lr.store.drop_record("bib-1")
+    assert st.step_links(lr, 2)["status"] == "blocked"
+
+
+def test_barrier_stamp_keeps_links_current(lr):
+    import pipeline  # noqa: PLC0415
+
+    assert st.step_links(lr, 2)["status"] == "ok"
+    digests = st.generation_digests(lr, [1, 2])
+
+    def current(n):
+        return pipeline.bib_current(lr, n)
+
+    assert st.links_current(lr, 2, current=current)
+    # The barrier stamps a field into both bibs and records the new hashes.
+    for n in (1, 2):
+        path = lr.workdir / rb.bib_rel(n)
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "journal = {Mind}", "journal = {Mind},\n  evidence = {EVIDENCE-ABSTRACT}"),
+            encoding="utf-8")
+    assert not st.links_current(lr, 2)                       # the plain rule says stale
+    lr.store.write_record("barrier", inputs={}, result={"step_status": "ok"},
+                          outputs=ps.manifest(lr.workdir, [rb.bib_rel(1), rb.bib_rel(2)]))
+    assert st.links_current(lr, 2, current=current)
+    assert st.generation_digests(lr, [1, 2]) == digests      # recorded hashes, not bytes
+    # A rebuilt bib-2 (a new recorded hash) makes links stale.
+    lr.bib(2, ["Free Will"])
+    lr.store.write_record("barrier", inputs={}, result={"step_status": "ok"},
+                          outputs=ps.manifest(lr.workdir, [rb.bib_rel(1), rb.bib_rel(2)]))
+    assert st.generation_digests(lr, [1, 2]) != digests
+    assert not st.links_current(lr, 2, current=current)
+
+
+def test_keys_digest_follows_final_keys_only(lr):
+    d0 = st.generation_digests(lr, [1, 2])
+    path = lr.workdir / rb.bib_rel(2)
+    old = lr.keys["Epistemic Luck"]
+    path.write_text(path.read_text(encoding="utf-8").replace(old, old + "x"), encoding="utf-8")
+    _bib_record(lr, 2, [lr.keys["Free Will"], old + "x"])
+    d1 = st.generation_digests(lr, [1, 2])
+    assert d1["keys_digest"] != d0["keys_digest"] and d1["bib_digest"] != d0["bib_digest"]
+    assert st.generation_digests(lr, [1, 2, 3]) is None
+
+
+def test_display_uses_filled_metadata(lr):
+    # The final bib entry carries what the fills wrote; works.json does not.
+    key = lr.keys["Free Will"]
+    works = json.loads((lr.workdir / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
+    assert next(w for w in works if w["key"] == key)["fields"]["title"] == "Free Will"
+    for n, extra in ((1, "Free Will: Filled {Subtitle}"), (2, "Free Will: Filled Subtitle")):
+        path = lr.workdir / rb.bib_rel(n)
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "title = {Free Will}", f"title = {{{extra}}}"), encoding="utf-8")
+        _bib_record(lr, n, [key, lr.keys["Moral Luck" if n == 1 else "Epistemic Luck"]])
+    assert st.step_links(lr, 2)["status"] == "ok"
+    (item,) = json.loads((lr.workdir / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]
+    assert item == {"key": key, "title": "Free Will: Filled Subtitle",
+                    "first_author": "Smith", "year": "2020", "domains": [1, 2]}
+
+
+def test_links_deletes_captures_no_bib_lists(lr):
+    cap = "intermediate_files/web_captures"
+    for name in ("listed.json", "stale.json"):
+        _write(lr.workdir, f"{cap}/{name}", {"url": name})
+    _bib_record(lr, 1, [lr.keys["Free Will"], lr.keys["Moral Luck"]], captures=[f"{cap}/listed.json"])
+    res = st.step_links(lr, 2)
+    assert res["status"] == "ok"
+    assert (lr.workdir / cap / "listed.json").is_file() and not (lr.workdir / cap / "stale.json").exists()
+    assert lr.store.read_record("links")["result"]["deleted_captures"] == [f"{cap}/stale.json"]
+    # A bib record that does not bind the generation's works file blocks, and
+    # deletes nothing.
+    _write(lr.workdir, f"{cap}/stale.json", {"url": "again"})
+    lr.store.write_record("bib-2", inputs={}, outputs=ps.manifest(lr.workdir, [rb.bib_rel(2)]),
+                          result={"step_status": "ok",
+                                  "final_keys": {"a": lr.keys["Free Will"]}})
+    res = st.step_links(lr, 2)
+    assert res["status"] == "blocked" and "bib-2 does not bind" in res["blocking"][0]
+    assert (lr.workdir / cap / "stale.json").is_file()
+
+
+def _dry_bibs(w, bib1, bib2):
+    (w / "literature-domain-1.bib").write_text(bib1, encoding="utf-8")
+    (w / "literature-domain-2.bib").write_text(bib2, encoding="utf-8")
+
+
+def _links_file(w, *items):
+    _write(w, rm.LINKS_REL, {"version": 1, "works": [
+        {"key": k, "title": k, "first_author": "X", "year": "2000", "domains": d}
+        for k, d in items]})
+
+
+def test_outline_links_drop_a_build_remap_and_a_refusal(workdir):
+    ctx = _ctx(workdir)
+    # Remap: `luckb` loses its DOI in both bibs and Build's title pass joins
+    # it to `lucka` (a link too). `solo` is remapped onto `target`, which is
+    # in one bib only (no link). `same` names two works (a refusal). `ghost`
+    # is in no bib.
+    jones = ("Jones, Bob", "2010")
+    bib1 = _bib_text(("lucka", "Luck and Agency", *jones, "10.1/a"),
+                     ("luckb", "Luck and Agency", *jones, None),
+                     ("same", "One Work", "Ng, Al", "2001", None),
+                     ("keep", "Kept Alone", "Ng, Al", "2002", None),
+                     ("solo", "Solo Title", "Ro, Cy", "2005", None))
+    bib2 = _bib_text(("lucka", "Luck and Agency", *jones, "10.1/a"),
+                     ("luckb", "Luck and Agency", *jones, None),
+                     ("same", "A Different Work", "Ng, Al", "2001", None),
+                     ("keep", "Kept Alone", "Ng, Al", "2002", None),
+                     ("solo", "Solo Title", "Ro, Cy", "2005", None),
+                     ("target", "Solo Title", "Ro, Cy", "2005", "10.1/t",
+                      {"abstract": "An abstract that makes it the survivor."}))
+    _dry_bibs(workdir, bib1, bib2)
+    _links_file(workdir, ("lucka", [1, 2]), ("luckb", [1, 2]), ("same", [1, 2]),
+                ("keep", [1, 2]), ("solo", [1, 2]), ("ghost", [1, 2]))
+    got = st.outline_links(ctx)
+    assert [w["key"] for w in got["works"]] == ["keep", "lucka"]
+    assert got["version"] == 1
+    # The file itself is untouched.
+    assert len(json.loads((workdir / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]) == 6
+
+
+def test_outline_links_replace_a_remapped_key_by_its_linked_survivor(workdir):
+    ctx = _ctx(workdir)
+    jones = ("Jones, Bob", "2010")
+    _dry_bibs(workdir,
+              _bib_text(("lucka", "Luck and Agency", *jones, "10.1/a"),
+                        ("luckb", "Luck and Agency", *jones, None)),
+              _bib_text(("luckb", "Luck and Agency", *jones, None)))
+    # luckb (in both bibs) is joined to lucka (in domain 1): lucka is no link,
+    # so luckb is dropped; with lucka a link as well the two collapse.
+    _links_file(workdir, ("luckb", [1, 2]))
+    assert st.outline_links(ctx)["works"] == []
+    _links_file(workdir, ("lucka", [1, 3]), ("luckb", [1, 2]))
+    (item,) = st.outline_links(ctx)["works"]
+    assert item["key"] == "lucka" and item["domains"] == [1, 2, 3]
+
+
+def test_outline_links_without_a_links_file_raises(workdir):
+    with pytest.raises(ValueError, match="links"):
+        st.outline_links(_ctx(workdir))

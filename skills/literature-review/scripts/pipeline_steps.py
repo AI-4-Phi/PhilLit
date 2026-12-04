@@ -61,6 +61,7 @@ for _p in (str(_HERE), str(_HOOKS)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import dedupe_bib  # noqa: E402
 import pipeline_parse  # noqa: E402
 from bib_comments import is_verbatim_block  # noqa: E402
 from bib_identity import (  # noqa: E402
@@ -70,7 +71,14 @@ from bib_identity import (  # noqa: E402
     title_key,
 )
 from generate_bibliography import clean_bibtex_str  # noqa: E402
-from pipeline_store import MISSING, PIPELINE_DIR, Store, manifest, sha256_file  # noqa: E402
+from pipeline_store import (  # noqa: E402
+    MISSING,
+    PIPELINE_DIR,
+    Store,
+    StoreError,
+    manifest,
+    sha256_file,
+)
 from stamp_evidence import (  # noqa: E402
     TIER_RANK,
     entry_header,
@@ -735,6 +743,201 @@ def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None 
         step = StepResult(status="ok", blocking=[], lines=lines)
     return _finish(ctx, unit, inputs={}, outputs_rel=[],
                    result={"recorded": recorded, "pending": pending}, step=step)
+
+
+# ---------------------------------------------------------------------- links
+
+
+def _digest(obj) -> str:
+    text = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def generation_digests(ctx: Ctx, domains) -> dict | None:
+    """``{"bib_digest", "keys_digest"}`` of the ``bib-<n>`` records of
+    ``domains`` (domain order), or None when a record is missing or malformed.
+    The one helper that `links`, ``outline`` and ``write-<n>`` read, so their
+    currency rules agree.
+
+    ``bib_digest`` is the sha256 over each record's recorded OUTPUT hash of
+    its domain bib, never over the bytes on disk: the evidence barrier stamps
+    fields into the bibs after the bib step, and that must not stale a
+    record that depends on the bib step's work. ``keys_digest`` is the sha256
+    over each record's ``(n, sorted final keys)``: a pure key rename changes
+    it and nothing else."""
+    rb = _research_bib(ctx)
+    bibs, keys = [], []
+    for n in domains:
+        try:
+            rec = ctx.store.read_record(f"bib-{n}")
+        except StoreError:
+            return None
+        if rec is None:
+            return None
+        out = (rec.get("outputs") or {}).get(rb.bib_rel(n))
+        final = (rec.get("result") or {}).get("final_keys")
+        if not isinstance(out, str) or out == MISSING or not isinstance(final, dict) \
+                or not all(isinstance(v, str) for v in final.values()):
+            return None
+        bibs.append([n, out])
+        keys.append([n, sorted(final.values())])
+    return {"bib_digest": _digest(bibs), "keys_digest": _digest(keys)}
+
+
+def _works_generation(ctx: Ctx) -> str | None:
+    """The generation: the ``merge`` record's hash of ``works.json``."""
+    rm = _research_merge(ctx)
+    try:
+        rec = ctx.store.read_record("merge")
+    except StoreError:
+        return None
+    digest = ((rec or {}).get("outputs") or {}).get(rm.WORKS_REL)
+    return digest if isinstance(digest, str) and digest != MISSING else None
+
+
+def _bib_blockers(ctx: Ctx, n_domains: int,
+                  current: Callable[[int], bool] | None) -> list[str]:
+    """Why ``links`` may not be computed (or counted current) now: ``merge``
+    is not current, or some ``bib-<n>`` has no ok record, is not current
+    (``current``: the caller's currency rule, which also accepts the hashes
+    the barrier leaves; default the store's plain rule) or does not bind the
+    works file of the ``merge`` record (the generation)."""
+    rm = _research_merge(ctx)
+    if not merge_current(ctx):
+        return ["merge is not current"]
+    generation = _works_generation(ctx)
+    done = current or (lambda n: bib_current(ctx, n))
+    out = []
+    for n in range(1, n_domains + 1):
+        try:
+            rec = ctx.store.read_record(f"bib-{n}")
+        except StoreError:
+            rec = None
+        if rec is None or (rec.get("result") or {}).get("step_status") != "ok" or not done(n):
+            out.append(f"bib-{n} is not current")
+        elif (rec.get("inputs") or {}).get(rm.WORKS_REL) != generation:
+            out.append(f"bib-{n} does not bind the current works file")
+    return out
+
+
+def links_current(ctx: Ctx, n_domains: int, *,
+                  current: Callable[[int], bool] | None = None) -> bool:
+    """``links`` is current: its record's files have their hashes, it
+    finished ok, every ``bib-<n>`` is current (never otherwise: a stale bib
+    makes it stale at once), and its ``bib_digest`` and ``keys_digest`` are
+    today's. ``current``: see ``_bib_blockers``."""
+    if _bib_blockers(ctx, n_domains, current) or not ctx.store.is_current("links"):
+        return False
+    res = (ctx.store.read_record("links") or {}).get("result") or {}
+    digests = generation_digests(ctx, range(1, n_domains + 1))
+    return (digests is not None and res.get("step_status") == "ok"
+            and res.get("bib_digest") == digests["bib_digest"]
+            and res.get("keys_digest") == digests["keys_digest"])
+
+
+def step_links(ctx: Ctx, n_domains: int, *,
+               current: Callable[[int], bool] | None = None) -> StepResult:
+    """The works two or more domains kept (``research_merge.links``): writes
+    ``research/links.json`` and, once every ``bib-<n>`` of the generation is
+    current, deletes the published captures no ``bib-<n>`` lists
+    (``research_bib.stale_captures``). The record ``links`` binds
+    ``works.json`` and every ``annotations-<n>.json`` (inputs) and
+    ``links.json`` (output); ``result`` carries ``bib_digest``,
+    ``keys_digest`` (``generation_digests``) and the deleted captures.
+
+    A precondition, not a computation: while ``merge`` or any ``bib-<n>`` is
+    not current (``_bib_blockers``) the step is ``blocked`` and writes no
+    file and no record. Any other failure is ``crashed``, recorded with no
+    outputs."""
+    blockers = _bib_blockers(ctx, n_domains, current)
+    if blockers:
+        reason = "links is not computed while a bib is stale: " + "; ".join(blockers)
+        return StepResult(status="blocked", blocking=[reason], lines={})
+    unit = "links"
+    ctx.store.journal("begin", unit=unit)
+    rm, rb = _research_merge(ctx), _research_bib(ctx)
+    w = ctx.workdir
+    domains = list(range(1, n_domains + 1))
+    in_rels = [rm.WORKS_REL, *(rb.annotations_rel(n) for n in domains)]
+    before = manifest(w, in_rels)
+
+    def crashed(reason: str) -> StepResult:
+        step = StepResult(status="crashed", blocking=[reason], lines={"crash": [reason]})
+        return _finish(ctx, unit, inputs=before, outputs_rel=[],
+                       result={"error": reason}, step=step)
+
+    try:
+        works = (_read_json_dict(w / rm.WORKS_REL) or {}).get("works")
+        if not isinstance(works, list):
+            return crashed(f"links failed: {rm.WORKS_REL} is not a works file")
+        records, finals, display = [], {}, {}
+        for n in domains:
+            rec = ctx.store.read_record(f"bib-{n}") or {}
+            records.append(rec)
+            finals[n] = sorted(set(rec["result"]["final_keys"].values()))
+            entries = {e["key"]: e["fields"] for e in read_bib_entries(w / rb.bib_rel(n))}
+            for key in finals[n]:
+                if key not in display:
+                    display[key] = rm.display_of(entries[key])
+        obj = rm.links(works, finals, display)
+        digests = generation_digests(ctx, domains)
+        if digests is None:
+            return crashed("links failed: a bib record lost its digests")
+        if manifest(w, in_rels) != before:
+            return crashed("links failed: its inputs changed during the run")
+        rm.write_atomic(w / rm.LINKS_REL, rm.dumps(obj))
+        stale = rb.stale_captures(w, records)
+        for rel in stale:
+            _unlink(w / rel)
+    except Exception as exc:     # fail closed: any failure is a recorded crash
+        return crashed(f"links failed: {type(exc).__name__}: {exc}")
+    result = {"links": len(obj["works"]), "deleted_captures": stale, **digests}
+    return _finish(ctx, unit, inputs=before, outputs_rel=[rm.LINKS_REL], result=result,
+                   step=StepResult(status="ok", blocking=[], lines={}))
+
+
+def outline_links(ctx: Ctx) -> dict:
+    """The links the Outline planner is shown: ``research/links.json``
+    reconciled with what Build will do to the domain bibs. Build's dedupe
+    (``dedupe_bib.dedupe_entries``) runs dry over the same files in the same
+    order and under the same source names as ``step_build``, with no evidence
+    report (the re-stamp comes after every merge, so it decides none), and:
+
+    * a link whose key dedupe REFUSED to merge (it names two works) is
+      dropped, and so is one that is in no bib;
+    * a link dedupe REMAPS (a DOI or title merge; chains followed) is
+      replaced by its survivor: when the survivor is a link too the two
+      collapse into one entry (the domains of both), otherwise the link is
+      dropped.
+
+    Raises ValueError when ``links.json`` is missing or malformed. Returns
+    the links object (same shape as the file), sorted by key."""
+    rm = _research_merge(ctx)
+    w = ctx.workdir
+    data = _read_json_dict(w / rm.LINKS_REL)
+    if data is None or not isinstance(data.get("works"), list):
+        raise ValueError(f"{rm.LINKS_REL} is missing or not a links file")
+    chunks = [(Path(rel).name, (w / rel).read_text(encoding="utf-8"))
+              for rel in _domain_bib_rels(w)]
+
+    def silent(_line: str) -> None:
+        return None
+
+    outcome = dedupe_bib.dedupe_entries(chunks, out=silent, err=silent)
+    present = {key for _source, key in outcome.survivor_of}
+    refused = {ident[1] for ident, _new in outcome.refused}
+    remaps = list(outcome.remaps.items())
+    by_key = {item["key"]: item for item in data["works"]}
+    kept = {k for k in by_key if k in present and k not in refused}
+    domains: dict[str, set] = {k: set(by_key[k]["domains"]) for k in kept}
+    for key in sorted(kept):
+        survivor = _final_key(key, remaps)
+        if survivor != key and survivor in kept:
+            domains[survivor].update(by_key[key]["domains"])
+    out = [{**by_key[k], "domains": sorted(domains[k])} for k in sorted(kept)
+           if _final_key(k, remaps) == k]
+    out.sort(key=lambda item: (item["key"].lower(), item["key"]))
+    return {"version": data.get("version", rm.LINKS_VERSION), "works": out}
 
 
 # ----------------------------------------------------------------------- gaps
