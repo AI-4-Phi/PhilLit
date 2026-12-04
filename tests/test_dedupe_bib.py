@@ -2902,3 +2902,11 @@ def test_dedupe_entries_prints_nothing_by_itself(tmp_path, capsys):
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err == ""
     assert sink and sorted(tmp_path.iterdir()) == before
+
+
+def test_title_pass_events_without_origin_is_refused():
+    """An event names identities, which only `origin` holds: asking for
+    events without it is a caller error, never a silently empty list."""
+    from dedupe_bib import dedupe_by_title_key
+    with pytest.raises(ValueError, match="events needs origin"):
+        dedupe_by_title_key({}, events=[])

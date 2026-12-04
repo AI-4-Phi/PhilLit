@@ -714,8 +714,12 @@ def dedupe_by_title_key(
     absorbed transitively into the survivor's. When `remaps` is given, each
     merge records `removed key -> surviving key` in it (see format_key_remaps).
     When `events` and `origin` are given, each merge appends
-    `("title", winner identity, loser identity, reason)` (see DedupeOutcome).
+    `("title", winner identity, loser identity, reason)` (see DedupeOutcome);
+    `events` without `origin` raises ValueError, since an event names
+    identities only `origin` holds.
     """
+    if events is not None and origin is None:
+        raise ValueError("dedupe_by_title_key: events needs origin (events name identities)")
     seen_titles: dict[tuple, str] = {}
     group_dois: dict[str, set] = {}
     title_dupes: list[str] = []
@@ -830,8 +834,10 @@ def dedupe_entries(
     out: Callable[[str], None] = print,
     err: Callable[[str], None] = _print_err,
 ) -> DedupeOutcome:
-    """The one owner of identity and merge priority: deduplicate BibTeX text
-    without reading or writing a file.
+    """The one owner of identity and merge priority: deduplicate BibTeX text.
+    It writes no file, and reads none except, when `evidence_report` is
+    given, the report and the files that report names (captures, stored
+    full texts; see restamp_merged).
 
     `chunks` is `(source, text)` pairs in order; `text` is read exactly as
     one input .bib file is (intra-entry check, split at `\\n@`), so a pair
