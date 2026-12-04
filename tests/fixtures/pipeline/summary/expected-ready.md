@@ -82,6 +82,24 @@ Abstract check: candidates 117, corroborated 117, corroboration_deadline 2, mism
 
 Full-text pass: rejected: identity_mismatch 1; 1 stored PDFs matched no entry.
 
+## Shared works
+
+smith2019deep (Smith 2019, "Deep Trust"): found by Epistemic trust, Machine testimony; kept by Epistemic trust. Dropped by Machine testimony, with the reason:
+
+```
+Domain Machine testimony: off the domain's question
+```
+
+## Merge disagreements
+
+smith2019deep (Smith 2019, "Deep Trust"): the records Merge joined differ in year. The work's entry takes the value of the record Merge picked:
+
+```
+domain Epistemic trust, smith1: 2019
+domain Epistemic trust, smith1b: 2019
+domain Machine testimony, smith2: 2020
+```
+
 ## Source issues during literature search
 
 ```
@@ -114,13 +132,25 @@ https://example.org/post: insufficient_identity
 Domain Epistemic trust, dropped by the annotator:
 
 ```
-k1: a book review, not the book
+k1 (intermediate_files/json/s2_1_main.json record 7): a book review, not the book
 ```
 
 Domain Epistemic trust, dropped by the bib step:
 
 ```
-webx: fill not in capture (title 'Gone')
+webx (https://example.org/gone): fill not in capture (title 'Gone')
+```
+
+Domain Epistemic trust, joined into another work by Build:
+
+```
+lange1 (intermediate_files/json/s2_1_main.json record 9): lange2026deference was joined into lange2026epistemic
+```
+
+Domain Epistemic trust, merged into a kept work (kept in that work's entry; the candidate has no entry of its own):
+
+```
+smith1b (intermediate_files/json/s2_1_main.json record 5): merged into kept work smith2019deep
 ```
 
 Domain Epistemic trust, kept works whose note was not written from the attested abstract:
@@ -128,6 +158,30 @@ Domain Epistemic trust, kept works whose note was not written from the attested 
 ```
 smith2019deep: no attested abstract
 ```
+
+Domain Machine testimony, dropped by the annotator:
+
+```
+smith2 (intermediate_files/json/s2_2_main.json record 1): off the domain's question
+```
+
+## Not described
+
+No abstract text was available, so the note says the argument is not described:
+
+- muller2020trust (Müller 2020, "Trust"), kept by Machine testimony
+
+The page has no usable verbatim text, so the note says the argument is not described and the entry has no fills or span:
+
+- gone2021post (Roe 2021, "Gone"), kept by Epistemic trust
+
+The describer abstained, because the text does not state the argument:
+
+- lange2026deference (Lange 2026, "Epistemic Deference"), kept by Epistemic trust
+
+The describer gave no valid description (the review was blocked):
+
+- wang2022failed (Wang 2022, "A Failed Batch"), kept by Machine testimony; batch 1, 2 failed attempt(s)
 
 ## Sections
 
@@ -155,6 +209,16 @@ Override lines that gained a surviving key:
 
 ```
 Tier override (user request): lange2026deference, lange2026epistemic (EVIDENCE-EXISTENCE); user's description: "the paper on deference to 'expert' machines"
+```
+
+## Build joined works Merge kept apart
+
+Build joined lange2026deference (Lange 2026, "Epistemic Deference") into lange2026epistemic (Lange 2026, "Epistemic Deference to Machines"); Merge had kept them apart. The survivor's note wins.
+
+## Key refusals
+
+```
+key muller2020trust named two works (intermediate_files/literature-domain-2.bib kept as muller2020trusta); cite one of `muller2020trust`, `muller2020trusta`
 ```
 
 ## Year conflicts
@@ -290,6 +354,8 @@ The Markdown and DOCX files keep the characters the PDF lacks.
 annotator: 2 unit(s), 2 attempt(s).
 
 assembler: 3 unit(s), 3 attempt(s).
+
+describer: 1 unit(s), 2 attempt(s); describe-1 took 2 attempts.
 
 finder: 2 unit(s), 3 attempt(s); find-1 took 2 attempts.
 

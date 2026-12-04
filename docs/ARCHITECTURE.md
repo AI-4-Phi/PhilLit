@@ -18,19 +18,19 @@ workflows/review-pipeline.js   thin script: loop on `pipeline.py next`
     ↓ step-runner agent: one `pipeline.py next` per turn, returns its JSON line
     ↓ the agents the answer names, in parallel
     ├── literature-review-planner
-    ├── literature-finder ×N, then literature-annotator ×N
+    ├── literature-finder ×N, then literature-annotator ×N, then literature-describer ×B (batches of works)
     ├── synthesis-planner
     ├── synthesis-writer ×M
     └── review-assembler (fix rounds)
 
 pipeline.py worker   detached, one per review folder
-    verify and the bib step (Research), gap texts, evidence barrier, tier overrides, build, references,
+    verify, merge, the bib step and links (Research), gap texts, evidence barrier, tier overrides, build, references,
     checks, deliver, summary (Publish runs inside `next`, never in the worker)
 ```
 
 The stages: Plan, Research, Evidence, Outline, Write, Build, Check, Deliver, Publish (`pipeline.py`'s `PHASES`). The workflow shows the six in which something happens (Plan, Research, Evidence, Outline, Write, Check); Build, Deliver and Publish run inside the pipeline during a step-runner call.
 
-**Why a workflow.** Fan-out, waiting, retry limits and resume are code, not prose a model has to follow. The model keeps the parts that need judgment: planning, searching, annotating, writing, fixing prose. Subagents cannot spawn subagents, so the fan-out belongs to the workflow.
+**Why a workflow.** Fan-out, waiting, retry limits and resume are code, not prose a model has to follow. The model keeps the parts that need judgment: planning, searching, annotating, describing, writing, fixing prose. Subagents cannot spawn subagents, so the fan-out belongs to the workflow.
 
 **Why the script is thin.** The script has no shell, no filesystem and no `import`, so anything it branches on reaches it through a model's relay. It therefore decides nothing that matters for accuracy. `pipeline.py` owns the stage order, resume, retries, loop limits, every command line, every brief, every gate, the summary and the publish, all under pytest. The script's one job is to ask `next`, do what the answer says and ask again.
 
@@ -87,9 +87,9 @@ The `literature-finder` subagent uses the `philosophy-research` skill (`skills/p
 
 ## Pattern Implementation
 
-### Research: find, verify, annotate, bib per domain
+### Research: find, verify, merge, annotate, describe, bib, links
 
-**Pattern**: per domain, an agent finds, the pipeline verifies, an agent annotates, the pipeline writes the bib
+**Pattern**: per domain an agent finds and the pipeline verifies; the pipeline merges every domain's verified works into one record per work; per domain an agent keeps or drops the works and writes the domain's part of the note; an agent describes each kept work once; the pipeline builds each domain's bib and lists the works several domains keep
 
 ```
 Input: plan.json (identifies N domains)
@@ -97,16 +97,35 @@ Input: plan.json (identifies N domains)
 Per domain n, all domains in parallel at each step:
 ├── @literature-finder      → research/candidates-n.json, research/slugs-n.json,
 │                             research/captures-n/, search outputs in json/
-├── verify (worker step)    → research/verified-n.json, research/raw-n/
-├── @literature-annotator   → research/annotations-n.json
+└── verify (worker step)    → research/verified-n.json, research/raw-n/
+
+All domains at once:
+└── merge (worker step)     → research/works.json (one record per work), research/works-n.json (a slice per domain)
+
+Per domain n:
+└── @literature-annotator   → research/annotations-n.json
+
+Every kept work, in batches of 30:
+└── @literature-describer   → research/describe-k.out.json; accepted descriptions in
+                              research/describe/index/<content id>.json (manifest: research/describe/batch-k.json)
+
+Per domain n, once every domain is annotated and described:
 └── bib (worker step)       → literature-domain-n.bib, its ledgers, web_captures/, json/ raw files
+
+All domains:
+└── links (worker step)     → research/links.json
 ```
 
 - **The finder writes pointers, never a bibliography.** Each candidate names a search output file and the record in it, or a web URL and its capture. Its report lists what every search returned and the source issues.
 - **Verify fetches every record itself** (`research_verify.py`): no bibliographic field comes from a file in the review folder; the pointed record is only a hint which work to look up. A work CrossRef's record disagrees with (`conflict`) is kept on its own record, without CrossRef's fields, and listed in the summary under "Not confirmed by CrossRef". An outage leaves a candidate unresolved, never dropped: the step returns with the domain pending, is run again after progress, ends the call when it resolved nothing, and blocks after three calls without progress. A new start gives it three calls again.
-- **The annotator decides keep or drop and writes the notes** from the abstract or capture each record carries, plus the domain's overview. `research_bib.validate_annotations` checks the file against the verified records.
-- **The bib step** (`research_bib.py`, `bib_build.py`) builds the bib from Verify's fields and the annotator's notes, then validates, enriches and cleans it. Every drop (Verify's, the annotator's, the bib step's) is recorded with its reason, and the summary lists them under "Candidates not kept".
-- **Retries and the thin rule.** Each agent unit gets two attempts; a domain whose bib has fewer than five entries gets one broadened finder round. Before it, the pipeline copies the accepted round to `.r<k>` names (candidates, slugs, report); Verify and the bib step union the rounds, and the annotator starts afresh on the union. A domain with no kept work after the broaden blocks the review.
+- **Merge decides identity once** (`research_merge.py`). It runs `dedupe_bib.dedupe_entries`, the one owner of identity and merge priority, over every verified record of every domain, rendered under synthetic keys so that two works with equal derived keys are never joined by key. Each group is one work: the survivor's record, plus the fields the title pass unioned in. Code writes every citekey: a base held by one work is the key; works sharing a base, and every web work, get the base plus a six-hex identity suffix (twelve after a residual collision; a collision after that blocks the review). `works.json` records each work's members, pick, fields and `disagreements` (a field on which two members carry different values); a slice shows a work the same way in each domain that holds it and names no other domain. A verified record `render` refuses, or a key collision, fails the step with its reason, and the review blocks.
+- **The annotator decides keep or drop and writes the domain's part of the note**, from the text its slice carries (abstract or capture): a `relevance` and a `position`, an importance and tags for each kept work, and the domain's overview. A shared work is annotated by every domain that holds it. It names a work by its slice-local key; `research_bib.validate_domain_annotations` checks the file against the slice.
+- **The describer writes the work's own part of the note once** (`research_describe.py`): the core argument, and for a web work the fills for missing fields and the `web_span` fragments. It describes only works some domain kept and that have a text (an abstract, or a capture whose provenance `web_evidence` accepts). A work's content id is the sha256 of its rename-independent identity and its text's hash, so a description is reused while its text is the same. Batches of 30 sorted ids each get a manifest, hashed into the state; the describer names an id, never a citekey. The pipeline accepts a description per work into the index, and a batch or an id that fails twice blocks the review. A work without usable text gets a fixed sentence from code, and a web work without usable text gets no fills and no span.
+- **The bib step** (`research_bib.py`, `bib_build.py`) builds each domain's bib from `works.json`, the slices, every domain's annotations and the index, and runs only once every domain is annotated and described. A work a domain keeps is one entry under Merge's key. Code writes the note: for a work one domain keeps, `CORE ARGUMENT:` (the work part), `RELEVANCE:` and `POSITION:`; for a shared work, the work part, then `Domain <n> (<name>):` with `RELEVANCE:` and `POSITION:` for each keeping domain in ascending order. The importance is the highest any keeping domain gave, and the tags are the union. The step then validates, enriches and cleans the bib. Every drop (Verify's, the annotator's, the bib step's) is recorded with its reason.
+- **`links`** lists the works two or more domains' final bibs hold (`research/links.json`). The Outline planner's brief lists them, reconciled against what Build's own dedupe will remap or refuse.
+- **Retries and the thin rule.** Each agent unit gets two attempts; a domain whose bib has fewer than five entries gets one broadened finder round. Before it, the pipeline copies the accepted round to `.r<k>` names (candidates, slugs, report); Verify and the bib step union the rounds. A domain with no kept work after the broaden blocks the review.
+- **What a change makes stale.** An annotator runs again only when the bytes of its slice, or a capture it binds, change. An effective broaden (new verified works) reruns Merge, the annotators whose slice changed, every bib and `links`, and describes only new content ids. A broaden that changes no slice (`works.json` byte-identical) reruns no annotator and no describer: the domain's bib is rebuilt, because its note carries the round's gaps, and the deterministic steps after it run again. An indexed description is used while its content id is needed. A pure key rename reruns the bibs, `links`, the outline and the writers, never an annotator or a description: the outline and each section bind `keys_digest`, the hash of every bib's final keys.
+- **The summary traces every candidate.** Each Verify pointer of a domain has exactly one disposition in `run-summary.md`: a Verify drop, a domain drop, a bib drop, a merged member of a kept work, removal at Build (joined into another work, or kept under a new key after a refused same-key merge), or kept. The summary also lists the shared works, the fields on which merged records disagree, the kept works whose argument has no description (and why), and Merge's errors.
 - The barrier stamps the domain bibs and re-points their cleaning ledgers; both still count as the bib step's current outputs. Then `acquire_fulltext.py --gaps`, then `evidence_barrier.py` once, after every domain has finished; the Outline stage starts only on a `complete` or `degraded` evidence report.
 
 ### Outline and Write: synthesis planning and section-by-section writing
@@ -182,7 +201,7 @@ Residuals, accepted:
 skills/literature-review/
 ├── SKILL.md                              # Front door: checks, review folder, named works, its few questions, starts the workflow, shows the outcome
 ├── references/revising.md                # Revision procedure (main session, no workflow)
-├── briefs/                               # One delegation-brief template per agent role (planner, finder, annotator, synthesis-planner, writer, assembler)
+├── briefs/                               # One delegation-brief template per agent role (planner, finder, annotator, describer, synthesis-planner, writer, assembler)
 └── scripts/
     ├── pipeline.py                       # The state machine (decide) and the CLI: anchor, start, next, worker, outcome, abandon, revision-check, revision-publish
     ├── pipeline_store.py                 # State file, short lock, hash-bound records, journal
@@ -193,7 +212,9 @@ skills/literature-review/
     ├── pipeline_summary.py               # run-summary.md, run-digest.md and run-report.json, composed by rule
     ├── pipeline_finish.py                # Summary step, Publish, outcome file
     ├── research_verify.py                # Verify: the finder's pointers to records the pipeline fetches itself
-    ├── research_bib.py                   # The bib step's pure part: a domain bib from Verify's records and the annotator's notes
+    ├── research_merge.py                 # Merge: one record and one citekey per work across domains (works.json, a slice per domain) and the links
+    ├── research_describe.py              # Describe: the content id, which works need a description, batches, manifests, the index
+    ├── research_bib.py                   # The bib step's pure part: a domain bib from works.json, the annotations and the descriptions
     ├── bib_build.py                      # Fields and keys from fetched records; the identity rules Verify applies
     ├── assemble_review.py                # Assemble sections into final review
     ├── normalize_headings.py             # Normalize section/subsection heading numbering
@@ -259,7 +280,8 @@ workflows/
 agents/                                   # all internal to the workflow; all but step-runner read a brief and write a report file
 ├── literature-review-planner.md          # Decomposes research into domains
 ├── literature-finder.md                  # Searches one domain and writes candidate pointers
-├── literature-annotator.md               # Keeps or drops each verified work and writes its note
+├── literature-annotator.md               # Keeps or drops each work of a domain and writes the domain's relevance and position
+├── literature-describer.md               # Describes each kept work once: its argument, and for a web work the fills and spans
 ├── synthesis-planner.md                  # Creates review outline
 ├── synthesis-writer.md                   # Writes review sections
 ├── review-assembler.md                   # Fixes what the checks report (no shell)

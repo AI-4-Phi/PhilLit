@@ -66,6 +66,15 @@ Rules, first match wins:
    one; the pipeline keeps the earlier round's files as ``.r<k>`` copies and
    Verify and the bib step union the rounds. A thin domain already
    broadened is accepted, unless its bib has no entry at all: that blocks.
+   What a broaden makes stale: ``verify-<n>`` and ``merge`` always; an
+   ``annotate-<m>`` only when the bytes of its slice change (an effective
+   broaden changes the slice of every domain that holds a work whose merged
+   projection changed), and a describe batch only through new content ids.
+   A broaden that finds nothing new leaves ``works.json`` and every slice
+   byte-identical, so no annotator and no describer runs again; the domain's
+   ``bib-<n>`` is stale anyway (it binds the find rounds, and its note's
+   NOTABLE_GAPS carries their gaps), so the bib step rebuilds it and
+   ``links`` and the steps after it run again.
 4. Evidence: gap texts once, the barrier (a nonzero exit blocks), overrides.
 5. Outline: like Plan. Its record, and each ``write-<n>``'s, is current
    only while its ``keys_digest`` is today's (a key rename stales them);

@@ -95,7 +95,7 @@ Or enable auto-update for the ai4phi marketplace in the `/plugin` → Marketplac
 The review runs as one Claude Code workflow. A Python pipeline decides every step and enforces every check; AI agents do the reading and writing.
 
 1. **Plan** — an agent breaks your topic into searchable research domains
-2. **Research** — for each domain, a finder agent searches the academic databases and points to candidate works; the pipeline verifies them and builds the domain's bibliography, and an annotator agent decides what to keep and writes the notes. How much a finder finds depends strongly on the effort level it runs at; PhilLit runs the finders at medium effort, which keeps a review's cost down but finds less literature than high effort would
+2. **Research** — for each domain, a finder agent searches the academic databases and points to candidate works; the pipeline verifies them and merges the works of all domains into one record each; an annotator agent per domain decides what to keep and writes its domain's part of the notes, a describer agent describes each kept work once, and the pipeline builds the domain bibliographies. How much a finder finds depends strongly on the effort level it runs at; PhilLit runs the finders at medium effort, which keeps a review's cost down but finds less literature than high effort would
 3. **Evidence** — the pipeline verifies every reference and records what the review may claim about it: from its full text, its abstract, a web page, an encyclopedia entry, or only that it exists
 4. **Outline** — an agent designs the structure of the review from the collected literature
 5. **Write** — one agent per section drafts it, checking each claim against what the evidence allows

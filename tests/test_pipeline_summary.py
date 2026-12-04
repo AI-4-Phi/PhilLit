@@ -3,6 +3,7 @@ records and reports of a review folder. Records and reports are written by
 hand in the shapes pipeline_steps.py and the agents write, with real script
 lines taken from tests/fixtures/pipeline/."""
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -167,6 +168,91 @@ Guidance.
 """
 
 
+def cid(name: str) -> str:
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()
+
+
+def ptr(n: int, i: int) -> dict:
+    return {"file": f"intermediate_files/json/s2_{n}_main.json", "record": i}
+
+
+def work(key, members, *, fields=None, content_id=None, web=None, disagreements=(), outcome="matched"):
+    return {"key": key, "content_id": content_id,
+            "members": [{"domain": d, "local": loc} for d, loc in members],
+            "pick": {"domain": members[0][0], "local": members[0][1]},
+            "outcome": outcome, "detail": "identity agrees", "entry_type": "article",
+            "fields": fields or {}, "field_sources": {}, "abstract": None,
+            "abstract_sha256": None, "abstract_source": None, "capture_sha256": None,
+            "web": web, "raw": {}, "source_id": None, "disagreements": list(disagreements),
+            "dedupe_events": []}
+
+
+def f(author, title, year):
+    return {"author": author, "title": title, "year": year}
+
+
+def index_entry(ctx, content_id: str, *, abstained: bool):
+    write_json(ctx, f"{RES}/describe/index/{content_id}.json", {
+        "version": 1, "id": content_id, "abstained": abstained,
+        "note": None if abstained else "The work argues something.", "web_span": [], "fill": {},
+        "basis_sha256": "b" * 64, "batch": 1, "attempt": "describe-1-1",
+        "manifest_sha256": "c" * 64})
+
+
+def build_research(ctx):
+    """Merge, Annotate, Describe and the bib step of two domains, with one
+    candidate for every disposition and one work for every section."""
+    smith = work("smith2019deep", [(1, "smith1"), (1, "smith1b"), (2, "smith2")],
+                 fields=f("Smith, Ann", "Deep Trust", "2019"), content_id=cid("smith"),
+                 disagreements=[{"field": "year", "values": [
+                     {"domain": 1, "local": "smith1", "value": "2019"},
+                     {"domain": 1, "local": "smith1b", "value": "2019"},
+                     {"domain": 2, "local": "smith2", "value": "2020"}]}])
+    lange1 = work("lange2026deference", [(1, "lange1")], content_id=cid("lange1"),
+                  fields=f("Lange, Anna", "Epistemic Deference", "2026"))
+    lange2 = work("lange2026epistemic", [(2, "lange2")], content_id=cid("lange2"),
+                  fields=f("Lange, Anna", "Epistemic Deference to Machines", "2026"))
+    review = work("book2020review", [(1, "k1")], fields=f("Doe, Jane", "A Book Review", "2020"))
+    gone = work("gone2021post", [(1, "webx")], fields=f("Roe, Rick", "Gone", "2021"),
+                web={"url": "https://example.org/gone", "capture_path": "c.json",
+                     "meta": {}, "missing": []})
+    muller = work("muller2020trust", [(2, "muller2")], fields=f("M{\\\"u}ller, Max", "Trust", "2020"))
+    wang = work("wang2022failed", [(2, "wang2")], content_id=cid("wang"),
+                fields=f("Wang, Wei", "A Failed Batch", "2022"))
+    write_json(ctx, f"{RES}/works.json", {"version": 1, "merge_version": 1, "works": [
+        smith, lange1, lange2, review, gone, muller, wang]})
+    record(ctx, "merge", {"step_status": "ok", "blocking": [], "merge_version": 1, "domains": 2,
+                          "works": 7, "shared": 1, "disagreements": 1})
+    write_json(ctx, f"{RES}/verified-1.json", {"version": 1, "domain": 1, "drops": [
+        {"pointers": [ptr(1, 3)], "outcome": "no_match", "detail": "no source found the work"},
+        {"pointers": [{"stage": "web", "url": "https://example.org/post", "capture": "p.json"}],
+         "outcome": "insufficient_identity", "detail": None}], "records": [
+        {"key": "smith1", "pointers": [ptr(1, 4)], "outcome": "matched"},
+        {"key": "smith1b", "pointers": [ptr(1, 5)], "outcome": "matched"},
+        {"key": "k1", "pointers": [ptr(1, 7)], "outcome": "matched"},
+        {"key": "webx", "pointers": [{"stage": "web", "url": "https://example.org/gone",
+                                       "capture": "g.json"}], "outcome": "matched"},
+        {"key": "lange1", "pointers": [ptr(1, 9)], "outcome": "matched"}]})
+    write_json(ctx, f"{RES}/verified-2.json", {"version": 1, "domain": 2, "drops": [], "records": [
+        {"key": "smith2", "pointers": [ptr(2, 1)], "outcome": "matched"},
+        {"key": "lange2", "pointers": [ptr(2, 2), ptr(2, 3)], "outcome": "matched"},
+        {"key": "muller2", "pointers": [ptr(2, 4)], "outcome": "matched"},
+        {"key": "wang2", "pointers": [ptr(2, 5)], "outcome": "matched"}]})
+    keep = {"decision": "keep", "reason": "on topic"}
+    write_json(ctx, f"{RES}/annotations-1.json", {"version": 2, "domain": 1, "works": [
+        {"key": "smith1", **keep}, {"key": "smith1b", "decision": "drop", "reason": "same as smith1"},
+        {"key": "k1", "decision": "drop", "reason": "a book review, not the book"},
+        {"key": "webx", **keep}, {"key": "lange1", **keep}]})
+    write_json(ctx, f"{RES}/annotations-2.json", {"version": 2, "domain": 2, "works": [
+        {"key": "smith2", "decision": "drop", "reason": "off the domain's question"},
+        {"key": "lange2", **keep}, {"key": "muller2", **keep}, {"key": "wang2", **keep}]})
+    write_json(ctx, f"{RES}/describe/batch-1.json", {"version": 1, "batch": 1, "works": []})
+    index_entry(ctx, cid("smith"), abstained=False)
+    index_entry(ctx, cid("lange1"), abstained=True)
+    index_entry(ctx, cid("lange2"), abstained=False)
+    return {"smith": smith}
+
+
 def build_rich(ctx, *, delivered=True):
     """A review folder after Deliver with something to report in every
     section of the summary."""
@@ -247,24 +333,25 @@ def build_rich(ctx, *, delivered=True):
                            "listed_per_search": {}, "search_date": "2026-12-01",
                            "search_sources": ["S2"]})
         record(ctx, f"annotate-{n}", {})
-        drops = [{"key": f"k{n}", "pointers": [], "stage": "annotate", "reason": "off topic"}]
-        if n == 1:
-            drops.append({"key": "webx", "pointers": [], "stage": "bib",
-                          "reason": "fill not in capture", "detail": "title 'Gone'"})
-        record(ctx, f"bib-{n}", {"step_status": "ok", "entries": entries, "drops": drops,
-                                 "basis_changed": [{"key": "smith2019deep",
-                                                    "reason": "no attested abstract"}]
-                                 if n == 1 else []})
+    record(ctx, "describe-1", {})
+    build_research(ctx)
+    drops_1 = [{"key": "k1", "pointers": [ptr(1, 7)], "stage": "annotate",
+                "reason": "a book review, not the book"},
+               {"key": "webx", "pointers": [], "stage": "bib",
+                "reason": "fill not in capture", "detail": "title 'Gone'"}]
+    record(ctx, "bib-1", {"step_status": "ok", "entries": 12, "drops": drops_1,
+                          "final_keys": {"smith1": "smith2019deep", "lange1": "lange2026deference"},
+                          "aliases": {"smith1b": "smith2019deep"},
+                          "basis_changed": [{"key": "smith2019deep",
+                                             "reason": "no attested abstract"}]})
+    record(ctx, "bib-2", {"step_status": "ok", "entries": 4,
+                          "drops": [{"key": "smith2", "pointers": [ptr(2, 1)], "stage": "annotate",
+                                     "reason": "off the domain's question"}],
+                          "final_keys": {"lange2": "lange2026epistemic",
+                                         "muller2": "muller2020trust", "wang2": "wang2022failed"},
+                          "aliases": {}, "basis_changed": []})
     # an earlier find round of domain 1 (the broaden's copy) adds its issue
     write_json(ctx, f"{RES}/find-1.r1.report.json", {"source_issues": ["CORE:  no API key set"]})
-    write_json(ctx, f"{RES}/verified-1.json", {"version": 1, "domain": 1, "records": [], "drops": [
-        {"pointers": [{"file": "intermediate_files/json/s2_1_main.json", "record": 3}],
-         "outcome": "no_match", "detail": "no source found the work"},
-        {"pointers": [{"stage": "web", "url": "https://example.org/post", "capture": "p.json"}],
-         "outcome": "insufficient_identity", "detail": None}]})
-    write_json(ctx, f"{RES}/annotations-1.json", {"works": [
-        {"key": "k1", "decision": "drop", "reason": "a book review, not the book"},
-        {"key": "kept1", "decision": "keep", "reason": "on topic"}]})
     record(ctx, "write-1", {})
     report(ctx, "write-1", {"attempt": "write-1-1", "section_path": str(w / "synthesis-section-1.md"),
                             "claims_checked": 1,
@@ -278,6 +365,8 @@ def build_rich(ctx, *, delivered=True):
     record(ctx, "build", {
         "step_status": "ok", "blocking": [], "title": "Demo", "heading_errors": [],
         "fulltext_lost": [FULLTEXT_LOST], "key_remaps": [list(KEY_REMAP)],
+        "key_refused": [["intermediate_files/literature-domain-2.bib", "muller2020trust",
+                         "muller2020trusta"]],
         "overrides_changed": [OVERRIDE_LANGE.replace("lange2026deference", "lange2026deference, lange2026epistemic")],
         "assemble_warnings": [],
         "year_conflicts": [
@@ -320,8 +409,11 @@ def build_rich(ctx, *, delivered=True):
                            "not_built": [], "pdf_missing_characters": [PDF_WARN]})
     ctx.store.save_state({
         "attempts": {"plan": 1, "find-1": 2, "find-2": 1, "annotate-1": 1, "annotate-2": 1,
-                     "outline": 1, "write-1": 1, "write-2": 2, "assemble-1": 1, "assemble-2": 1,
-                     "assemble-3": 1},
+                     "describe-1": 2, "outline": 1, "write-1": 1, "write-2": 2, "assemble-1": 1,
+                     "assemble-2": 1, "assemble-3": 1},
+        "describe_batches": {"1": {"ids": [cid("wang")], "manifest_sha256": "c" * 64,
+                                   "attempts": 2, "report_failures": 0}},
+        "describe_id_attempts": {cid("wang"): 2},
         "broadened": ["find-1"], "worker_restarts": 1, "fix_round": 3,
         "flags": {"split_done": True, "cleanup_done": True, "rendered_done": True}})
 
@@ -375,18 +467,225 @@ def test_candidates_not_kept_lists_each_stage_once_with_its_reason(tmp_path):
         "intermediate_files/json/s2_1_main.json record 3: no_match (no source found the work)",
         "https://example.org/post: insufficient_identity"]
     # the annotator's drop comes from its file, never a second time from bib-<n>
-    assert nk["annotate"] == ["k1: a book review, not the book"]
-    assert nk["bib"] == ["webx: fill not in capture (title 'Gone')"]
+    assert nk["annotate"] == [
+        "k1 (intermediate_files/json/s2_1_main.json record 7): a book review, not the book"]
+    assert nk["bib"] == [
+        "webx (https://example.org/gone): fill not in capture (title 'Gone')"]
+    assert nk["merged"] == [
+        "smith1b (intermediate_files/json/s2_1_main.json record 5): merged into kept work "
+        "smith2019deep"]
+    assert nk["build"] == [
+        "lange1 (intermediate_files/json/s2_1_main.json record 9): lange2026deference was "
+        "joined into lange2026epistemic"]
     assert nk["basis_changed"] == ["smith2019deep: no attested abstract"]
-    assert data["domains"][1]["not_kept"]["annotate"] == []     # no annotations file
-    assert data["counts"]["not_kept"] == {"verify": 2, "annotate": 1, "bib": 1}
+    assert data["domains"][1]["not_kept"]["annotate"] == [
+        "smith2 (intermediate_files/json/s2_2_main.json record 1): off the domain's question"]
+    assert data["counts"]["not_kept"] == {"verify": 2, "annotate": 2, "bib": 1, "build": 1}
+    assert data["counts"]["merged"] == 1
     assert data["domains"][0]["candidates"] == 15 and data["domains"][0]["sources"] == 12
     digest = sm.render_digest(data, "run-summary.md")
-    assert ("4 candidates not kept: 2 dropped by Verify, 1 dropped by the annotator, "
-            "1 dropped by the bib step (see Candidates not kept).") in digest
+    assert ("6 candidates not kept: 2 dropped by Verify, 2 dropped by the annotator, "
+            "1 dropped by the bib step, 1 joined into another work by Build "
+            "(see Candidates not kept).") in digest
+    assert "1 candidate merged into a kept work (see Candidates not kept)." in digest
     assert ("1 kept work with a note not written from the attested abstract "
             "(see Candidates not kept).") in digest
     assert "## Candidates not kept" in md
+
+
+def test_every_pointer_has_one_disposition(tmp_path):
+    """Each candidate of the rich case, kept or not, leaves exactly one trace,
+    and the one shows the record that decided it."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    rows = [r for d in data["domains"] for r in d["dispositions"]]
+    pointers = [p for r in rows for p in r["pointers"]]
+    fed = []       # every pointer the fixture's verified files hold
+    for n in (1, 2):
+        v = json.loads((ctx.workdir / RES / f"verified-{n}.json").read_text(encoding="utf-8"))
+        for x in [*v["drops"], *v["records"]]:
+            fed += [sm._one_pointer(p) for p in x["pointers"]]
+    assert sorted(pointers) == sorted(fed) and len(set(fed)) == len(fed) == 12
+    by = {(r["key"] or r["pointers"][0]): r["disposition"] for r in rows}
+    assert by == {
+        "intermediate_files/json/s2_1_main.json record 3": "verify_drop",
+        "https://example.org/post": "verify_drop",
+        "smith1": "kept", "smith1b": "merged", "k1": "domain_drop", "webx": "bib_drop",
+        "lange1": "build_remap", "smith2": "domain_drop", "lange2": "kept",
+        "muller2": "build_refused", "wang2": "kept"}
+    assert not [r for r in rows if r["disposition"] in ("pending", "untraced")]
+    assert [r["to"] for r in rows if r["disposition"] in ("build_remap", "build_refused")] == [
+        "lange2026epistemic", "muller2020trusta"]
+
+
+def test_a_dropped_sibling_of_a_kept_member_is_merged_not_dropped(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    row = next(r for r in data["domains"][0]["dispositions"] if r["key"] == "smith1b")
+    assert row["disposition"] == "merged" and row["work"] == "smith2019deep"
+
+
+def test_a_work_dropped_by_the_bib_step_traces_every_member(tmp_path):
+    """The bib step records one drop for a work (its first kept member); every
+    other member of the work in that domain traces to it."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.write_record("bib-1", inputs={}, outputs={}, result={
+        "step_status": "ok", "entries": 0, "final_keys": {}, "aliases": {}, "basis_changed": [],
+        "drops": [{"key": "smith1", "pointers": [], "stage": "clean",
+                   "reason": "cleaned entry fails validation", "detail": "a bad field"}]})
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    rows = {r["key"]: r for r in data["domains"][0]["dispositions"] if r["key"]}
+    assert rows["smith1"]["disposition"] == rows["smith1b"]["disposition"] == "bib_drop"
+    assert rows["smith1b"]["reason"] == "cleaned entry fails validation"
+
+
+def test_candidates_wait_for_the_records_that_decide_them(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.drop_record("bib-1")
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    rows = {r["key"]: r["disposition"] for r in data["domains"][0]["dispositions"] if r["key"]}
+    assert rows["smith1"] == rows["lange1"] == "pending"
+    assert rows["k1"] == "domain_drop"      # the annotation alone decides it
+    (ctx.workdir / RES / "works.json").unlink()
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert {r["disposition"] for r in data["domains"][0]["dispositions"] if r["key"]} == {"pending"}
+
+
+def test_shared_works_name_who_found_kept_and_dropped_each(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    [w] = data["shared_works"]
+    assert w["key"] == "smith2019deep" and w["kept_by"] == [1]
+    assert [d["name"] for d in w["domains"]] == ["Epistemic trust", "Machine testimony"]
+    assert w["dropped_by"] == [{"n": 2, "reason": "off the domain's question"}]
+    section = md.split("## Shared works", 1)[1].split("\n## ", 1)[0]
+    assert 'smith2019deep (Smith 2019, "Deep Trust"): found by Epistemic trust, Machine testimony; ' \
+           "kept by Epistemic trust. Dropped by Machine testimony, with the reason:" in section
+    assert "```\nDomain Machine testimony: off the domain's question\n```" in section
+    assert ("1 work found by more than one domain (see Shared works)."
+            in sm.render_digest(data, "x"))
+
+
+def test_a_work_one_domain_found_is_no_shared_work(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    works = json.loads((ctx.workdir / RES / "works.json").read_text(encoding="utf-8"))
+    works["works"] = [w for w in works["works"] if w["key"] != "smith2019deep"]
+    write_json(ctx, f"{RES}/works.json", works)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["shared_works"] == [] and "## Shared works" not in md
+
+
+def test_merge_disagreements_show_every_members_value(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    [x] = data["merge_disagreements"]
+    assert x["field"] == "year" and [v["value"] for v in x["values"]] == ["2019", "2019", "2020"]
+    assert ("```\ndomain Epistemic trust, smith1: 2019\ndomain Epistemic trust, smith1b: 2019\n"
+            "domain Machine testimony, smith2: 2020\n```") in md
+    assert ("1 field where the records of a merged work disagree (see Merge disagreements)."
+            in sm.render_digest(data, "x"))
+
+
+def test_not_described_splits_into_four_reasons(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    nd = data["not_described"]
+    assert {k: [x["key"] for x in v] for k, v in nd.items()} == {
+        "no_basis": ["muller2020trust"], "no_verbatim_page": ["gone2021post"],
+        "abstained": ["lange2026deference"], "failed_batch": ["wang2022failed"]}
+    assert nd["failed_batch"][0]["batch"] == 1 and nd["failed_batch"][0]["attempts"] == 2
+    section = md.split("## Not described", 1)[1].split("\n## ", 1)[0]
+    for key in ("muller2020trust", "gone2021post", "lange2026deference", "wang2022failed"):
+        assert f"- {key} (" in section
+    assert "smith2019deep" not in section and "lange2026epistemic" not in section
+    assert ("Argument not described for 4 kept works: 1 no abstract text, 1 page without "
+            "verbatim text, 1 abstained by the describer, 1 failed batch (see Not described)."
+            in sm.render_digest(data, "x"))
+
+
+def test_a_batch_still_in_progress_is_not_a_failure(tmp_path):
+    """A needed id missing from the index counts as failed only once its
+    batch or the id used every attempt."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.save_state({"describe_batches": {"1": {"ids": [cid("wang")], "attempts": 1,
+                                                     "manifest_sha256": "c" * 64}}})
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert data["not_described"]["failed_batch"] == []
+
+
+def test_a_work_nobody_kept_needs_no_description(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ann = json.loads((ctx.workdir / RES / "annotations-2.json").read_text(encoding="utf-8"))
+    for w in ann["works"]:
+        if w["key"] == "wang2":
+            w.update(decision="drop", reason="off topic")
+    write_json(ctx, f"{RES}/annotations-2.json", ann)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["not_described"]["failed_batch"] == []
+
+
+def test_build_joined_works_name_both_keys_and_works(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["build_joined"] == [{
+        "removed": "lange2026deference", "survivor": "lange2026epistemic",
+        "removed_work": 'Lange 2026, "Epistemic Deference"',
+        "survivor_work": 'Lange 2026, "Epistemic Deference to Machines"'}]
+    assert ('Build joined lange2026deference (Lange 2026, "Epistemic Deference") into '
+            'lange2026epistemic (Lange 2026, "Epistemic Deference to Machines"); Merge had '
+            "kept them apart." in md)
+    assert ("1 pair of works Build joined that Merge kept apart "
+            "(see Build joined works Merge kept apart)." in sm.render_digest(data, "x"))
+
+
+def test_key_refusals_use_the_checks_finding_text(tmp_path):
+    import pipeline_steps  # noqa: PLC0415
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    [r] = data["key_refusals"]
+    finding = pipeline_steps.key_refused_finding(*r)
+    assert f"## Key refusals\n\n```\n{finding}\n```" in md
+    assert "1 key refusal (see Key refusals)." in sm.render_digest(data, "x")
+
+
+def test_merge_errors_name_the_refused_record(tmp_path):
+    ctx = make_ctx(tmp_path)
+    reason = "Merge failed: domain 2 record 'wang2': cannot be rendered: bad entry type"
+    ctx.store.write_record("merge", inputs={}, outputs={}, result={
+        "step_status": "crashed", "blocking": [reason], "merge_version": 1, "domains": 2,
+        "error": reason})
+    data, md = sm.compose_summary(ctx, outcome="blocked", reason=reason)
+    assert data["merge_errors"] == [reason]
+    assert f"## Merge errors\n\nThe merge step failed, so no domain was annotated from merged works:\n\n```\n{reason}\n```" in md
+    assert "The merge step failed (see Merge errors)." in sm.render_digest(data, "x")
+
+
+def test_a_good_merge_has_no_errors_section(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["merge_errors"] == [] and "## Merge errors" not in md
+
+
+def test_describe_batches_are_agent_units(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["agents"]["roles"]["describer"] == {"units": 1, "attempts": 2, "retried": [
+        {"unit": "describe-1", "attempts": 2, "accepted": True}]}
+    assert "describer: 1 unit(s), 2 attempt(s); describe-1 took 2 attempts." in md
 
 
 def test_a_domain_without_a_bib_record_is_not_researched(tmp_path):
@@ -569,7 +868,7 @@ def test_digest_is_short_and_points_to_the_full_report(tmp_path):
     assert lines[0] == "The review passed its checks."
     assert lines[1].startswith("Lange 2026") and lines[1].endswith(sm.NAMED_WORK_RISK)
     assert lines[-1] == "Full report: intermediate_files/run-summary.md"
-    assert len(lines) <= 30    # the rich case holds every kind of problem at once
+    assert len(lines) <= 40    # the rich case holds every kind of problem at once
     assert all(len(x) < 400 for x in lines)
 
 

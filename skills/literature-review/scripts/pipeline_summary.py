@@ -36,8 +36,23 @@ state machine and the CLI): ``state["attempts"]`` ``{unit: int}``,
 ``pipeline_parse.parse_acquire_one``'s dict for that anchor;
 ``research/verified-<n>.json`` ``drops`` (``{pointers, outcome, detail}``)
 and its ``records`` with outcome ``conflict`` (``key``, ``raw``, ``detail``),
-``research/annotations-<n>.json`` ``works`` (``decision``, ``reason``) and
-the find rounds' ``research/find-<n>.r<k>.report.json`` copies.
+``research/annotations-<n>.json`` ``works`` (``decision``, ``reason``),
+``research/works.json`` (Merge: ``works`` with ``members``, ``content_id``,
+``disagreements``), the ``bib-<n>`` records' ``final_keys``, ``aliases`` and
+``drops``, the ``build`` record's ``key_remaps`` and ``key_refused``, the
+``merge`` record's ``error``, the describe index
+(``research_describe.described``), ``state["describe_batches"]`` and
+``state["describe_id_attempts"]``, and the find rounds'
+``research/find-<n>.r<k>.report.json`` copies.
+
+Every candidate (a Verify pointer) of a domain gets exactly one disposition
+(``_trace``): ``verify_drop``, ``domain_drop`` (its work has no member the
+domain kept), ``bib_drop`` (the bib step or the cleaner dropped the work),
+``merged`` (an alias of the kept work, ``bib-<n>``'s ``aliases``),
+``build_remap`` (Build joined the work into another), ``build_refused``
+(Build kept it under another key) or ``kept``; ``pending`` while the
+records that decide it are not there yet, ``untraced`` when they are there
+and do not say. Each is read from the record that holds the decision.
 
 Standard library plus the repo's modules; nothing is read from the
 environment.
@@ -88,12 +103,15 @@ OVERRIDES_PATH = "tier-overrides.md"
 STEPS_DIR = f"{PIPELINE_DIR}/steps"
 
 ROLE_OF_PREFIX = {"plan": "planner", "find": "finder", "annotate": "annotator",
-                  "outline": "synthesis-planner", "write": "writer", "assemble": "assembler"}
-_UNIT_RE = re.compile(r"^(plan|outline|find|annotate|write|assemble)(?:-(\d+))?$")
+                  "describe": "describer", "outline": "synthesis-planner",
+                  "write": "writer", "assemble": "assembler"}
+_UNIT_RE = re.compile(r"^(plan|outline|find|annotate|describe|write|assemble)(?:-(\d+))?$")
 RESEARCH_DIR = "intermediate_files/research"
-# bib-<n>'s drops of these stages; its "annotate" drops are the annotator's,
-# read from the annotations file.
+WORKS_PATH = f"{RESEARCH_DIR}/works.json"
+# bib-<n>'s drops of these stages; its "annotate" drops are the annotator's
+# decisions, read from the annotations file.
 _BIB_DROP_STAGES = ("bib", "clean")
+_DOMAIN_BIB_RE = re.compile(r"literature-domain-(\d+)\.bib$")
 _TICKS_RE = re.compile(r"`+")
 
 
@@ -463,41 +481,165 @@ def _earlier_find_reports(ctx, n: int) -> list[dict]:
     return [d for _, d in sorted(found, key=lambda x: x[0])]
 
 
+def _one_pointer(p) -> str:
+    """One Verify pointer as the finder wrote it."""
+    if isinstance(p, dict) and p.get("stage") == "web":
+        return str(p.get("url"))
+    if isinstance(p, dict):
+        return f"{p.get('file')} record {p.get('record')}"
+    return str(p)
+
+
+def _pointer_texts(pointers) -> list[str]:
+    return [_one_pointer(p) for p in pointers] if isinstance(pointers, list) else []
+
+
 def _pointer_text(pointers) -> str:
     """Verify's pointers of a dropped work, as the finder wrote them."""
-    parts = []
-    for p in pointers if isinstance(pointers, list) else []:
-        if isinstance(p, dict) and p.get("stage") == "web":
-            parts.append(str(p.get("url")))
-        elif isinstance(p, dict):
-            parts.append(f"{p.get('file')} record {p.get('record')}")
-    return "; ".join(parts) or "no pointer"
+    return "; ".join(_pointer_texts(pointers)) or "no pointer"
 
 
-def _not_kept(ctx, n: int, bib: dict | None) -> dict:
-    """Domain n's candidates not kept, by stage, each with its reason:
-    Verify's drops (``verified-<n>.json``), the annotator's (decision
-    ``drop`` in ``annotations-<n>.json``) and the bib step's (``bib-<n>``'s
-    drops of the stages ``bib`` and ``clean``); and the kept works whose
-    note basis changed (``basis_changed``)."""
+def _domain_names(ctx) -> dict[int, str]:
+    return {d["n"]: str(d.get("name") or f"domain {d['n']}") for d in _plan_domains(ctx)}
+
+
+def _work_label(work: dict) -> str:
+    """`Author year, "Title"` of a Merge work, as running text
+    (``research_merge.display_of``, the one owner of that reading)."""
+    from research_merge import display_of  # noqa: PLC0415
+    shown = display_of(work.get("fields") or {})
+    who = " ".join(x for x in (shown["first_author"], shown["year"]) if x)
+    if who and shown["title"]:
+        return f'{who}, "{shown["title"]}"'
+    return who or f'"{shown["title"]}"'
+
+
+def _research(ctx, domains: list[dict]) -> dict:
+    """What the traces and the cross-domain sections read: Merge's works (None
+    while ``works.json`` is missing or unreadable), who holds each member,
+    every domain's annotations by local key, and the names."""
+    data = _read_json(locate(ctx, WORKS_PATH))
+    works = [w for w in (data.get("works") if isinstance(data, dict) else None) or []
+             if isinstance(w, dict) and isinstance(w.get("key"), str)] \
+        if isinstance(data, dict) else None
+    of_member: dict = {}
+    for w in works or []:
+        for m in w.get("members") or []:
+            if isinstance(m, dict):
+                of_member[(m.get("domain"), m.get("local"))] = w
+    anns: dict = {}
+    for d in domains:
+        ann = _read_json(locate(ctx, f"{RESEARCH_DIR}/annotations-{d['n']}.json"))
+        if isinstance(ann, dict) and isinstance(ann.get("works"), list):
+            anns[d["n"]] = {w["key"]: w for w in ann["works"]
+                            if isinstance(w, dict) and isinstance(w.get("key"), str)}
+    return {"works": works, "of_member": of_member, "anns": anns,
+            "names": {d["n"]: str(d.get("name") or f"domain {d['n']}") for d in domains}}
+
+
+def _refused_domain(source) -> int | None:
+    m = _DOMAIN_BIB_RE.search(str(source))
+    return int(m.group(1)) if m else None
+
+
+def _after_build(key: str, n: int, remaps: dict, refused: list) -> dict | None:
+    """What Build did to domain ``n``'s entry ``key``, or None when it stayed
+    as it was: ``{"disposition": "build_remap", "to": survivor}`` or
+    ``{"disposition": "build_refused", "to": new key}``."""
+    if key in remaps:
+        return {"disposition": "build_remap", "to": remaps[key]}
+    for r in refused:
+        if isinstance(r, (list, tuple)) and len(r) == 3 and r[1] == key \
+                and _refused_domain(r[0]) in (None, n):
+            return {"disposition": "build_refused", "to": r[2]}
+    return None
+
+
+def _trace_record(n: int, rec: dict, bib: dict | None, res: dict, remaps: dict,
+                  refused: list) -> dict:
+    """The one disposition of a verified record's pointers."""
+    local = rec.get("key")
+    row = {"pointers": _pointer_texts(rec.get("pointers")), "key": local}
+    work = res["of_member"].get((n, local)) if res["works"] is not None else None
+    ann = res["anns"].get(n)
+    if res["works"] is None or ann is None:
+        return {**row, "disposition": "pending"}
+    if work is None or local not in ann:
+        return {**row, "disposition": "untraced",
+                "reason": "no recorded decision for this record"}
+    mine = [m["local"] for m in work.get("members") or []
+            if isinstance(m, dict) and m.get("domain") == n]
+    if not any(ann.get(loc, {}).get("decision") == "keep" for loc in mine):
+        return {**row, "disposition": "domain_drop", "reason": ann[local].get("reason")}
+    if bib is None:
+        return {**row, "disposition": "pending"}
+    finals = bib.get("final_keys") if isinstance(bib.get("final_keys"), dict) else {}
+    aliases = bib.get("aliases") if isinstance(bib.get("aliases"), dict) else {}
+    if local in finals or local in aliases:
+        final = finals.get(local) or aliases[local]
+        built = _after_build(final, n, remaps, refused)
+        if local in aliases:
+            row = {**row, "disposition": "merged", "work": final}
+            return {**row, "then": built} if built else row
+        if built:
+            return {**row, **built, "work": final}
+        return {**row, "disposition": "kept", "work": final}
+    for d in bib.get("drops") or []:
+        if isinstance(d, dict) and d.get("stage") in _BIB_DROP_STAGES and d.get("key") in mine:
+            return {**row, "disposition": "bib_drop", "reason": d.get("reason"),
+                    "detail": d.get("detail")}
+    return {**row, "disposition": "untraced", "reason": "no recorded decision for this record"}
+
+
+def _trace(ctx, n: int, bib: dict | None, res: dict, remaps: dict, refused: list) -> list[dict]:
+    """Every candidate of domain ``n`` with its one disposition (module
+    docstring): one row per Verify drop and per verified record."""
     verified = _read_json(locate(ctx, f"{RESEARCH_DIR}/verified-{n}.json"))
-    verify = []
-    for x in (verified.get("drops") if isinstance(verified, dict) else None) or []:
+    verified = verified if isinstance(verified, dict) else {}
+    rows = []
+    for x in verified.get("drops") or []:
         if isinstance(x, dict):
-            detail = f" ({x['detail']})" if x.get("detail") else ""
-            verify.append(f"{_pointer_text(x.get('pointers'))}: {x.get('outcome')}{detail}")
-    ann = _read_json(locate(ctx, f"{RESEARCH_DIR}/annotations-{n}.json"))
-    annotate = [f"{w.get('key')}: {w.get('reason')}"
-                for w in (ann.get("works") if isinstance(ann, dict) else None) or []
-                if isinstance(w, dict) and w.get("decision") == "drop"]
-    bib_drops = []
-    for x in (bib or {}).get("drops") or []:
-        if isinstance(x, dict) and x.get("stage") in _BIB_DROP_STAGES:
-            detail = f" ({x['detail']})" if x.get("detail") else ""
-            bib_drops.append(f"{x.get('key')}: {x.get('reason')}{detail}")
+            rows.append({"pointers": _pointer_texts(x.get("pointers")), "key": None,
+                         "disposition": "verify_drop", "reason": x.get("outcome"),
+                         "detail": x.get("detail")})
+    for rec in verified.get("records") or []:
+        if isinstance(rec, dict) and isinstance(rec.get("key"), str):
+            rows.append(_trace_record(n, rec, bib, res, remaps, refused))
+    return rows
+
+
+def _row_text(row: dict) -> str:
+    where = f" ({'; '.join(row['pointers'])})" if row["pointers"] else ""
+    detail = f" ({row['detail']})" if row.get("detail") else ""
+    d = row["disposition"]
+    if d == "verify_drop":
+        return f"{'; '.join(row['pointers']) or 'no pointer'}: {row['reason']}{detail}"
+    if d in ("domain_drop", "bib_drop"):
+        return f"{row['key']}{where}: {row['reason']}{detail}"
+    if d == "merged":
+        text = f"{row['key']}{where}: merged into kept work {row['work']}"
+        then = row.get("then")
+        if then:
+            text += f", which Build {_BUILD_WORDS[then['disposition']]} {then['to']}"
+        return text
+    return f"{row['key']}{where}: {row['work']} {_BUILD_WORDS[d]} {row['to']}"
+
+
+_BUILD_WORDS = {"build_remap": "was joined into", "build_refused": "was kept under the key"}
+
+
+def _not_kept(rows: list[dict], bib: dict | None) -> dict:
+    """Domain n's candidates not kept, by disposition, each with its reason:
+    Verify's drops, the annotator's (a domain drop), the bib step's, the
+    works Build joined into another; the candidates merged into a kept work;
+    and the kept works whose note basis changed (``basis_changed``)."""
+    def pick(*names):
+        return [_row_text(r) for r in rows if r["disposition"] in names]
     basis = [f"{x.get('key')}: {x.get('reason')}" for x in (bib or {}).get("basis_changed") or []
              if isinstance(x, dict)]
-    return {"verify": verify, "annotate": annotate, "bib": bib_drops, "basis_changed": basis}
+    return {"verify": pick("verify_drop"), "annotate": pick("domain_drop"),
+            "bib": pick("bib_drop"), "build": pick("build_remap"),
+            "merged": pick("merged"), "basis_changed": basis}
 
 
 def _not_confirmed(ctx, n: int, bib: dict | None) -> list[dict]:
@@ -523,9 +665,122 @@ def _not_confirmed(ctx, n: int, bib: dict | None) -> list[dict]:
     return out
 
 
-def _domain(ctx, d: dict) -> dict:
+def _members(work: dict) -> list[tuple[int, str]]:
+    return sorted((m["domain"], m["local"]) for m in work.get("members") or []
+                  if isinstance(m, dict) and isinstance(m.get("domain"), int)
+                  and isinstance(m.get("local"), str))
+
+
+def _keeping(work: dict, res: dict) -> list[int]:
+    """The domains one of whose members of ``work`` the annotator kept."""
+    return sorted({n for n, loc in _members(work)
+                   if res["anns"].get(n, {}).get(loc, {}).get("decision") == "keep"})
+
+
+def _shared_works(res: dict) -> list[dict]:
+    """Works more than one domain found (Merge's ``members`` span two or more
+    domains): who kept each and who dropped it, with the dropping domain's
+    own reason (its first member's, in local-key order)."""
+    out = []
+    for work in res["works"] or []:
+        holders = sorted({n for n, _loc in _members(work)})
+        if len(holders) < 2:
+            continue
+        kept = _keeping(work, res)
+        dropped = []
+        for n in holders:
+            if n in kept or n not in res["anns"]:
+                continue
+            loc = next(loc for m, loc in _members(work) if m == n)
+            dropped.append({"n": n, "reason": res["anns"][n].get(loc, {}).get("reason")})
+        out.append({"key": work["key"], "work": _work_label(work),
+                    "domains": [{"n": n, "name": res["names"].get(n)} for n in holders],
+                    "kept_by": kept, "dropped_by": dropped})
+    return out
+
+
+def _disagreements(res: dict) -> list[dict]:
+    """Merge's ``disagreements``: per work and field, every member's value."""
+    out = []
+    for work in res["works"] or []:
+        for dis in work.get("disagreements") or []:
+            if isinstance(dis, dict):
+                out.append({"key": work["key"], "work": _work_label(work),
+                            "field": dis.get("field"),
+                            "values": [{"domain": v.get("domain"), "local": v.get("local"),
+                                        "value": v.get("value")}
+                                       for v in dis.get("values") or [] if isinstance(v, dict)]})
+    return out
+
+
+def _not_described(ctx, state: dict, res: dict) -> dict:
+    """The works some domain kept whose bib note has no description of their
+    argument, by reason. ``content_id`` is Merge's own record of whether a
+    work has a basis: ``null`` is no basis (a web work: a page without
+    verbatim text); a work with an id is described, abstained (the index's
+    ``abstained``) or, with its id missing from the index after its batch or
+    the id used every attempt, a failed batch."""
+    out = {"no_basis": [], "no_verbatim_page": [], "abstained": [], "failed_batch": []}
+    if not res["works"]:
+        return out
+    import research_describe as rd  # noqa: PLC0415
+    held = []
+    for work in res["works"] or []:
+        kept = _keeping(work, res)
+        if not kept:
+            continue
+        item = {"key": work["key"], "work": _work_label(work),
+                "domains": [res["names"].get(n, str(n)) for n in kept]}
+        cid = work.get("content_id")
+        if cid is None:
+            out["no_verbatim_page" if work.get("web") else "no_basis"].append(item)
+        else:
+            held.append((cid, item))
+    index = rd.described(ctx.workdir, [cid for cid, _ in held])
+    batches = state.get("describe_batches") if isinstance(state.get("describe_batches"), dict) else {}
+    id_attempts = state.get("describe_id_attempts") \
+        if isinstance(state.get("describe_id_attempts"), dict) else {}
+    owner = rd.batch_of(batches)
+    for cid, item in held:
+        if cid in index:
+            if index[cid].get("abstained"):
+                out["abstained"].append(item)
+            continue
+        k = owner.get(cid)
+        batch = batches.get(str(k)) if k is not None else None
+        tries = id_attempts.get(cid, 0)
+        spent = isinstance(batch, dict) and (batch.get("attempts") or 0) >= rd.MAX_ATTEMPTS
+        if tries >= rd.MAX_ATTEMPTS or spent:
+            out["failed_batch"].append({**item, "batch": k, "attempts": tries})
+    return out
+
+
+def _build_joined(res: dict, remaps: dict) -> list[dict]:
+    """Each pair of works Build joined (Build's ``key_remaps``) that Merge
+    kept apart, with the work each key names in ``works.json``."""
+    by_key = {w["key"]: w for w in res["works"] or []}
+    out = []
+    for removed, survivor in sorted(remaps.items()):
+        out.append({"removed": removed, "survivor": survivor,
+                    "removed_work": _work_label(by_key[removed]) if removed in by_key else None,
+                    "survivor_work": _work_label(by_key[survivor]) if survivor in by_key else None})
+    return out
+
+
+def _merge_errors(ctx) -> list[str]:
+    """Why the merge step failed, from its record: the reason names the
+    record ``render`` refused, or the two works whose keys collide."""
+    rec = _result(ctx, "merge") or {}
+    if rec.get("step_status") in (None, "ok"):
+        return []
+    reason = rec.get("error") or next(iter(rec.get("blocking") or []), None)
+    return [reason or f"the merge step ended {rec.get('step_status')}"]
+
+
+def _domain(ctx, d: dict, res: dict, remaps: dict, refused: list) -> dict:
     """One domain's research: the finder's report (sources and issues of
-    every round), the bib step's entry count, the candidates not kept."""
+    every round), the bib step's entry count, every candidate's disposition
+    and the candidates not kept."""
     n = d["n"]
     rep = _report(ctx, f"find-{n}")
     bib = _result(ctx, f"bib-{n}")
@@ -535,11 +790,12 @@ def _domain(ctx, d: dict) -> dict:
         for issue in r.get("source_issues") or []:
             if isinstance(issue, str) and issue not in issues:
                 issues.append(issue)
+    rows = _trace(ctx, n, bib, res, remaps, refused)
     entry = {"n": n, "name": d.get("name"), "accepted": accepted,
              "candidates": rep.get("sources") if rep else None,
              "sources": bib.get("entries") if accepted else None,
              "source_issues": issues if rep else [], "notable_gaps": None,
-             "not_kept": _not_kept(ctx, n, bib),
+             "dispositions": rows, "not_kept": _not_kept(rows, bib),
              "not_confirmed": _not_confirmed(ctx, n, bib)}
     if accepted and not entry["source_issues"]:
         entry["notable_gaps"] = _notable_gaps(ctx, n)
@@ -561,7 +817,11 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     blocking = list((check or {}).get("blocking") or [])
     rounds = _assembler_rounds(ctx, state)
 
-    domains = [_domain(ctx, d) for d in _plan_domains(ctx)]
+    plan_domains = _plan_domains(ctx)
+    res = _research(ctx, plan_domains)
+    remap_table = {r[0]: r[1] for r in remaps if len(r) == 2}
+    refused = [list(r) for r in (build or {}).get("key_refused") or []]
+    domains = [_domain(ctx, d, res, remap_table, refused) for d in plan_domains]
 
     sections = []
     for s in _outline_sections(ctx):
@@ -605,6 +865,12 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
             "summary": barrier.get("summary") if isinstance(barrier.get("summary"), dict) else {},
             "report_extract": barrier.get("report_extract") or {}},
         "domains": domains,
+        "merge_errors": _merge_errors(ctx),
+        "shared_works": _shared_works(res),
+        "merge_disagreements": _disagreements(res),
+        "not_described": _not_described(ctx, state, res),
+        "build_joined": _build_joined(res, remap_table),
+        "key_refusals": [list(r) for r in refused],
         "sections": sections,
         "build": None if build is None else {
             "step_status": build.get("step_status"),
@@ -648,7 +914,14 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "sources": sum(d["sources"] or 0 for d in domains),
         "source_issues": sum(len(d["source_issues"]) for d in domains),
         "not_kept": {k: sum(len(d["not_kept"][k]) for d in domains)
-                     for k in ("verify", "annotate", "bib")},
+                     for k in ("verify", "annotate", "bib", "build")},
+        "merged": sum(len(d["not_kept"]["merged"]) for d in domains),
+        "merge_errors": len(report["merge_errors"]),
+        "shared_works": len(report["shared_works"]),
+        "merge_disagreements": len(report["merge_disagreements"]),
+        "not_described": {k: len(v) for k, v in report["not_described"].items()},
+        "build_joined": len(report["build_joined"]),
+        "key_refusals": len(report["key_refusals"]),
         "basis_changed": sum(len(d["not_kept"]["basis_changed"]) for d in domains),
         "not_confirmed": sum(len(d["not_confirmed"]) for d in domains),
         "sections": len(sections),
@@ -845,7 +1118,8 @@ def _md_sources(data: dict) -> list[str]:
 
 
 _NOT_KEPT = (("verify", "dropped by Verify"), ("annotate", "dropped by the annotator"),
-             ("bib", "dropped by the bib step"))
+             ("bib", "dropped by the bib step"), ("build", "joined into another work by Build"))
+_MERGED_WORDS = "merged into a kept work (kept in that work's entry; the candidate has no entry of its own)"
 
 
 def _md_not_kept(data: dict) -> list[str]:
@@ -856,11 +1130,95 @@ def _md_not_kept(data: dict) -> list[str]:
             if nk[key]:
                 parts.append(f"Domain {d['name']}, {words}:")
                 parts.extend(_fence(x) for x in nk[key])
+        if nk["merged"]:
+            parts.append(f"Domain {d['name']}, {_MERGED_WORDS}:")
+            parts.extend(_fence(x) for x in nk["merged"])
         if nk["basis_changed"]:
             parts.append(f"Domain {d['name']}, kept works whose note was not written from "
                          "the attested abstract:")
             parts.extend(_fence(x) for x in nk["basis_changed"])
     return parts
+
+
+def _domain_list(names) -> str:
+    return ", ".join(str(x) for x in names) or "no domain"
+
+
+def _md_merge_errors(data: dict) -> list[str]:
+    parts = []
+    if data["merge_errors"]:
+        parts.append("The merge step failed, so no domain was annotated from merged works:")
+        parts.extend(_fence(x) for x in data["merge_errors"])
+    return parts
+
+
+def _md_shared(data: dict) -> list[str]:
+    parts = []
+    names = {d["n"]: d["name"] for d in data["domains"]}
+    for w in data["shared_works"]:
+        found = _domain_list(f"{d['name'] or names.get(d['n'])}" for d in w["domains"])
+        kept = _domain_list(names.get(n, n) for n in w["kept_by"])
+        text = f"{w['key']} ({w['work']}): found by {found}; kept by {kept}."
+        if w["dropped_by"]:
+            text += " Dropped by " + _domain_list(names.get(x["n"], x["n"])
+                                                  for x in w["dropped_by"]) + ", with the reason:"
+            parts.append(text)
+            parts.extend(_fence(f"Domain {names.get(x['n'], x['n'])}: {x['reason']}")
+                         for x in w["dropped_by"])
+        else:
+            parts.append(text)
+    return parts
+
+
+def _md_disagreements(data: dict) -> list[str]:
+    parts = []
+    names = {d["n"]: d["name"] for d in data["domains"]}
+    for x in data["merge_disagreements"]:
+        parts.append(f"{x['key']} ({x['work']}): the records Merge joined differ in {x['field']}. "
+                     "The work's entry takes the value of the record Merge picked:")
+        rows = [f"domain {names.get(v['domain'], v['domain'])}, {v['local']}: "
+                f"{'(none)' if v['value'] is None else v['value']}" for v in x["values"]]
+        parts.append(_fence("\n".join(rows)))
+    return parts
+
+
+_NOT_DESCRIBED = (
+    ("no_basis", "No abstract text was available, so the note says the argument is not described:"),
+    ("no_verbatim_page", "The page has no usable verbatim text, so the note says the argument "
+                         "is not described and the entry has no fills or span:"),
+    ("abstained", "The describer abstained, because the text does not state the argument:"),
+    ("failed_batch", "The describer gave no valid description (the review was blocked):"))
+
+
+def _md_not_described(data: dict) -> list[str]:
+    parts = []
+    for key, words in _NOT_DESCRIBED:
+        items = data["not_described"][key]
+        if items:
+            parts.append(words)
+            rows = []
+            for x in items:
+                tail = f"; batch {x['batch']}, {x['attempts']} failed attempt(s)" \
+                    if key == "failed_batch" else ""
+                rows.append(f"- {x['key']} ({x['work']}), kept by {_domain_list(x['domains'])}{tail}")
+            parts.append("\n".join(rows))
+    return parts
+
+
+def _md_build_joined(data: dict) -> list[str]:
+    parts = []
+    for x in data["build_joined"]:
+        def one(key, label):
+            return f"{key} ({label})" if label else key
+        parts.append(f"Build joined {one(x['removed'], x['removed_work'])} into "
+                     f"{one(x['survivor'], x['survivor_work'])}; Merge had kept them apart. "
+                     "The survivor's note wins.")
+    return parts
+
+
+def _md_key_refusals(data: dict) -> list[str]:
+    from pipeline_steps import key_refused_finding  # noqa: PLC0415
+    return [_fence(key_refused_finding(*r)) for r in data["key_refusals"] if len(r) == 3]
 
 
 def _md_not_confirmed(data: dict) -> list[str]:
@@ -1040,10 +1398,15 @@ def render_markdown(data: dict) -> str:
                       "the review was published.")
     for title, fn in (("Named works", _md_named), ("Anchors", _md_anchors),
                       ("Gap texts", _md_gaps), ("Evidence barrier", _md_barrier),
+                      ("Merge errors", _md_merge_errors), ("Shared works", _md_shared),
+                      ("Merge disagreements", _md_disagreements),
                       ("Source issues during literature search", _md_sources),
                       ("Candidates not kept", _md_not_kept),
+                      ("Not described", _md_not_described),
                       ("Not confirmed by CrossRef", _md_not_confirmed),
                       ("Sections", _md_sections), ("Build", _md_build),
+                      ("Build joined works Merge kept apart", _md_build_joined),
+                      ("Key refusals", _md_key_refusals),
                       ("Year conflicts", _md_years), ("Checks", _md_checks),
                       ("Fix rounds", _md_rounds), ("Delivery", _md_delivery),
                       ("Agents", _md_agents)):
@@ -1155,11 +1518,28 @@ def render_digest(data: dict, summary_rel: str) -> str:
     if c["source_issues"]:
         lines.append(f"{_n(c['source_issues'], 'search-source issue')} during the literature "
                      "search (see Source issues during literature search).")
+    if c["merge_errors"]:
+        lines.append("The merge step failed (see Merge errors).")
     nk = c["not_kept"]
     if any(nk.values()):
         bits = [f"{nk[k]} {w}" for k, w in _NOT_KEPT if nk[k]]
         lines.append(f"{_n(sum(nk.values()), 'candidate')} not kept: " + ", ".join(bits)
                      + " (see Candidates not kept).")
+    if c["merged"]:
+        lines.append(f"{_n(c['merged'], 'candidate')} merged into a kept work "
+                     "(see Candidates not kept).")
+    if c["shared_works"]:
+        lines.append(f"{_n(c['shared_works'], 'work')} found by more than one domain "
+                     "(see Shared works).")
+    if c["merge_disagreements"]:
+        lines.append(f"{_n(c['merge_disagreements'], 'field')} where the records of a merged "
+                     "work disagree (see Merge disagreements).")
+    nd = c["not_described"]
+    if any(nd.values()):
+        words = {"no_basis": "no abstract text", "no_verbatim_page": "page without verbatim text",
+                 "abstained": "abstained by the describer", "failed_batch": "failed batch"}
+        lines.append(f"Argument not described for {_n(sum(nd.values()), 'kept work')}: " + ", ".join(f"{nd[k]} {words[k]}" for k in words if nd[k])
+                     + " (see Not described).")
     if c["not_confirmed"]:
         lines.append(f"{_n(c['not_confirmed'], 'kept work')} not confirmed by CrossRef "
                      "(see Not confirmed by CrossRef).")
@@ -1173,6 +1553,11 @@ def render_digest(data: dict, summary_rel: str) -> str:
                             narrowed and f"narrowed {_n(narrowed, 'claim')}") if b]
         lines.append("Writers " + " and ".join(bits) + " (see Sections).")
     build = data["build"] or {}
+    if c["build_joined"]:
+        lines.append(f"{_n(c['build_joined'], 'pair')} of works Build joined that Merge kept "
+                     "apart (see Build joined works Merge kept apart).")
+    if c["key_refusals"]:
+        lines.append(f"{_n(c['key_refusals'], 'key refusal')} (see Key refusals).")
     if build.get("fulltext_lost"):
         lines.append(f"{_n(len(build['fulltext_lost']), 'work')} lost the full-text tier in the "
                      "merge (see Build).")
