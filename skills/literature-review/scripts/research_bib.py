@@ -306,6 +306,28 @@ def _str_list(v) -> bool:
     return isinstance(v, list) and all(isinstance(s, str) and s.strip() for s in v)
 
 
+def fill_errors(fill: dict, where: str) -> list[str]:
+    """The fill grammar of a web work's missing fields: keys from
+    `_FILL_KEYS`, `title` and `date` non-empty strings, `authors` a non-empty
+    list of names, and no text the bib cannot hold. Annotate's check and
+    Describe's (`research_describe`) share it."""
+    errs: list[str] = []
+    for k, v in fill.items():
+        if k not in _FILL_KEYS:
+            errs.append(f"{where}: fill has unknown field {k!r}")
+        elif k == "authors":
+            if not _str_list(v) or not v:
+                errs.append(f"{where}: fill authors is not a list of names")
+            else:
+                for a in v:
+                    errs += text_errors(a, f"{where}: fill author")
+        elif not isinstance(v, str) or not v.strip():
+            errs.append(f"{where}: fill {k} is not a non-empty string")
+        else:
+            errs += text_errors(v, f"{where}: fill {k}")
+    return errs
+
+
 def validate_annotations(ann, verified) -> list[str]:
     """Every reason Annotate's file does not fit Verify's records, or [].
 
@@ -389,19 +411,7 @@ def validate_annotations(ann, verified) -> list[str]:
             fill = {}
         if fill and rec is not None and not is_web:
             errs.append(f"{where}: fill on a work that is not a web work")
-        for k, v in fill.items():
-            if k not in _FILL_KEYS:
-                errs.append(f"{where}: fill has unknown field {k!r}")
-            elif k == "authors":
-                if not _str_list(v) or not v:
-                    errs.append(f"{where}: fill authors is not a list of names")
-                else:
-                    for a in v:
-                        errs += text_errors(a, f"{where}: fill author")
-            elif not isinstance(v, str) or not v.strip():
-                errs.append(f"{where}: fill {k} is not a non-empty string")
-            else:
-                errs += text_errors(v, f"{where}: fill {k}")
+        errs += fill_errors(fill, where)
         if decision == "keep":
             note = w.get("note")
             if not isinstance(note, str) or not note.strip():
