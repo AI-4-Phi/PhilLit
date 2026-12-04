@@ -853,10 +853,11 @@ def derive_key(fields: dict, taken: set[str]) -> str:
     return next(base + s for s in _suffixes() if base + s not in lowered)
 
 
-def suffixed_key(key: str, salt: str) -> str:
-    """`key` + the first 6 hex digits of sha256(salt). A web work's final key
-    is `suffixed_key(derive_key(fields, taken), f"{url}|{domain}")`."""
-    return key + hashlib.sha256(salt.encode("utf-8")).hexdigest()[:6]
+def suffixed_key(key: str, salt: str, *, digits: int = 6) -> str:
+    """`key` + the first `digits` (default 6) hex digits of sha256(salt). A
+    web work's final key is `suffixed_key(derive_key(fields, taken),
+    f"{url}|{domain}")`; 12 digits separate a residual collision."""
+    return key + hashlib.sha256(salt.encode("utf-8")).hexdigest()[:digits]
 
 
 # --- web --------------------------------------------------------------------------------

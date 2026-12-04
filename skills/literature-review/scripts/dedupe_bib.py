@@ -10,6 +10,9 @@ Also handles:
 - Refusing a DOI merge of two entries whose title AND first author both
   differ (`_two_works`, printed as `[DEDUPE-DOI-REFUSED]`): a database
   record can carry another work's DOI
+- Refusing a same-key merge of two works from two sources whose titles
+  differ (`same_key_two_works`, printed as `[DEDUPE-KEY-REFUSED]`; PL-77):
+  the incoming one is re-keyed, a narrow backstop
 """
 
 import argparse
@@ -25,7 +28,8 @@ from pybtex.database import parse_string
 # Import identity/matching helpers from bib_identity (single source of truth)
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
-from bib_identity import fallback_key, normalize_doi, same_work_year, title_key  # noqa: E402,F401
+from bib_identity import (fallback_key, normalize_doi, same_work_year,  # noqa: E402,F401
+                          title_key, titles_differ_by_subtitle)
 from bib_comments import is_verbatim_block  # noqa: E402
 from cleaning_marker import has_marker, marker_removed_fields  # noqa: E402
 
@@ -34,8 +38,12 @@ sys.path.pop(0)
 # Sibling module, same insert/pop idiom so a file-path load also works.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bib_fields  # noqa: E402
-# The shared-DOI two-works rule (an alias; bib_build owns it).
-from bib_build import doi_names_two_works  # noqa: E402
+# The shared-DOI two-works rule (an alias; bib_build owns it), and the
+# identity suffix of a re-keyed work.
+from bib_build import doi_names_two_works, suffixed_key  # noqa: E402
+# The References step's LaTeX decoder, so a brace or `\emph` variant of one
+# title is one title to the same-key backstop.
+from generate_bibliography import clean_bibtex_str  # noqa: E402
 
 sys.path.pop(0)
 
@@ -644,6 +652,60 @@ def _two_works(a_text: str, b_text: str) -> bool:
     return doi_names_two_works(a[0], a[2], b[0], b[2])
 
 
+def same_key_two_works(a_text: str, b_text: str) -> bool:
+    """Do two raw entries under ONE citation key describe two works? Only
+    when both titles are present and, decoded from LaTeX
+    (`clean_bibtex_str`), agree neither under `title_key` nor under
+    `titles_differ_by_subtitle`, and the two do not carry one DOI. One key
+    already implies one surname, year and first title word
+    (`bib_build.derive_key`), so the title is the one axis left; an
+    unreadable entry or a missing title is no evidence of two works (False:
+    the merge goes ahead, as before). A NARROW backstop (PL-77): two
+    editions with one title still merge.
+
+    The two guards past the title rule are measured: over the 46 local
+    reviews (2026-12-04) the raw-title rule refused 26 cross-domain pairs,
+    23 of them one work (`{P}sychology` against `Psychology`, an `\\emph`
+    title, one shared DOI); decoded and DOI-guarded it refuses 3, each two
+    works. A shared DOI with one surname is one work under the DOI pass's
+    own rule too (`doi_names_two_works`)."""
+    a, b = _title_year_surname(a_text), _title_year_surname(b_text)
+    if a is None or b is None:
+        return False
+    ta, tb = clean_bibtex_str(a[0]), clean_bibtex_str(b[0])
+    if not (title_key(ta) and title_key(tb)):
+        return False
+    doi_a, doi_b = extract_doi(a_text), extract_doi(b_text)
+    if doi_a and doi_a == doi_b:
+        return False
+    return not (title_key(ta) == title_key(tb) or titles_differ_by_subtitle(ta, tb))
+
+
+_HEADER_RE = re.compile(r'@(\w+)\{([^,]+),')
+# The re-key's suffix lengths: the identity suffix, then the residual one.
+_SPLIT_DIGITS = (6, 12)
+
+
+def _rekey(entry_text: str, key: str) -> str:
+    """The entry with its `@type{key,` header (the first one) naming `key`."""
+    return _HEADER_RE.sub(lambda m: f"@{m.group(1)}{{{key},", entry_text, count=1)
+
+
+def _split_key(key: str, entry_text: str, seen: dict) -> str:
+    """The key a refused same-key copy takes: `suffixed_key(key,
+    title_key(title))`, 6 hex digits, then 12 while that key is occupied
+    (compared case-insensitively, as BibTeX compares keys). Both occupied
+    raises ValueError: the run fails closed rather than guess."""
+    parts = _title_year_surname(entry_text)
+    salt = title_key(parts[0] if parts else "")
+    taken = {k.lower() for k in seen}
+    for digits in _SPLIT_DIGITS:
+        new = suffixed_key(key, salt, digits=digits)
+        if new.lower() not in taken:
+            return new
+    raise ValueError(f"dedupe: no free key to split '{key}' ({new} is taken)")
+
+
 def _insert_field_text(entry_text: str, field: str, value: str) -> str:
     """Insert `field = {value},` immediately after the entry's opening line
     (`@type{key,`). The opening line is never inside a field value, so a
@@ -816,6 +878,13 @@ class DedupeOutcome:
     `(pass, winner, loser, reason)`: `pass` is "key", "doi" or "title",
     `winner`/`loser` are identities and `reason` is merge_entries' reason. A
     refused merge is no event.
+
+    `refused` lists every refused same-key merge (PL-77) in order, as
+    `(identity, new_key)`: the incoming copy's identity, which keeps its
+    ORIGINAL key (attestations and captures are found by it), and the key it
+    was re-keyed to in `seen`. Its `origin[new_key]` is that identity (or a
+    later same-work copy that won the merge into it). A refused copy is
+    neither a duplicate nor a remap.
     """
     comments: list[str]
     seen: dict[str, str]
@@ -825,6 +894,7 @@ class DedupeOutcome:
     duplicates: list[str]
     survivor_of: dict[tuple, tuple]
     events: list[tuple[str, tuple, tuple, str]]
+    refused: list[tuple[tuple, str]]
 
 
 def dedupe_entries(
@@ -846,9 +916,18 @@ def dedupe_entries(
 
     Passes, in order:
     - same citation key: prefers the entry with abstract, upgrades
-      importance, removes the INCOMPLETE flag (merge_entries);
+      importance, removes the INCOMPLETE flag (merge_entries). A narrow
+      backstop (PL-77): a copy from ANOTHER source whose title differs
+      (`same_key_two_works`) is not merged but re-keyed (`_split_key`) and
+      recorded in `refused`; every later copy under the key is compared
+      against each survivor under it and merges into the first that is the
+      same work (A, B, B gives two entries). Two editions with one title
+      still merge. Within one source a key is unique by contract, and a
+      refusal needs two identities, so a same-source pair merges as before;
     - DOI: the same paper under different keys, unless the two entries'
-      title AND first author differ (`_two_works`, refused);
+      title AND first author differ (`_two_works`, refused). Two survivors
+      of one split key never share a DOI (an equal DOI is one work to
+      `same_key_two_works`), so this pass cannot join them again;
     - title/year/first-author surname (dedupe_by_title_key), for the same
       work with no shared DOI.
 
@@ -871,6 +950,9 @@ def dedupe_entries(
     origin: dict[str, tuple] = {}
     merged_from: dict[tuple, set] = {}
     remaps: dict[str, str] = {}  # removed key -> surviving key (DOI + title merges)
+    refused: list[tuple[tuple, str]] = []
+    # input key -> the seen keys holding a survivor under it (itself first).
+    holders: dict[str, list[str]] = {}
 
     for source, content in chunks:
         # Safety-net: warn about duplicate fields within entries
@@ -900,27 +982,43 @@ def dedupe_entries(
             entry_type = match.group(1).lower()
             key = match.group(2).strip()
 
-            if key in seen:
+            if key in holders:
+                target = next((k for k in holders[key]
+                               if origin[k][0] == source
+                               or not same_key_two_works(seen[k], entry)), None)
+                if target is None:
+                    new = _split_key(key, entry, seen)
+                    seen[new] = _rekey(entry, new)
+                    origin[new] = (source, key)
+                    holders[key].append(new)
+                    holders[new] = [new]
+                    refused.append(((source, key), new))
+                    out(f"  [DEDUPE-KEY-REFUSED] '{key}' names two works: "
+                        f"'{source}' kept as '{new}'")
+                    continue
                 duplicates.append(key)
-                existing = (key, _comparison_year(seen[key]), origin[key][0])
+                existing = (target, _comparison_year(seen[target]), origin[target][0])
                 incoming = (key, _comparison_year(entry), source)
-                merged, reason, winner = merge_entries(seen[key], entry, err=err)
-                conflict = _year_conflict_line("DEDUPE", existing, incoming, key, merged)
+                merged, reason, winner = merge_entries(seen[target], entry, err=err)
+                conflict = _year_conflict_line("DEDUPE", existing, incoming, target, merged)
                 if conflict:
                     err(conflict)
                 incoming_id = (source, key)
                 if winner == 2:
-                    survivor_id, loser_id = incoming_id, origin[key]
+                    survivor_id, loser_id = incoming_id, origin[target]
                 else:
-                    survivor_id, loser_id = origin[key], incoming_id
+                    survivor_id, loser_id = origin[target], incoming_id
                 events.append(("key", survivor_id, loser_id, reason))
-                origin[key] = survivor_id
+                origin[target] = survivor_id
                 _absorb(merged_from, survivor_id, loser_id)
-                seen[key] = merged
-                out(f"  [DEDUPE] Duplicate '{key}' - {reason}")
+                # The winner's text carries the winner's own header: a
+                # re-keyed survivor keeps its new key.
+                seen[target] = merged if target == key else _rekey(merged, target)
+                out(f"  [DEDUPE] Duplicate '{target}' - {reason}")
             else:
                 seen[key] = entry
                 origin[key] = (source, key)
+                holders[key] = [key]
 
     # Second pass: DOI-based deduplication (catches same paper with different keys)
     seen_dois: dict[str, str] = {}  # normalized_doi -> key
@@ -990,7 +1088,7 @@ def dedupe_entries(
     return DedupeOutcome(
         comments=comments, seen=seen, origin=origin, merged_from=merged_from,
         remaps=remaps, duplicates=duplicates, survivor_of=survivor_of,
-        events=events)
+        events=events, refused=refused)
 
 
 def render_bib(outcome: DedupeOutcome) -> str:

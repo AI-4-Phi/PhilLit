@@ -819,3 +819,106 @@ class TestBuild:
         assert res["status"] == "ok"
         assert st.check_is_clean_and_current(ctx)
         assert f"year conflict: {YEAR_LINE} - fixed" in res["lines"]["advisory"]
+
+
+# --------------------------------------------- refused same-key merge (PL-77)
+
+NOLLER_NEW = "noller2026extended0a1b2c"
+REFUSED_BIB = f"""@article{{noller2026extended,
+  author = {{Noller, Jakob}},
+  title = {{Extended Judgment}},
+  year = {{2026}},
+}}
+
+@article{{{NOLLER_NEW},
+  author = {{Noller, Jakob}},
+  title = {{Extended Virtues}},
+  year = {{2026}},
+}}
+
+@article{{other2001,
+  author = {{Other, Bob}},
+  title = {{Other Things}},
+  year = {{2001}},
+}}
+"""
+REFUSED_LINE = (f"  [DEDUPE-KEY-REFUSED] 'noller2026extended' names two works: "
+                f"'literature-domain-2.bib' kept as '{NOLLER_NEW}'")
+REFUSED_FINDING = (f"key noller2026extended named two works (literature-domain-2.bib "
+                   f"kept as {NOLLER_NEW}); cite one of `noller2026extended`, `{NOLLER_NEW}`")
+
+
+def build_refused(remaps=()):
+    return {"step_status": "ok", "heading_errors": [], "year_conflicts": [],
+            "key_remaps": [list(r) for r in remaps],
+            "key_refused": [["literature-domain-2.bib", "noller2026extended", NOLLER_NEW]]}
+
+
+class TestRefusedKey:
+    def test_build_records_the_refused_pairs(self, workdir):
+        answers = {**BUILD_ANSWERS, "build-dedupe": (0, REFUSED_LINE + "\n  No duplicates found\n", "")}
+        ctx, _ = make_ctx(workdir, answers)
+        assert st.step_build(ctx, "T")["status"] == "ok"
+        res = ctx.store.read_record("build")["result"]
+        assert res["key_refused"] == [["literature-domain-2.bib", "noller2026extended", NOLLER_NEW]]
+
+    def test_build_without_a_refusal_records_none(self, workdir):
+        ctx, _ = make_ctx(workdir, BUILD_ANSWERS)
+        st.step_build(ctx, "T")
+        assert ctx.store.read_record("build")["result"]["key_refused"] == []
+
+    @pytest.mark.parametrize("cited", [{"noller2026extended"}, {NOLLER_NEW}])
+    def test_a_citation_of_either_key_blocks(self, cited):
+        blocking, _ = evaluate(build=build_refused(), cited=cited)
+        assert blocking == [REFUSED_FINDING]
+
+    def test_no_citation_no_finding(self):
+        blocking, advisory = evaluate(build=build_refused(), cited={"other2001"})
+        assert blocking == [] and not [a for a in advisory if "named two works" in a]
+
+    def test_a_citation_of_a_remapped_survivor_blocks(self):
+        build = build_refused(remaps=[(NOLLER_NEW, "jakob2026virtues")])
+        blocking, _ = evaluate(build=build, cited={"jakob2026virtues"})
+        assert blocking == [REFUSED_FINDING]
+
+    def test_unknown_citations_fail_closed(self):
+        blocking, _ = evaluate(build=build_refused(), cited=None)
+        assert blocking == [REFUSED_FINDING]
+
+    def test_fixed_or_left_with_reason_clears_to_advisory(self):
+        for report, how in (({"fixed": [REFUSED_FINDING], "left": []}, "fixed"),
+                            ({"fixed": [], "left": [{"finding": REFUSED_FINDING,
+                                                     "reason": "the prose means Judgment"}]},
+                             "left: the prose means Judgment")):
+            blocking, advisory = evaluate(build=build_refused(), cited={"noller2026extended"},
+                                          assembler_reports=[report])
+            assert blocking == []
+            assert f"{REFUSED_FINDING} - {how}" in advisory
+
+    def test_check_blocks_a_citation_of_a_refused_key(self, workdir):
+        (workdir / f"literature-{NAME}.bib").write_text(REFUSED_BIB, encoding="utf-8")
+        (workdir / f"literature-review-{NAME}.md").write_text(
+            "# Review\n\nNoller (2026) argues for extended judgment.\n", encoding="utf-8")
+        ctx, _ = make_ctx(workdir, CLEAN)
+        ctx.store.write_record("build", inputs={}, outputs={}, result=build_refused())
+        res = st.step_check(ctx, 1, [], [])
+        assert res["status"] == "blocked"
+        [f] = [f for f in findings(workdir)["blocking"] if f["source"] == "key"]
+        assert f["finding"] == REFUSED_FINDING
+        assert "under fixed" in f["remedy"] and "under left with your reason" in f["remedy"]
+
+    def test_check_ignores_a_refused_key_the_review_does_not_cite(self, workdir):
+        (workdir / f"literature-{NAME}.bib").write_text(REFUSED_BIB, encoding="utf-8")
+        (workdir / f"literature-review-{NAME}.md").write_text(
+            "# Review\n\nOther (2001) says other things.\n", encoding="utf-8")
+        ctx, _ = make_ctx(workdir, CLEAN)
+        ctx.store.write_record("build", inputs={}, outputs={}, result=build_refused())
+        st.step_check(ctx, 1, [], [])
+        assert not [f for f in findings(workdir)["blocking"] if f["source"] == "key"]
+
+    def test_check_fails_closed_on_an_unreadable_bib(self, workdir):
+        (workdir / f"literature-{NAME}.bib").write_text("@article{broken,\n", encoding="utf-8")
+        ctx, _ = make_ctx(workdir, CLEAN)
+        ctx.store.write_record("build", inputs={}, outputs={}, result=build_refused())
+        st.step_check(ctx, 1, [], [])
+        assert [f for f in findings(workdir)["blocking"] if f["source"] == "key"]

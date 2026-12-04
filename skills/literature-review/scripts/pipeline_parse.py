@@ -375,6 +375,7 @@ def parse_headings(rc, out, err) -> dict:
 _KEY_REMAP = re.compile(r"^\[KEY-REMAP\] (\S+) -> (\S+)$")
 _FULLTEXT_LOST = re.compile(r"^\[FULLTEXT-LOST\] ([^:\s]+): (.*)$")
 _DEDUPE_REMOVED = re.compile(r"^  Removed (\d+) duplicate entries$")
+_KEY_REFUSED = re.compile(r"^  \[DEDUPE-KEY-REFUSED\] '([^']+)' names two works: '([^']+)' kept as '([^']+)'$")
 _COLUMN0_MARKER = re.compile(r"^\[[A-Z][A-Z-]*\]")
 
 
@@ -384,9 +385,12 @@ def parse_dedupe(rc, out, err) -> dict:
 
     stdout: `[KEY-REMAP]` and `[FULLTEXT-LOST]` markers at column 0, the
     `[DEDUPE*]` detail lines, and a required `Removed n duplicate entries` or
-    `No duplicates found` line. stderr: `year conflict` lines (the one
-    "needs_fix": the survivor's year must be checked), the `[SUFFIX]`,
-    `[FULLTEXT]` and `[STATUS]` conflict lines, dropped-chunk warnings.
+    `No duplicates found` line. A `[DEDUPE-KEY-REFUSED]` line (one key, two
+    works, PL-77) gives `key_refused`, source-qualified `[source, key,
+    new_key]` triples; a malformed one is "crashed". stderr: `year conflict`
+    lines (the one "needs_fix": the survivor's year must be checked), the
+    `[SUFFIX]`, `[FULLTEXT]` and `[STATUS]` conflict lines, dropped-chunk
+    warnings.
     An unreadable evidence report (every entry re-stamps EVIDENCE-NONE) is
     "crashed"; a missing `--evidence-report` is only flagged.
     """
@@ -395,6 +399,7 @@ def parse_dedupe(rc, out, err) -> dict:
     lines: dict[str, list[str]] = {}
     remaps: list[tuple[str, str]] = []
     lost_keys: list[str] = []
+    refused: list[list[str]] = []
     removed: int | None = None
     for row in out.split("\n"):
         if not row.strip():
@@ -411,6 +416,12 @@ def parse_dedupe(rc, out, err) -> dict:
                 return _crashed(f"malformed [FULLTEXT-LOST] line: {_clip(row, 120)}")
             lines.setdefault("fulltext_lost", []).append(row)
             lost_keys.append(m.group(1))
+        elif row.startswith("  [DEDUPE-KEY-REFUSED]"):
+            m = _KEY_REFUSED.match(row)
+            if not m:
+                return _crashed(f"malformed [DEDUPE-KEY-REFUSED] line: {_clip(row, 120)}")
+            lines.setdefault("key_refused", []).append(row)
+            refused.append([m.group(2), m.group(1), m.group(3)])
         elif row.startswith("  [DEDUPE"):
             lines.setdefault("duplicate", []).append(row)
         elif _DEDUPE_REMOVED.match(row):
@@ -444,7 +455,8 @@ def parse_dedupe(rc, out, err) -> dict:
             lines.setdefault("warning", []).append(row)
         else:
             lines.setdefault("stderr", []).append(row)
-    fields = {"removed": removed, "key_remaps": remaps, "fulltext_lost_keys": lost_keys, "no_evidence_report": no_report}
+    fields = {"removed": removed, "key_remaps": remaps, "fulltext_lost_keys": lost_keys,
+              "key_refused": refused, "no_evidence_report": no_report}
     if lines.get("year_conflict"):
         return _result("needs_fix", f"{len(lines['year_conflict'])} year conflict(s): check each survivor's year", lines, **fields)
     return _result("ok", None, lines, **fields)

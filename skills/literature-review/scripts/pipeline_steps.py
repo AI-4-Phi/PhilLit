@@ -1089,6 +1089,12 @@ _R_CHECKER = (
     "something to fix in the review: do not edit the review or the bib for it.")
 _R_BUILD = (
     "The build step did not complete. Do not edit around it; the run reports it.")
+_R_KEY_REFUSED = (
+    "Build kept apart two different works that were given this one key (the same "
+    "author and year), so the bibliography now holds both, under the two keys "
+    "named. Read every passage that cites this author and year and make sure the "
+    "prose names the work it means (its title, where the year alone cannot tell "
+    "them apart). Then list this finding under fixed, or under left with your reason.")
 _R_HEADING = (
     "The heading normalizer did not run. Read the review and check its heading "
     "structure: `## Section N: Title` for body sections, `### N.M Title` for "
@@ -1305,7 +1311,8 @@ def step_build(ctx: Ctx, title: str) -> StepResult:
 
     A crash of the assembler or of dedupe is ``crashed``. A heading
     normalizer that fails is recorded under ``heading_errors``, which Check
-    blocks on. Year conflicts are recorded for Check to judge."""
+    blocks on. Year conflicts and refused same-key merges (``key_refused``,
+    ``[source, key, new_key]``) are recorded for Check to judge."""
     unit = "build"
     ctx.store.journal("begin", unit=unit)
     w = ctx.workdir
@@ -1316,6 +1323,7 @@ def step_build(ctx: Ctx, title: str) -> StepResult:
     outputs = [review, merged, OVERRIDES_PATH]
     result: dict = {"title": title, "sections": sections, "domain_bibs": bibs,
                     "heading_errors": [], "year_conflicts": [], "key_remaps": [],
+                    "key_refused": [],
                     "overrides_changed": [], "fulltext_lost": [], "assemble_warnings": []}
 
     def crashed(script: str, parsed: dict) -> StepResult:
@@ -1350,6 +1358,9 @@ def step_build(ctx: Ctx, title: str) -> StepResult:
     result["fulltext_lost"] = list(dedupe["lines"].get("fulltext_lost", []))
     remaps = [list(r) for r in dedupe.get("key_remaps") or []]
     result["key_remaps"] = remaps
+    # [source, key, new_key] per refused same-key merge (PL-77); Check
+    # blocks every citation of either key.
+    result["key_refused"] = [list(r) for r in dedupe.get("key_refused") or []]
 
     overrides = w / OVERRIDES_PATH
     if remaps and overrides.is_file():
@@ -1438,12 +1449,29 @@ def _year_outcome(finding: str, assembler_reports: list) -> str | None:
     return outcome
 
 
+def key_refused_finding(source: str, key: str, new: str) -> str:
+    """The Check finding for one refused same-key merge (PL-77)."""
+    return (f"key {key} named two works ({source} kept as {new}); "
+            f"cite one of `{key}`, `{new}`")
+
+
+def _final_key(key: str, remaps: list) -> str:
+    """Where ``key`` ended after Build's remaps (chains followed)."""
+    table = {r[0]: r[1] for r in remaps or [] if isinstance(r, (list, tuple)) and len(r) == 2}
+    hops = 0
+    while key in table and hops <= len(table):
+        key, hops = table[key], hops + 1
+    return key
+
+
 def _findings(*, lint: dict, evidence: dict, quotes: dict, build: dict | None,
               refs: dict | None, waivers: list,
-              assembler_reports: list) -> tuple[list[dict], list[dict], list[dict]]:
+              assembler_reports: list,
+              cited: set | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """(blocking, advisory, waivers applied), each finding
     ``{"source", "finding", "remedy"}`` (a year conflict also carries
-    ``crossref_year`` and ``crossref_label``)."""
+    ``crossref_year`` and ``crossref_label``). ``cited`` is the set of keys
+    the review cites against the merged bib, None when unknown."""
     blocking: list[dict] = []
     advisory: list[dict] = []
     applied: list[dict] = []
@@ -1540,12 +1568,32 @@ def _findings(*, lint: dict, evidence: dict, quotes: dict, build: dict | None,
             else:
                 add(advisory, "year", year_conflict_outcome(finding, how), "",
                     crossref_year=c.get("crossref_year"), crossref_label=CROSSREF_YEAR_LABEL)
+        # A split key never resolves silently (PL-77): a citation of either
+        # key, or of where a later merge took either, blocks until an
+        # assembler report lists the finding (as a year conflict clears).
+        # Citations that could not be read count as cited (fail closed).
+        remaps = build.get("key_remaps") or []
+        for r in build.get("key_refused") or []:
+            if not (isinstance(r, (list, tuple)) and len(r) == 3):
+                add(blocking, "key", f"unreadable key_refused record: {r!r}", _R_BUILD)
+                continue
+            source, key, new = r
+            keys = {key, new, _final_key(key, remaps), _final_key(new, remaps)}
+            if cited is not None and not keys & cited:
+                continue
+            finding = key_refused_finding(source, key, new)
+            how = _year_outcome(finding, assembler_reports)
+            if how is None:
+                add(blocking, "key", finding, _R_KEY_REFUSED)
+            else:
+                add(advisory, "key", f"{finding} - {how}", "")
     return blocking, advisory, applied
 
 
 def evaluate_blocking(*, lint: dict, evidence: dict, quotes: dict, build: dict | None,
                       refs: dict | None, waivers: list[dict],
-                      assembler_reports: list[dict]) -> tuple[list[str], list[str]]:
+                      assembler_reports: list[dict],
+                      cited: set | None = None) -> tuple[list[str], list[str]]:
     """(blocking, advisory) finding texts; pure. The rules (R6, R12): an
     unwaived lint error (a waiver counts only for an MDnnn line, with a
     reason, matched on ``waiver_key``: rule and message, not path or
@@ -1555,11 +1603,14 @@ def evaluate_blocking(*, lint: dict, evidence: dict, quotes: dict, build: dict |
     assembler report lists it under ``fixed`` or under ``left`` with a
     reason; it then goes to the advisory list as ``year_conflict_outcome``.
     A year conflict never depends on the merged bib's year or on CrossRef's.
+    A refused same-key merge (Build's ``key_refused``) blocks when the review
+    cites either key (``cited``; None, unknown, counts as cited), and clears
+    the same way a year conflict does.
     ``CHECK``, ``WARN``, ``[COLLISION]``, ``[LETTER]``, ``[SAME-WORK]`` and
     ``[FULLTEXT-LOST]`` lines never block."""
     blocking, advisory, _applied = _findings(
         lint=lint, evidence=evidence, quotes=quotes, build=build, refs=refs,
-        waivers=waivers, assembler_reports=assembler_reports)
+        waivers=waivers, assembler_reports=assembler_reports, cited=cited)
     return [f["finding"] for f in blocking], [f["finding"] for f in advisory]
 
 
@@ -1609,10 +1660,12 @@ def step_check(ctx: Ctx, n: int, waivers: list[dict],
     quotes = {**pipeline_parse.parse_quotes(rc, out, err), "returncode": rc}
     result.update(lint=lint, evidence=evidence, quotes=quotes)
 
+    build = _record_result(ctx, "build")
     blocking, advisory, applied = _findings(
-        lint=lint, evidence=evidence, quotes=quotes, build=_record_result(ctx, "build"),
+        lint=lint, evidence=evidence, quotes=quotes, build=build,
         refs=_record_result(ctx, "refs"),
-        waivers=waivers, assembler_reports=assembler_reports)
+        waivers=waivers, assembler_reports=assembler_reports,
+        cited=_cited_keys(w / review, w / merged) if (build or {}).get("key_refused") else None)
     result["waivers_applied"] = applied
     crashed = any(p["status"] == "crashed" for p in (lint, evidence, quotes))
     if check_inputs(ctx, revision) != inputs:
@@ -1621,6 +1674,22 @@ def step_check(ctx: Ctx, n: int, waivers: list[dict],
                          "while the checkers ran", "remedy": _R_CHECKER})
     status = "crashed" if crashed else ("blocked" if blocking else "ok")
     return _close_check(ctx, n, inputs, result, blocking, advisory, status)
+
+
+def _cited_keys(review: Path, merged: Path) -> set | None:
+    """The keys the review cites against the merged bib, as References
+    matches them (``pipeline_summary.cited_keys``), read from the bytes this
+    check reads; None when either file cannot be read or the bib does not
+    parse (the caller then counts every key as cited)."""
+    import pipeline_summary  # noqa: PLC0415 (it imports this module lazily)
+    try:
+        text = review.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    bib = pipeline_summary.load_bib(merged)
+    if bib is None:
+        return None
+    return pipeline_summary.cited_keys(text, bib)
 
 
 def _close_check(ctx: Ctx, n: int, inputs: dict, result: dict, blocking: list[dict],

@@ -354,7 +354,8 @@ class TestDeduplicateBib:
         bib1 = tmp_path / "test1.bib"
         bib1.write_text('@article{same2020key,\n  title = {First Version},\n  keywords = {High}\n}')
         bib2 = tmp_path / "test2.bib"
-        bib2.write_text('@article{same2020key,\n  title = {Second Version},\n  keywords = {Medium}\n}')
+        # One title: two titles under one key are two works (PL-77).
+        bib2.write_text('@article{same2020key,\n  title = {First Version},\n  keywords = {Medium}\n}')
         output = tmp_path / "output.bib"
         duplicates = deduplicate_bib([bib1, bib2], output)
         assert 'same2020key' in duplicates
@@ -414,9 +415,9 @@ class TestDeduplicateBib:
     def test_prefers_abstract_in_dedup(self, tmp_path):
         """Should prefer entry with abstract during deduplication."""
         bib1 = tmp_path / "test1.bib"
-        bib1.write_text('@article{key,\n  title = {No Abstract},\n  keywords = {High}\n}')
+        bib1.write_text('@article{key,\n  title = {One Work},\n  note = {No Abstract},\n  keywords = {High}\n}')
         bib2 = tmp_path / "test2.bib"
-        bib2.write_text('@article{key,\n  title = {Abstract Version},\n  abstract = {This is a substantial abstract with good content.},\n  keywords = {Medium}\n}')
+        bib2.write_text('@article{key,\n  title = {One Work},\n  note = {Abstract Version},\n  abstract = {This is a substantial abstract with good content.},\n  keywords = {Medium}\n}')
         output = tmp_path / "output.bib"
         deduplicate_bib([bib1, bib2], output)
         content = output.read_text()
@@ -427,7 +428,7 @@ class TestDeduplicateBib:
     def test_removes_incomplete_in_dedup(self, tmp_path):
         """Should remove INCOMPLETE flag when merging gives abstract."""
         bib1 = tmp_path / "test1.bib"
-        bib1.write_text('@article{key,\n  title = {Incomplete},\n  keywords = {INCOMPLETE, no-abstract, Medium}\n}')
+        bib1.write_text('@article{key,\n  title = {Complete},\n  keywords = {INCOMPLETE, no-abstract, Medium}\n}')
         bib2 = tmp_path / "test2.bib"
         bib2.write_text('@article{key,\n  title = {Complete},\n  abstract = {This is a substantial abstract with good content.},\n  keywords = {topic, High}\n}')
         output = tmp_path / "output.bib"
@@ -2507,11 +2508,21 @@ class TestFulltextSurvivesSubtitleVariantMerge:
         assert "EVIDENCE-FULLTEXT" in merged
         assert "[FULLTEXT-LOST]" not in capsys.readouterr().out
 
-    def test_a_different_subtitle_still_loses_it(self, tmp_path, capsys):
+    def test_a_different_subtitle_is_two_works_and_keeps_its_text(self, tmp_path, capsys):
+        """Two subtitles under one key are two works (PL-77): the same-key
+        pass splits them, so the full-text copy keeps its tier under its
+        new key and nothing is lost."""
+        from pybtex.database import parse_string
         merged = self._run(tmp_path, self.SHORT + ": A Different Book",
                            "10.1017/9781108895057", self.LONG)
-        assert "EVIDENCE-FULLTEXT" not in merged
-        assert "[FULLTEXT-LOST] rubel2021algorithms: identity changed" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "[DEDUPE-KEY-REFUSED] 'rubel2021algorithms'" in out
+        assert "[FULLTEXT-LOST]" not in out
+        db = parse_string(merged, "bibtex")
+        assert len(db.entries) == 2
+        (new,) = [k for k in db.entries if k != "rubel2021algorithms"]
+        assert "EVIDENCE-FULLTEXT" in db.entries[new].fields["keywords"]
+        assert "EVIDENCE-FULLTEXT" not in db.entries["rubel2021algorithms"].fields["keywords"]
 
     def test_a_stored_doi_the_survivor_lacks_still_loses_it(self, tmp_path, capsys):
         merged = self._run(tmp_path, self.SHORT, None, self.LONG,
@@ -2910,3 +2921,233 @@ def test_title_pass_events_without_origin_is_refused():
     from dedupe_bib import dedupe_by_title_key
     with pytest.raises(ValueError, match="events needs origin"):
         dedupe_by_title_key({}, events=[])
+
+
+# =============================================================================
+# The same-key backstop (PL-77): one key, two titles, two works
+# =============================================================================
+
+def _noller(key, title, *, year="2026", doi=None, abstract=None, importance="Medium"):
+    lines = [f"@article{{{key},", "  author = {Noller, Jakob},",
+             f"  title = {{{title}}},", f"  year = {{{year}}},"]
+    if doi:
+        lines.append(f"  doi = {{{doi}}},")
+    if abstract:
+        lines.append(f"  abstract = {{{abstract}}},")
+    lines.append(f"  keywords = {{topic, {importance}}}")
+    return "\n".join(lines) + "\n}\n"
+
+
+def _split_key(key, title):
+    from bib_build import suffixed_key
+    from bib_identity import title_key
+    return suffixed_key(key, title_key(title))
+
+
+def test_same_key_two_titles_kept_apart():
+    """Noller 2026: "Extended Judgment" and "Extended Virtues" share the key
+    `noller2026extended` across two domains. Both survive; the incoming one
+    is re-keyed with the 6-hex identity suffix, and the refusal is recorded
+    and printed, not merged."""
+    from pybtex.database import parse_string
+    from dedupe_bib import dedupe_entries, render_bib
+    a = _noller("noller2026extended", "Extended Judgment")
+    b = _noller("noller2026extended", "Extended Virtues")
+    lines = []
+    outcome = dedupe_entries([("literature-domain-1.bib", a), ("literature-domain-2.bib", b)],
+                             out=lines.append, err=lines.append)
+    new = _split_key("noller2026extended", "Extended Virtues")
+    assert list(outcome.seen) == ["noller2026extended", new]
+    assert "Extended Judgment" in outcome.seen["noller2026extended"]
+    assert outcome.seen[new].startswith(f"@article{{{new},")
+    assert "Extended Virtues" in outcome.seen[new]
+    assert outcome.refused == [(("literature-domain-2.bib", "noller2026extended"), new)]
+    assert outcome.events == [] and outcome.duplicates == [] and outcome.remaps == {}
+    # The identity keeps the ORIGINAL key: attestations and captures are
+    # looked up by (source, key).
+    assert outcome.origin[new] == ("literature-domain-2.bib", "noller2026extended")
+    assert outcome.survivor_of == {
+        ("literature-domain-1.bib", "noller2026extended"): ("literature-domain-1.bib", "noller2026extended"),
+        ("literature-domain-2.bib", "noller2026extended"): ("literature-domain-2.bib", "noller2026extended"),
+    }
+    assert (f"  [DEDUPE-KEY-REFUSED] 'noller2026extended' names two works: "
+            f"'literature-domain-2.bib' kept as '{new}'") in lines
+    db = parse_string(render_bib(outcome), "bibtex")
+    assert set(db.entries.keys()) == {"noller2026extended", new}
+
+
+def test_a_b_b_gives_two_entries():
+    """A, B, B': the third copy is compared against every survivor under the
+    key and merges into the re-keyed B, whose header stays the new key even
+    when the incoming copy wins the merge."""
+    from pybtex.database import parse_string
+    from dedupe_bib import dedupe_entries, render_bib
+    a = _noller("noller2026extended", "Extended Judgment")
+    b = _noller("noller2026extended", "Extended Virtues")
+    b2 = _noller("noller2026extended", "Extended Virtues",
+                 abstract="An abstract long enough for the third copy to win the merge.")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a), ("d2.bib", b), ("d3.bib", b2)],
+                             out=lines.append, err=lines.append)
+    new = _split_key("noller2026extended", "Extended Virtues")
+    assert list(outcome.seen) == ["noller2026extended", new]
+    assert outcome.seen[new].startswith(f"@article{{{new},")
+    assert "third copy" in outcome.seen[new]
+    assert outcome.events == [("key", ("d3.bib", "noller2026extended"),
+                               ("d2.bib", "noller2026extended"),
+                               "preferred entry with abstract")]
+    assert outcome.origin[new] == ("d3.bib", "noller2026extended")
+    assert outcome.survivor_of[("d2.bib", "noller2026extended")] == ("d3.bib", "noller2026extended")
+    assert outcome.refused == [(("d2.bib", "noller2026extended"), new)]
+    db = parse_string(render_bib(outcome), "bibtex")
+    assert set(db.entries.keys()) == {"noller2026extended", new}
+
+
+def test_a_b_a_merges_the_third_copy_into_the_first():
+    from dedupe_bib import dedupe_entries
+    a = _noller("noller2026extended", "Extended Judgment")
+    b = _noller("noller2026extended", "Extended Virtues")
+    a2 = _noller("noller2026extended", "Extended Judgment", importance="High")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a), ("d2.bib", b), ("d3.bib", a2)],
+                             out=lines.append, err=lines.append)
+    new = _split_key("noller2026extended", "Extended Virtues")
+    assert list(outcome.seen) == ["noller2026extended", new]
+    assert "High" in outcome.seen["noller2026extended"]
+    assert outcome.duplicates == ["noller2026extended"]
+
+
+def test_occupied_replacement_key_lengthens():
+    """When the 6-hex key is already taken (compared case-insensitively),
+    the re-key takes 12 hex digits."""
+    from bib_build import suffixed_key
+    from bib_identity import title_key
+    from dedupe_bib import dedupe_entries
+    six = _split_key("noller2026extended", "Extended Virtues")
+    squatter = _noller(six.upper(), "Something Else Entirely")
+    a = _noller("noller2026extended", "Extended Judgment")
+    b = _noller("noller2026extended", "Extended Virtues")
+    lines = []
+    outcome = dedupe_entries([("d0.bib", squatter), ("d1.bib", a), ("d2.bib", b)],
+                             out=lines.append, err=lines.append)
+    twelve = suffixed_key("noller2026extended", title_key("Extended Virtues"), digits=12)
+    assert len(twelve) == len("noller2026extended") + 12
+    assert list(outcome.seen) == [six.upper(), "noller2026extended", twelve]
+    assert outcome.refused == [(("d2.bib", "noller2026extended"), twelve)]
+
+
+def test_same_title_two_editions_still_merge():
+    """Documented: a narrow backstop. Two editions with one title (different
+    years under one key cannot happen; here one key, one title) still merge,
+    as before."""
+    from dedupe_bib import dedupe_entries
+    a = _noller("noller2026extended", "Extended Judgment", doi="10.1/first")
+    b = _noller("noller2026extended", "Extended Judgment", doi="10.1/second")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a), ("d2.bib", b)],
+                             out=lines.append, err=lines.append)
+    assert list(outcome.seen) == ["noller2026extended"]
+    assert outcome.refused == []
+
+
+def test_subtitle_variant_merges():
+    from dedupe_bib import dedupe_entries
+    a = _noller("noller2026extended", "Extended Judgment")
+    b = _noller("noller2026extended", "Extended Judgment: A Defence")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a), ("d2.bib", b)],
+                             out=lines.append, err=lines.append)
+    assert list(outcome.seen) == ["noller2026extended"]
+    assert outcome.refused == []
+
+
+def test_a_missing_title_still_merges():
+    from dedupe_bib import dedupe_entries
+    a = _noller("noller2026extended", "Extended Judgment")
+    b = _noller("noller2026extended", "").replace("  title = {},\n", "")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a), ("d2.bib", b)],
+                             out=lines.append, err=lines.append)
+    assert list(outcome.seen) == ["noller2026extended"] and outcome.refused == []
+
+
+def test_one_source_same_key_keeps_todays_merge():
+    """Within one source a key is unique by contract; a refusal needs two
+    identities, so a same-source pair merges as before."""
+    from dedupe_bib import dedupe_entries
+    a = _noller("noller2026extended", "Extended Judgment")
+    b = _noller("noller2026extended", "Extended Virtues")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a + "\n" + b)], out=lines.append, err=lines.append)
+    assert list(outcome.seen) == ["noller2026extended"] and outcome.refused == []
+
+
+def test_equal_dois_merge_whatever_the_titles():
+    """Guard 2: one key and one DOI is one work (a truncated or variant
+    title, as irani2013turkopticon: "Turkopticon" against its full title)."""
+    from dedupe_bib import dedupe_entries
+    a = _noller("noller2026extended", "Extended Judgment", doi="10.1/same")
+    b = _noller("noller2026extended", "Extended Virtues", doi="https://doi.org/10.1/SAME")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a), ("d2.bib", b)],
+                             out=lines.append, err=lines.append)
+    assert list(outcome.seen) == ["noller2026extended"] and outcome.refused == []
+
+
+def test_different_dois_with_two_titles_are_refused():
+    from dedupe_bib import dedupe_entries
+    a = _noller("noller2026extended", "Extended Judgment", doi="10.1/one")
+    b = _noller("noller2026extended", "Extended Virtues", doi="10.1/two")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a), ("d2.bib", b)],
+                             out=lines.append, err=lines.append)
+    assert len(outcome.seen) == 2 and len(outcome.refused) == 1
+
+
+@pytest.mark.parametrize("variant", [
+    "Toward a {P}sychology of {H}uman {A}gency",
+    "Toward a \\emph{Psychology} of Human Agency",
+    "{Toward a Psychology of Human Agency}",
+])
+def test_a_latex_variant_of_one_title_merges(variant):
+    """Guard 1: titles are compared decoded (clean_bibtex_str), so a brace
+    or \\emph variant of one title is one title (bandura2006psychology)."""
+    from dedupe_bib import dedupe_entries
+    a = _noller("noller2026extended", "Toward a Psychology of Human Agency")
+    b = _noller("noller2026extended", variant)
+    lines = []
+    outcome = dedupe_entries([("d1.bib", a), ("d2.bib", b)],
+                             out=lines.append, err=lines.append)
+    assert list(outcome.seen) == ["noller2026extended"] and outcome.refused == []
+
+
+def test_same_key_two_works_predicate():
+    from dedupe_bib import same_key_two_works
+    j = _noller("k", "Extended Judgment")
+    assert same_key_two_works(j, _noller("k", "Extended Virtues"))
+    assert not same_key_two_works(j, _noller("k", "{Extended} {Judgment}"))
+    assert not same_key_two_works(j, _noller("k", "Extended Judgment: A Defence"))
+    assert not same_key_two_works(j, "@article{k, not bibtex")
+
+
+def test_the_cli_prints_the_refusal_and_parse_dedupe_reads_it(tmp_path):
+    import pipeline_parse
+    a = tmp_path / "literature-domain-1.bib"
+    b = tmp_path / "literature-domain-2.bib"
+    a.write_text(_noller("noller2026extended", "Extended Judgment"), encoding="utf-8")
+    b.write_text(_noller("noller2026extended", "Extended Virtues"), encoding="utf-8")
+    out = tmp_path / "out.bib"
+    proc = subprocess.run([sys.executable, str(SCRIPT_PATH), str(out), str(a), str(b)],
+                          capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, proc.stderr
+    res = pipeline_parse.parse_dedupe(proc.returncode, proc.stdout, proc.stderr)
+    new = _split_key("noller2026extended", "Extended Virtues")
+    assert res["status"] == "ok"
+    assert res["key_refused"] == [["literature-domain-2.bib", "noller2026extended", new]]
+    assert res["removed"] == 0
+
+
+def test_parse_dedupe_crashes_on_a_malformed_refusal_line():
+    import pipeline_parse
+    out = "  [DEDUPE-KEY-REFUSED] something else\n  No duplicates found\n"
+    assert pipeline_parse.parse_dedupe(0, out, "")["status"] == "crashed"
