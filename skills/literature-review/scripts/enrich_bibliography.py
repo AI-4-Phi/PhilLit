@@ -626,8 +626,9 @@ def _corroborate_by_id(fields: dict, existing: str, ids: dict,
     any text: a record that is not the entry (`bib_build.record_is_entry`
     False or None, also on an empty record) is ID_NAMES_ANOTHER_WORK, since
     another edition can carry the same abstract. Then the text: agreeing is
-    CORROBORATED, differing MISMATCH; an empty record or an id the source no
-    longer has (not found) SOURCE_EMPTY; no answer TRANSPORT_FAILED. A CORE
+    CORROBORATED, differing MISMATCH; an empty record (also an OK answer
+    with no text) or an id the source no longer has (not found)
+    SOURCE_EMPTY; no answer TRANSPORT_FAILED. A CORE
     id without a key is TRANSPORT_FAILED with no request (nobody was asked).
     """
     import bib_build
@@ -667,8 +668,8 @@ def _corroborate_by_id(fields: dict, existing: str, ids: dict,
             if debug:
                 log_progress(f"  corroboration: {source}:{id_} is not this entry")
             return ID_NAMES_ANOTHER_WORK, None
-    if status == get_abstract.PROBE_OK:
-        if abstract_texts_agree(text or '', existing):
+    if status == get_abstract.PROBE_OK and (text or '').strip():
+        if abstract_texts_agree(text, existing):
             return CORROBORATED, source
         if debug:
             log_progress(f"  corroboration: {source}:{id_} served different text")

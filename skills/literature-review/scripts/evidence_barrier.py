@@ -630,6 +630,13 @@ def _corroborate_candidate(fields: dict, budget: "_CorroborationBudget",
             return {"outcome": PROBE_UNAVAILABLE, "source": claimed,
                     "claimed": claimed, "reason": "id route disabled"}
         extra = {"by_id": f"{ids['source']}:{ids['id']}"}
+    if id_only and claimed in se.ATTESTED_ABSTRACT_SOURCES:
+        if claimed != ids["source"]:
+            return {"outcome": PROBE_UNAVAILABLE, "source": claimed, "claimed": claimed,
+                    "reason": "claimed source is not the id's source", **extra}
+        if claimed == "core" and not os.environ.get("CORE_API_KEY", ""):
+            return {"outcome": PROBE_UNAVAILABLE, "source": claimed, "claimed": claimed,
+                    "reason": "no CORE key for the id", **extra}
     if (claimed not in se.ATTESTED_ABSTRACT_SOURCES
             or _claimed_source_unprobeable(fields, claimed, ids if id_only else None)):
         return {"outcome": PROBE_UNAVAILABLE, "source": claimed,
@@ -674,7 +681,17 @@ def _id_route(review_dir: Path, domains: dict) -> tuple[dict, dict]:
     works fold to it), an unreadable or malformed works.json or sidecar:
     the id route is off for those keys, and `report` says why. Never
     raises. Neither file present (a review before PL-70) gives no ids and
-    a quiet report: today's checks, nothing degraded."""
+    a quiet report: today's checks, nothing degraded. Any other failure
+    (a bug, a shape nothing here expects) is logged and gives no ids."""
+    try:
+        return _id_route_inner(review_dir, domains)
+    except Exception as e:  # noqa: BLE001 - the id route never fails the barrier
+        return ({i: {} for i in domains},
+                {"works": f"error: {type(e).__name__}: {e}"})
+
+
+def _id_route_inner(review_dir: Path, domains: dict) -> tuple[dict, dict]:
+    """`_id_route`'s body, unguarded."""
     ids: dict = {i: {} for i in domains}
     report: dict = {"works": "missing"}
     try:

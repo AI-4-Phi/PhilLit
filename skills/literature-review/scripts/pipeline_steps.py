@@ -527,8 +527,9 @@ def _ledger_errors(ctx: Ctx, n: int) -> list[str]:
 
 
 # The shared build (PL-43 Part 2). A bib-<n> record of another version was
-# built from one domain's annotations and is never current.
-BIB_VERSION = 2
+# built from one domain's annotations (1) or without the source-ids sidecar
+# (2, before PL-70) and is never current.
+BIB_VERSION = 3
 
 
 def bib_version_ok(rec: dict | None) -> bool:

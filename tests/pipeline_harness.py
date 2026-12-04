@@ -321,7 +321,7 @@ class FakeSteps:
         return st.step_links(ctx, a["n_domains"], current=lambda n: pl.bib_current(ctx, n))
 
     def _bib(self, ctx, a):
-        """bib-<n> (``bib_version`` 2) for each domain whose bib is not
+        """bib-<n> (``bib_version`` ``BIB_VERSION``) for each domain whose bib is not
         current once every annotate is (the pipeline's own rules): the works
         the domain keeps as entries under Merge's keys, and a cleaning ledger
         bound to the bib. Binds works.json and every annotations file, as

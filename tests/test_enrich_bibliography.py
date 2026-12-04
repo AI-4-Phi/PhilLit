@@ -2494,6 +2494,8 @@ class TestCorroborateById:
         cases = [
             ([("ok", "Another text entirely, about something else." * 3, _meta())], "mismatch"),
             ([("empty", None, _meta())], "source_empty"),
+            ([("ok", "", _meta())], "source_empty"),
+            ([("ok", None, _meta())], "source_empty"),
             ([("not_found", None, None)], "source_empty"),
             ([("transport", None, None)], "transport_failed"),
             ([RuntimeError("shape")], "transport_failed"),

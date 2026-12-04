@@ -836,7 +836,7 @@ def test_outline_links_without_a_links_file_raises(workdir):
 
 
 def test_a_bib_record_of_the_per_domain_build_is_not_current(lr):
-    """A bib-<n> written before the shared build (no bib_version 2) is stale:
+    """A bib-<n> written before the shared build (no bib_version) is stale:
     links is not computed from it, and the bib step rebuilds it."""
     assert st.bib_current(lr, 1)
     rec = lr.store.read_record("bib-1")
@@ -845,3 +845,12 @@ def test_a_bib_record_of_the_per_domain_build_is_not_current(lr):
     assert not st.bib_current(lr, 1)
     res = st.step_links(lr, 2)
     assert res["status"] == "blocked" and "bib-1 is not current" in res["blocking"][0]
+
+
+def test_a_bib_record_built_before_the_source_ids_sidecar_is_not_current(lr):
+    """PL-70: bib_version 2 predates the sidecar, so the bib step rebuilds it."""
+    assert st.BIB_VERSION == 3
+    rec = lr.store.read_record("bib-1")
+    lr.store.write_record("bib-1", inputs=rec["inputs"], outputs=rec["outputs"],
+                          result={**rec["result"], "bib_version": 2})
+    assert not st.bib_current(lr, 1)

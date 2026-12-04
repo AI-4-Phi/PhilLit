@@ -5761,16 +5761,20 @@ def test_warm_cache_then_outage_grants_nothing(tmp_path, monkeypatch):
     assert probes.calls == [("s2", "abc"), ("s2", "abc")]       # live, one retry
 
 
-@pytest.mark.parametrize("which,content", [
-    ("sidecar", "{not json"),
-    ("sidecar", json.dumps({"version": 9, "entries": {ID_KEY: ID_REC}})),
+@pytest.mark.parametrize("which,content,reason", [
+    ("sidecar", "{not json", "source ids: cannot read source_ids-domain-1.json: JSONDecodeError"),
+    ("sidecar", json.dumps({"version": 9, "entries": {ID_KEY: ID_REC}}),
+     "source ids: version 9 is not 1"),
     ("sidecar", json.dumps({"version": 1, "entries": {ID_KEY: {"source": "crossref",
-                                                               "id": "x"}}})),
-    ("sidecar", b"\xff\xfe\x00bad"),
-    ("works", "{not json"),
-    ("works", json.dumps({"version": 1, "works": "nope"})),
+                                                               "id": "x"}}}),
+     f"source ids: bad entry for {ID_KEY!r}"),
+    ("sidecar", b"\xff\xfe\x00bad",
+     "source ids: cannot read source_ids-domain-1.json: UnicodeDecodeError"),
+    ("works", "{not json", "malformed: JSONDecodeError"),
+    ("works", json.dumps({"version": 1, "works": "nope"}), "malformed: ValueError"),
 ])
-def test_malformed_and_unreadable_ids_file_grant_nothing(tmp_path, monkeypatch, which, content):
+def test_malformed_and_unreadable_ids_file_grant_nothing(tmp_path, monkeypatch, which, content,
+                                                         reason):
     eb_mod = _barrier(monkeypatch)
     _id_domain(tmp_path)
     rel = ("intermediate_files/json/source_ids-domain-1.json" if which == "sidecar"
@@ -5784,8 +5788,16 @@ def test_malformed_and_unreadable_ids_file_grant_nothing(tmp_path, monkeypatch, 
     bucket, stamp, report = _id_bucket(tmp_path)
     assert bucket["outcome"] == "probe_unavailable" and stamp != "EVIDENCE-ABSTRACT"
     assert probes.calls == []
+    assert bucket["reason"] == "id route disabled"
     route = report["id_route"]
-    assert route["works"] != "ok" or route["literature-domain-1.bib"]["sidecar"] == "malformed"
+    dom = route["literature-domain-1.bib"]
+    if which == "sidecar":
+        assert route["works"] == "ok"
+        assert (dom["sidecar"], dom["reason"]) == ("malformed", reason)
+    else:
+        assert route["works"] == reason
+        assert dom["sidecar"] == "present"
+        assert dom["disabled"] == {ID_KEY: "works.json is missing or unreadable"}
 
 
 def test_an_unreadable_sidecar_path_grants_nothing(tmp_path, monkeypatch):
@@ -5855,3 +5867,40 @@ def test_an_id_entry_is_not_healed_from_another_work_or_without_its_id(tmp_path,
     assert _report(tmp_path)["healed"]["literature-domain-1.bib"][ID_KEY]["outcome"] \
         == "unhealed"
     assert probes.calls == [] and probes.violations == []
+
+
+def test_an_id_route_that_fails_unexpectedly_gives_no_ids_and_never_crashes(tmp_path,
+                                                                            monkeypatch):
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path)
+    import research_bib
+
+    def boom(_obj):
+        raise TypeError("an unexpected shape")
+    monkeypatch.setattr(research_bib, "expected_ids", boom)
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta())])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, stamp, report = _id_bucket(tmp_path)
+    assert bucket == {"outcome": "probe_unavailable", "source": "s2", "claimed": "s2",
+                      "reason": "id route disabled"}
+    assert stamp != "EVIDENCE-ABSTRACT" and probes.calls == []
+    assert report["id_route"] == {"works": "error: TypeError: an unexpected shape"}
+
+
+@pytest.mark.parametrize("claimed,core_key,reason", [
+    ("openalex", "core-key", "claimed source is not the id's source"),
+    ("core", "", "no CORE key for the id"),
+])
+def test_an_unaskable_id_claim_names_its_reason(tmp_path, monkeypatch, claimed, core_key,
+                                                reason):
+    eb_mod = _barrier(monkeypatch)
+    monkeypatch.setenv("CORE_API_KEY", core_key)
+    rec = {"source": "core", "id": "77"} if claimed == "core" else ID_REC
+    _id_domain(tmp_path, source=claimed,
+               works={"version": 1, "works": [{"key": ID_KEY, "source_id": rec}]},
+               sidecar={"version": 1, "entries": {ID_KEY: rec}})
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta())])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, _stamp, _ = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "probe_unavailable" and bucket["reason"] == reason
+    assert probes.calls == []
