@@ -477,7 +477,7 @@ def issue_manifest(workdir, k: int, batch: dict, works_by_id: dict
     when its bytes are equal and rewritten when they are not (nothing was
     issued from it, so nothing binds it). Raises ManifestError (and KeyError
     for an id no longer derivable: `plan_batches` abandons such a batch
-    first). Task 9 charges a ManifestError as a whole-report failure."""
+    first). The caller charges a ManifestError as a whole-report failure."""
     saved = batch.get("manifest_sha256")
     if saved is not None:
         found = _read_manifest(workdir, k)

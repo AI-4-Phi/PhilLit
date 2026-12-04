@@ -90,6 +90,7 @@ def test_happy_path_from_empty_folder_to_published(review):
         ("agents", "Plan", ["Plan the review's domains"]),
         ("agents", "Research", ["Domain 1: Topic 1", "Domain 2: Topic 2"]),
         ("agents", "Research", ["Domain 1: Topic 1 (notes)", "Domain 2: Topic 2 (notes)"]),
+        ("agents", "Research", ["Describe works: batch 1"]),
         ("wait", "Evidence", []),    # PL-66: the worker names the phase before it runs
         ("agents", "Outline", ["Plan synthesis structure"]),
         ("agents", "Write", ["Write section 1: Section 1: Theme 1",
@@ -99,16 +100,18 @@ def test_happy_path_from_empty_folder_to_published(review):
         ("wait", "Publish", []),     # ready after the wait: the publish is the next call's
         ("done", None, []),
     ]
-    assert [r["id"] for r in replies] == [1, 2, 3, 3, 4, 5, 5, 6, 6, 6]
+    assert [r["id"] for r in replies] == [1, 2, 3, 4, 4, 5, 6, 6, 7, 7, 7]
     done = replies[-1]
     assert done["status"] == "published" and done["reason"] is None
     assert done["summary_path"] == (ws / "reviews" / NAME / fin.RUN_SUMMARY_PATH).as_posix()
-    assert steps.calls == ["verify", "bib", "gaps", "barrier", "overrides", "build", "refs",
-                           "check", "refs", "check", "split", "cleanup", "render", "summary"]
+    assert steps.calls == ["verify", "merge", "bib", "links", "gaps", "barrier", "overrides",
+                           "build", "refs", "check", "refs", "check", "split", "cleanup",
+                           "render", "summary"]
     assert publish.calls == 1
     # agents were started with the brief only
     assert [a["agent"] for a in replies[1]["agents"]] == ["literature-finder"] * 2
     assert [a["agent"] for a in replies[2]["agents"]] == ["literature-annotator"] * 2
+    assert [a["agent"] for a in replies[3]["agents"]] == ["literature-describer"]
     brief = (w / "intermediate_files" / "briefs" / "find-1.md").resolve().as_posix()
     assert replies[1]["agents"][0]["prompt"] == f"Read your brief at `{brief}` and carry it out."
     # the published copy holds the final state: ready, fix round 1, no block
@@ -258,7 +261,7 @@ def test_wait_while_the_worker_runs_a_long_step(review):
     for t in threads:
         t.join(10)
     play(w, agents)
-    for _ in range(2):                                         # find, then annotate
+    for _ in range(3):                                   # find, annotate, then describe
         r = nxt(w, run, r["id"], ensure)
         for t in threads:
             t.join(10)
@@ -266,15 +269,15 @@ def test_wait_while_the_worker_runs_a_long_step(review):
     entering = nxt(w, run, r["id"], ensure, timeout=10)         # PL-66: the phase yield
     for t in threads:
         t.join(10)
-    assert entering == {"action": "wait", "id": 3, "phase": "Evidence"}
+    assert entering == {"action": "wait", "id": 4, "phase": "Evidence"}
     waiting = nxt(w, run, r["id"], ensure, timeout=0.3)
-    assert waiting == {"action": "wait", "id": 3, "phase": "Evidence"}
+    assert waiting == {"action": "wait", "id": 4, "phase": "Evidence"}
     assert pw.worker_running(w)
-    again = nxt(w, run, 3, ensure, timeout=0.2)                # settled again while it runs
+    again = nxt(w, run, 4, ensure, timeout=0.2)                # settled again while it runs
     assert again == waiting
     gate.set()
-    r = nxt(w, run, 3, ensure, timeout=10)
-    assert r["action"] == "agents" and r["phase"] == "Outline" and r["id"] == 4
+    r = nxt(w, run, 4, ensure, timeout=10)
+    assert r["action"] == "agents" and r["phase"] == "Outline" and r["id"] == 5
     for t in threads:
         t.join(10)
 
@@ -318,7 +321,7 @@ def test_a_superseded_worker_mid_step_exits_without_writing(review):
     for t in threads:
         t.join(10)
     play(w, agents)
-    for _ in range(2):                                         # find, then annotate
+    for _ in range(3):                                   # find, annotate, then describe
         r = nxt(w, run, r["id"], ensure)
         for t in threads:
             t.join(10)
@@ -381,8 +384,8 @@ def test_a_unit_without_a_report_is_reissued_once_then_blocks(review):
     agents = default_agents(outline=lambda w, u, a: None)      # the synthesis planner dies
     ensure = inline_ensure(w, ws, FakeSteps())
     replies = drive(w, run, ensure, agents)
-    assert [r.get("phase") for r in replies] == ["Plan", "Research", "Research", "Evidence",
-                                                 "Outline", "Outline", None]
+    assert [r.get("phase") for r in replies] == ["Plan", "Research", "Research", "Research",
+                                                 "Evidence", "Outline", "Outline", None]
     brief2 = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
     assert pb.RETRY_NOTE in brief2
     done = replies[-1]
@@ -425,18 +428,21 @@ def test_a_thin_bib_gets_one_broadened_find(review):
     replies = drive(w, run, inline_ensure(w, ws, steps), default_agents(find=thin),
                     FakePublish())
     labels = [(r.get("phase"), [a["label"] for a in r.get("agents", [])]) for r in replies]
-    assert labels[:5] == [
+    assert labels[:8] == [
         ("Plan", ["Plan the review's domains"]),
         ("Research", ["Domain 1: Topic 1", "Domain 2: Topic 2"]),
         ("Research", ["Domain 1: Topic 1 (notes)", "Domain 2: Topic 2 (notes)"]),
+        ("Research", ["Describe works: batch 1"]),
         ("Research", ["Domain 2: Topic 2"]),                   # the broadened find
-        ("Research", ["Domain 2: Topic 2 (notes)"])]           # the union, annotated afresh
+        ("Research", ["Domain 2: Topic 2 (notes)"]),           # the union, annotated afresh
+        ("Research", ["Describe works: batch 2"]),             # only the new works
+        ("Evidence", [])]
     assert calls == ["find-1-1", "find-2-1", "find-2-2"]
     assert replies[-1]["status"] == "published"
     final = state_from_published(ws)
     assert final["broadened"] == ["find-2"]
     assert final["issued"]["annotate-2"] == 2 and final["attempts"]["annotate-2"] == 1
-    assert steps.calls[:4] == ["verify", "bib", "verify", "bib"]
+    assert steps.calls[:8] == ["verify", "merge", "bib", "links", "verify", "merge", "bib", "links"]
     pub = ws / "reviews" / NAME
     # the first round was kept under .r1; its owned files went aside
     stale = pub / PIPE / "stale" / "find-2-2"
@@ -572,7 +578,7 @@ def test_a_worker_crashing_on_every_call_ends_in_the_restart_cap(review, monkeyp
     w, ws, run = review
     steps, threads, crashes = FakeSteps(), [], []
 
-    def crashing(ctx, unit, attempt):
+    def crashing(ctx, unit, attempt, **kw):
         raise RuntimeError("complete_unit crashed")
 
     def spawn(argv, *, cwd, env, log_path):
@@ -629,7 +635,7 @@ def test_a_step_that_leaves_no_ok_record_is_not_run_again_by_the_worker(review):
     done = replies[-1]
     assert done["status"] == "blocked"
     assert done["reason"] == "The gaps step did not complete and was not run a second time."
-    assert steps.calls == ["verify", "bib", "gaps"]
+    assert steps.calls == ["verify", "merge", "bib", "links", "gaps"]
     assert (w / fin.RUN_SUMMARY_PATH).is_file()
 
 
@@ -933,14 +939,16 @@ def test_cli_next_prints_one_compact_json_line(review, real_home):
 # ------------------------------------------- PL-55: call-bound hosts
 
 def _research_settled(review, ensure, agents):
-    """Drive the review until the annotators have run: the next call runs the
-    bib step and then reaches the Evidence phase."""
+    """Drive the review until the describers have run: the next call runs the
+    bib and links steps and then reaches the Evidence phase."""
     w, ws, run = review
     r = nxt(w, run, 0, ensure)                      # plan
     settled = play(w, agents)
     r = nxt(w, run, settled, ensure)                # find
     settled = play(w, agents)
-    r = nxt(w, run, settled, ensure, timeout=1000.0)   # verify fits; annotate
+    r = nxt(w, run, settled, ensure, timeout=1000.0)   # verify and merge fit; annotate
+    settled = play(w, agents)
+    r = nxt(w, run, settled, ensure, timeout=1000.0)   # describe
     return r, play(w, agents)
 
 
@@ -1149,7 +1157,7 @@ def test_a_verify_that_resolved_nothing_ends_the_call(review):
     assert s["yielded_at"] == s["call_ends_at"] and s.get("worker_restarts", 0) == 0
     assert [e["why"] for e in journal(w) if e["event"] == "yield"] == ["no progress"]
     r = nxt(w, run, settled, ensure, timeout=5.0)    # the next call: Verify finishes
-    assert steps.calls == ["verify", "verify"]
+    assert steps.calls == ["verify", "verify", "merge"]
     assert r["action"] == "agents" and [a["agent"] for a in r["agents"]] == \
         ["literature-annotator"] * 2
 
@@ -1165,7 +1173,7 @@ def test_a_verify_that_made_progress_runs_again_in_the_same_call(review):
     settled = play(w, agents)
     r = nxt(w, run, settled, ensure, timeout=5.0)
     assert r["action"] == "agents" and r["phase"] == "Research"
-    assert steps.calls == ["verify"] * 3
+    assert steps.calls == ["verify"] * 3 + ["merge"]
     assert not [e for e in journal(w) if e["event"] == "yield"]
 
 
@@ -1193,7 +1201,7 @@ def test_a_bib_step_that_leaves_a_domain_stale_is_not_run_twice(review):
     steps = Steps()
     replies = drive(w, run, inline_ensure(w, ws, steps), default_agents())
     assert replies[-1]["reason"] == "The bib step did not complete and was not run a second time."
-    assert steps.calls == ["verify", "bib"]
+    assert steps.calls == ["verify", "merge", "bib"]
 
 
 def test_a_bib_step_stopped_near_the_calls_end_yields_and_continues(review):
@@ -1217,7 +1225,7 @@ def test_a_bib_step_stopped_near_the_calls_end_yields_and_continues(review):
     ensure = inline_ensure(w, ws, steps)
     agents = default_agents()
     settled = 0
-    for _ in range(3):                                # plan, find, annotate
+    for _ in range(4):                                # plan, find, annotate, describe
         nxt(w, run, settled, ensure)
         settled = play(w, agents)
     r = nxt(w, run, settled, ensure, timeout=5.0)
@@ -1228,7 +1236,7 @@ def test_a_bib_step_stopped_near_the_calls_end_yields_and_continues(review):
     assert "done" not in state(w) and not state(w).get("verify_stalls")
     r = nxt(w, run, settled, ensure, timeout=5.0)
     assert r["action"] == "agents" and r["phase"] == "Outline"
-    assert steps.calls[:5] == ["verify", "bib", "bib", "gaps", "barrier"]
+    assert steps.calls[:7] == ["verify", "merge", "bib", "bib", "links", "gaps", "barrier"]
 
 
 def test_new_domain_bibs_reset_the_build_flag(review):
@@ -1239,7 +1247,7 @@ def test_new_domain_bibs_reset_the_build_flag(review):
     ensure = inline_ensure(w, ws, steps)
     agents = default_agents()
     settled = 0
-    for _ in range(3):                                # plan, find, annotate
+    for _ in range(4):                                # plan, find, annotate, describe
         nxt(w, run, settled, ensure)
         settled = play(w, agents)
     with ps.Store(w).state_lock():
@@ -1283,7 +1291,7 @@ def test_entering_evidence_ends_the_call_with_its_phase(review):
     r, settled = _research_settled(review, ensure, agents)
     r = nxt(w, run, settled, ensure, timeout=60.0)
     assert r["action"] == "wait" and r["phase"] == "Evidence"
-    assert steps.calls == ["verify", "bib"]              # nothing of Evidence ran
+    assert steps.calls == ["verify", "merge", "bib", "links"]   # nothing of Evidence ran
     s = state(w)
     assert s["phase"] == "Evidence" and s["worker_active"] is False
     assert s["yielded_at"] == s["call_ends_at"] and "yield_streak" not in s

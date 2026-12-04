@@ -361,13 +361,43 @@ def _research_merge(ctx: Ctx):
     return research_merge
 
 
-def merge_current(ctx: Ctx) -> bool:
+def _research_describe(ctx: Ctx):
+    """``research_describe``, imported on first use from ``ctx.scripts``."""
+    scripts = str(Path(ctx.scripts))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import research_describe  # noqa: PLC0415
+
+    return research_describe
+
+
+def describe_needed(ctx: Ctx, n_domains: int) -> dict:
+    """``{content id: work}`` of every work Describe must describe
+    (``research_describe.needed`` over ``works.json`` and every domain's
+    annotations file). Raises when ``works.json`` is unreadable."""
+    rd, rm, rb = _research_describe(ctx), _research_merge(ctx), _research_bib(ctx)
+    w = ctx.workdir
+    works = _read_json_dict(w / rm.WORKS_REL)
+    if works is None:
+        raise ValueError(f"{rm.WORKS_REL} is missing or not JSON")
+    anns = {n: _read_json_dict(w / rb.annotations_rel(n)) for n in range(1, n_domains + 1)}
+    return rd.needed(works, anns, load_capture=rb._json_loader(w))
+
+
+def merge_current(ctx: Ctx, n_domains: int | None = None) -> bool:
     """``merge`` is current: its record's files have their hashes, it
-    finished ok, and it was made by today's ``MERGE_VERSION``."""
+    finished ok, it was made by today's ``MERGE_VERSION`` and, with
+    ``n_domains``, over that many domains (the record binds only the
+    verified files it read, so a domain added later would not stale it)."""
     rm = _research_merge(ctx)
     if not ctx.store.is_current("merge"):
         return False
-    res = (ctx.store.read_record("merge") or {}).get("result") or {}
+    try:
+        res = (ctx.store.read_record("merge") or {}).get("result") or {}
+    except StoreError:
+        return False
+    if n_domains is not None and res.get("domains") != n_domains:
+        return False
     return res.get("step_status") == "ok" and res.get("merge_version") == rm.MERGE_VERSION
 
 
@@ -376,8 +406,8 @@ def step_merge(ctx: Ctx, n_domains: int) -> StepResult:
     in process): ``works.json`` and one slice per domain. The record
     ``merge`` binds every file Merge read (the verified files, and the
     captures and raw files they name) and the files it wrote; ``result``
-    carries ``merge_version`` and the counts ``works``, ``shared`` and
-    ``disagreements``. The files are written before the record, so a kill
+    carries ``merge_version``, ``domains`` (the domain count) and the
+    counts ``works``, ``shared`` and ``disagreements``. The files are written before the record, so a kill
     between them leaves no record, and the rerun writes the same bytes. A
     ``MergeError`` (a record ``render`` refuses, named) or ``KeyCollision``
     is ``crashed`` with that reason, recorded with no outputs; so is an
@@ -387,7 +417,7 @@ def step_merge(ctx: Ctx, n_domains: int) -> StepResult:
     ctx.store.journal("begin", unit=unit)
     rm = _research_merge(ctx)
     before = manifest(ctx.workdir, rm.merge_inputs(ctx.workdir, n_domains))
-    result: dict = {"merge_version": rm.MERGE_VERSION}
+    result: dict = {"merge_version": rm.MERGE_VERSION, "domains": n_domains}
     try:
         out = rm.write_merge(ctx.workdir, n_domains)
     except Exception as exc:     # fail closed: any failure is a recorded crash
@@ -496,11 +526,25 @@ def _ledger_errors(ctx: Ctx, n: int) -> list[str]:
     return errs
 
 
+# The shared build (PL-43 Part 2). A bib-<n> record of another version was
+# built from one domain's annotations and is never current.
+BIB_VERSION = 2
+
+
+def bib_version_ok(rec: dict | None) -> bool:
+    return ((rec or {}).get("result") or {}).get("bib_version") == BIB_VERSION
+
+
 def bib_current(ctx: Ctx, n: int) -> bool:
-    """``bib-<n>`` is current by the store's plain rule (a step that runs
-    before the barrier; the pipeline's own currency rule also accepts the
-    hashes the barrier leaves)."""
-    return ctx.store.is_current(f"bib-{n}")
+    """``bib-<n>`` is current by the store's plain rule and of today's
+    ``BIB_VERSION`` (a step that runs before the barrier; the pipeline's own
+    currency rule also accepts the hashes the barrier leaves)."""
+    if not ctx.store.is_current(f"bib-{n}"):
+        return False
+    try:
+        return bib_version_ok(ctx.store.read_record(f"bib-{n}"))
+    except StoreError:
+        return False
 
 
 # A cleaned entry can fail validation (an editor-only @book whose publisher a
@@ -537,22 +581,35 @@ def _finder_search_outputs(ctx: Ctx, n: int) -> set[str]:
     return out
 
 
-def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str]) -> tuple:
+def _published_capture(rel) -> bool:
+    return isinstance(rel, str) and rel.startswith("intermediate_files/web_captures/")
+
+
+def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str],
+              generation: str, others: list) -> tuple:
     """One write-enrich-clean pass over ``built``. Returns (enrich, clean,
     post-clean errors). Raises on everything but entry errors after the
-    cleaner."""
+    cleaner. ``generation`` is the hash of ``works.json`` the build read and
+    ``others`` the other domains' ``bib-<m>`` records: a published capture
+    is shared by every domain that keeps its work, so it is written by
+    ``research_bib.publish_capture`` (one generation's writers must agree)
+    and never deleted here (the links step deletes the captures no current
+    bib lists)."""
     rb = _research_bib(ctx)
     w = ctx.workdir
     # Materialise: the slug file, the final captures, the cleaner's raw files.
     slug_text = json.dumps(rb.slug_union(w, n), ensure_ascii=False, indent=2) + "\n"
     _write_bytes_atomic(w / rb.slug_file_rel(n), slug_text.encode("utf-8"))
     made = sorted([*built.captures, *built.raw])
-    for rel, src in [*built.captures.items(), *built.raw.items()]:
+    for rel, src in built.captures.items():
+        rb.publish_capture(w, Path(rel).stem, src, generation, others)
+    for rel, src in built.raw.items():
         data = Path(src).read_bytes()
         if sha256_file(w / rel) != hashlib.sha256(data).hexdigest():
             _write_bytes_atomic(w / rel, data)
     for rel in previous:
-        if isinstance(rel, str) and rel not in made and rel not in pointed:
+        if isinstance(rel, str) and rel not in made and rel not in pointed \
+                and not _published_capture(rel):
             _unlink(w / rel)
     # A run killed after materialising left raw files no record lists: any
     # file of the cleaner's raw names for this domain that this run did not
@@ -593,26 +650,38 @@ def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str]) -> tup
 
 
 def _bib_domain(ctx: Ctx, n: int) -> dict:
-    """Build, write, validate, enrich, clean and validate domain n's bib;
-    write ``bib-<n>``. An entry the cleaner leaves invalid is dropped and the
-    bib rebuilt without it (``BIB_CLEAN_PASSES``). Raises on any other
-    failure (no record then)."""
+    """Build (``research_bib.build_shared_bib``: Merge's works, every
+    domain's v2 annotations, Describe's index), write, validate, enrich,
+    clean and validate domain n's bib; write ``bib-<n>`` (``bib_version``
+    2, with the build's ``aliases``). An entry the cleaner leaves invalid is
+    dropped and the bib rebuilt without it (``BIB_CLEAN_PASSES``). Raises on
+    any other failure (no record then)."""
     rb = _research_bib(ctx)
+    rm = _research_merge(ctx)
     w = ctx.workdir
-    before = manifest(w, rb.bib_inputs(w, n))
+    before = manifest(w, rb.bib_inputs_shared(w, n))
+    generation = before.get(rm.WORKS_REL)
+    if not generation or generation == MISSING:
+        raise rb.BibStepError(f"{rm.WORKS_REL} is missing")
+    others = []
+    for m in sorted(rb._domain_names(w)):
+        if m != n:
+            rec = ctx.store.read_record(f"bib-{m}")
+            if rec is not None:
+                others.append(rec)
     verify_rec = ctx.store.read_record(f"verify-{n}") or {}
     pointed = set((verify_rec.get("inputs") or {}))
     old = ctx.store.read_record(f"bib-{n}") or {}
     previous = list((old.get("result") or {}).get("materialised") or [])
     excluded: dict[str, str] = {}
     for _ in range(BIB_CLEAN_PASSES):
-        built = rb.build_domain_bib(w, n, exclude=excluded)
+        built = rb.build_shared_bib(w, n, exclude=excluded)
         if manifest(w, built.inputs) != before:
             raise rb.BibStepError("an input changed while the bib was built")
         for rel in [*built.raw, *built.captures, rb.slug_file_rel(n)]:
             if rel in pointed or rel in before:
                 raise rb.BibStepError(f"{rel} is one of Verify's inputs; it cannot be written")
-        enrich, clean, errs = _bib_pass(ctx, n, built, pointed, previous)
+        enrich, clean, errs = _bib_pass(ctx, n, built, pointed, previous, generation, others)
         previous = sorted(set(previous) | set(built.captures) | set(built.raw))
         if not errs:
             break
@@ -636,8 +705,9 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
     basis_changed = rb.basis_changes(built.kept, ledger.get("entries") or {}, has_abstract)
     outputs = [rb.bib_rel(n), rb.enrichment_ledger_rel(n), rb.cleaning_ledger_rel(n),
                rb.slug_file_rel(n), *made]
-    result = {"step_status": "ok", "blocking": [], "entries": len(built.final_keys),
-              "final_keys": built.final_keys, "drops": built.drops,
+    result = {"step_status": "ok", "blocking": [], "bib_version": BIB_VERSION,
+              "entries": len(built.final_keys),
+              "final_keys": built.final_keys, "aliases": built.aliases, "drops": built.drops,
               "basis_changed": basis_changed, "materialised": made,
               "enrichment": {k: enrich[k] for k in ("total", "enriched", "incomplete",
                                                     "incomplete_keys")},
@@ -682,6 +752,90 @@ def retire_pre_split_units(ctx: Ctx) -> list[str]:
     return [*dropped, *legacy]
 
 
+# Research's protocol (PL-43 Part 2): Merge, v2 annotations, Describe, the
+# shared bib build and links. A review whose state names another version
+# was researched by the per-domain protocol.
+RESEARCH_VERSION = 2
+# The records a review researched by the per-domain protocol must redo: the
+# annotations (v1), the bibs (built per domain, under per-domain keys) and
+# everything downstream of them.
+_RETIRED_STEPS = frozenset({"bib", "gaps", "barrier", "overrides", "outline", "refs", "check"})
+_RETIRED_UNIT_RE = re.compile(r"^(annotate|bib|write|assemble)-[0-9]+$")
+_RETIRED_STATE = ("fix_round", "fix_round_floor", "blocking_history", "checked_rounds",
+                  "step_counts", "yield_streak", "yielded_at", "action")
+
+
+def _retired(unit: str) -> bool:
+    return unit in _RETIRED_STEPS or bool(_RETIRED_UNIT_RE.match(unit))
+
+
+def deliver_begun(ctx: Ctx, state: dict) -> bool:
+    """A Deliver flag is set or a deliver-intent record exists."""
+    import pipeline_finish  # noqa: PLC0415 (lazy: pipeline_finish imports the summary)
+
+    flags = state.get("flags") if isinstance(state.get("flags"), dict) else {}
+    if any(flags.get(f) for f in pipeline_finish.DELIVER_FLAGS):
+        return True
+    return ctx.store.record_path(INTENT_UNIT).is_file()
+
+
+def retire_pre_merge_units(ctx: Ctx) -> list[str] | None:
+    """Move a review researched by the per-domain protocol onto Research v2,
+    once (``state["research_version"]``). Takes the state lock itself: call
+    it with the lock free (the worker's start).
+
+    A review whose Deliver has begun is left alone: its delivered files
+    have moved, and ``decide`` never goes back from Deliver. Otherwise, in
+    this order, each step saved: ``retiring`` is set and the phase reset to
+    Research; the records of ``annotate-*``, ``bib-*``, ``bib``, ``gaps``,
+    ``barrier``, ``overrides``, ``outline``, ``write-*``, ``refs``, ``check``
+    and ``assemble-*`` are dropped; ``build_done``, the fix loop's state,
+    the step counts, the yields, an agent action still out (its reports are
+    never adopted) and the retired units' attempt counts are cleared; then
+    the version is set; then ``retiring`` is popped. The find and verify
+    records, their attempts, ``broadened`` and ``issued`` are kept, so the
+    review resumes from Merge with its broaden history. Interrupted, it runs
+    again (idempotent); a ``retiring`` left after the version was set is
+    popped here and by ``init_run``. Returns the dropped units, or None when
+    nothing was retired."""
+    store = ctx.store
+    with store.state_lock():
+        state = store.load_state()
+        if state.get("research_version") == RESEARCH_VERSION:
+            if state.pop("retiring", None) is not None:
+                store.save_state(state)
+            return None
+        if deliver_begun(ctx, state):
+            return None
+        state["retiring"] = True
+        state["phase"] = "Research"
+        store.save_state(state)
+        records = store.root / "records"
+        names = sorted(p.stem for p in records.glob("*.json") if p.is_file()) \
+            if records.is_dir() else []
+        dropped = [u for u in names if _retired(u)]
+        for unit in dropped:
+            store.drop_record(unit)
+        flags = state.get("flags")
+        if isinstance(flags, dict):
+            flags.pop("build_done", None)
+        for key in _RETIRED_STATE:
+            state.pop(key, None)
+        attempts = state.get("attempts")
+        if isinstance(attempts, dict):
+            for unit in list(attempts):
+                if _retired(unit):
+                    attempts.pop(unit)
+        store.save_state(state)
+        state["research_version"] = RESEARCH_VERSION
+        store.save_state(state)
+        state.pop("retiring", None)
+        store.save_state(state)
+        store.journal("pre_merge_units_retired", dropped=dropped,
+                      reason="Research v2: the review re-runs from Merge on")
+    return dropped
+
+
 # The bib step starts no domain after the first past ``until`` minus this:
 # one domain's enrichment and cleaning. Provisional, unmeasured (Task 9's
 # box run sets it).
@@ -689,17 +843,24 @@ BIB_UNTIL_MARGIN = 60.0
 
 
 def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None = None,
+             annotated: Callable[[int], bool] | None = None,
              until: float | None = None, clock: Callable[[], float] = time.time
              ) -> StepResult:
-    """The bib step: per domain whose ``annotate-<n>`` is current and whose
-    ``bib-<n>`` is not (``current``, default ``bib_current``), the ONE writer
-    of every file the barrier and Build read for that domain:
+    """The bib step: once EVERY domain's ``annotate-<n>`` is current
+    (``annotated``, default the store's plain rule; the pipeline passes its
+    own, so the step and the facts agree), per domain whose ``bib-<n>`` is
+    not (``current``, default ``bib_current``), the ONE writer of every file
+    the barrier and Build read for that domain:
 
-    1. ``research_bib.build_domain_bib`` (kept works, final keys, drops);
-    2. writes the slug file, ``web_captures/<key>.json`` and the cleaner's
-       ``json/<source>_<n>_<key>.json`` raw files (byte copies, replaced
-       atomically when they differ; files the previous ``bib-<n>`` made and
-       this run does not are removed), removes both ledgers, writes the bib;
+    1. ``research_bib.build_shared_bib`` (kept works under Merge's keys, the
+       shared notes, drops; it reads every domain's annotations, hence the
+       all-domains rule);
+    2. writes the slug file, ``web_captures/<key>.json``
+       (``research_bib.publish_capture``; never deleted here) and the
+       cleaner's ``json/<source>_<n>_<key>.json`` raw files (byte copies,
+       replaced atomically when they differ; raw files the previous
+       ``bib-<n>`` made and this run does not are removed), removes both
+       ledgers, writes the bib;
     3. validates it (``bib_check``), runs ``enrich_bibliography.py`` and
        ``metadata_cleaner.py`` through ``ctx.run`` exactly as the
        researcher's stop hook did, and validates again, the ledgers included;
@@ -716,12 +877,14 @@ def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None 
     unit = "bib"
     ctx.store.journal("begin", unit=unit)
     done = current or (lambda n: bib_current(ctx, n))
+    ready = annotated or (lambda n: ctx.store.is_current(f"annotate-{n}"))
     recorded: list[int] = []
     pending: list[int] = []
     crashes: list[str] = []
     started = False
+    every = all(ready(m) for m in range(1, n_domains + 1))
     for n in range(1, n_domains + 1):
-        if not ctx.store.is_current(f"annotate-{n}") or done(n):
+        if not every or done(n):
             continue
         if started and until is not None and clock() > until - BIB_UNTIL_MARGIN:
             pending.append(n)
@@ -850,8 +1013,8 @@ def step_links(ctx: Ctx, n_domains: int, *,
 
     A precondition, not a computation: while ``merge`` or any ``bib-<n>`` is
     not current (``_bib_blockers``) the step is ``blocked`` and writes no
-    file and no record. Any other failure is ``crashed``, recorded with no
-    outputs."""
+    file and no record. Any other failure, ``outline_links`` over the new
+    file included, is ``crashed``, recorded with no outputs."""
     blockers = _bib_blockers(ctx, n_domains, current)
     if blockers:
         reason = "links is not computed while a bib is stale: " + "; ".join(blockers)
@@ -895,6 +1058,10 @@ def step_links(ctx: Ctx, n_domains: int, *,
         if manifest(w, in_rels) != before:
             return crashed("links failed: its inputs changed during the run")
         rm.write_atomic(w / rm.LINKS_REL, rm.dumps(obj))
+        # The outline brief is built from Build's dry dedupe over these bibs
+        # (``outline_links``): a failure there fails this step, with its
+        # reason, rather than the outline's issue later.
+        outline_links(ctx)
         stale = rb.stale_captures(w, records)
         for rel in stale:
             _unlink(w / rel)

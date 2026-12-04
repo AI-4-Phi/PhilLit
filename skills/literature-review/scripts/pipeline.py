@@ -10,10 +10,15 @@ The state keys ``decide`` reads (it never writes them; the worker and ``next``
 maintain them):
 
 - ``attempts``: ``{unit: int}``, how many times each agent unit was issued.
-  Unit names: ``plan``, ``find-<n>``, ``annotate-<n>``, ``outline``,
-  ``write-<n>``, ``assemble-<round>``. Broadening ``find-<n>`` resets
-  ``annotate-<n>``'s count (``issue_units``): its earlier attempts annotated
-  another verified file.
+  Unit names: ``plan``, ``find-<n>``, ``annotate-<n>``, ``describe-<k>``,
+  ``outline``, ``write-<n>``, ``assemble-<round>``. Broadening ``find-<n>``
+  resets ``annotate-<n>``'s count (``issue_units``): its earlier attempts
+  annotated another verified file; so does a merge that changes another
+  domain's slice (the worker drops that stale record).
+- ``describe_batches``: ``{k: {ids, manifest_sha256, attempts,
+  report_failures}}`` and ``describe_id_attempts``: ``{content id: int}``,
+  read through ``Facts.describe_plan`` (``research_describe.plan_batches``),
+  not here. New batches are numbered after the highest ``k``.
 - ``broadened``: ``[unit, ...]``, the ``find-<n>`` units already given their
   broadened attempt.
 - ``fix_round``: assembler rounds issued so far. Reissuing the unit of the
@@ -42,21 +47,29 @@ Rules, first match wins:
 
 1. Published, or a stored ``done``: done (or blocked with the stored reason).
 2. Plan: issue the planner until it has a valid record; 2 attempts.
-3. Research, per domain four units in this order: the finder (``find-<n>``,
-   an agent), Verify (the ``verify`` step), the annotator (``annotate-<n>``,
-   an agent) and the bib step (``bib``). Each agent group issues every
-   domain without a current record in one decision; 2 attempts each, and a
-   domain is exhausted only after the others have been tried. ``verify``
-   runs while a domain's ``verify-<n>`` is not current (it returns ok while
-   domains are pending; the worker runs it again only after progress and
-   otherwise ends the call), ``bib`` while a domain's ``bib-<n>`` is not.
-   Then every thin domain (a bib with fewer than ``THIN_BIB_ENTRIES``
+3. Research, in this order: the finder (``find-<n>``, an agent, per
+   domain), Verify (the ``verify`` step), Merge (the ``merge`` step, every
+   domain's verified works at once: ``works.json`` and one slice per
+   domain), the annotator (``annotate-<n>``, an agent, per domain), the
+   describer (``describe-<k>``, an agent per batch of works: first the ids
+   that block, then the batches to reissue from their manifest and the new
+   batches, all in one decision), the bib step (``bib``) and ``links``.
+   Each agent group issues every domain without a current record in one
+   decision; 2 attempts each, and a domain is exhausted only after the
+   others have been tried. ``verify`` runs while a domain's ``verify-<n>``
+   is not current (it returns ok while domains are pending; the worker runs
+   it again only after progress and otherwise ends the call), ``merge``
+   while its record is not current over today's domains, ``bib`` while a
+   domain's ``bib-<n>`` is not, ``links`` while its record is not. Then
+   every thin domain (a bib with fewer than ``THIN_BIB_ENTRIES``
    entries) gets one broadened finder attempt, which raises its limit by
    one; the pipeline keeps the earlier round's files as ``.r<k>`` copies and
    Verify and the bib step union the rounds. A thin domain already
    broadened is accepted, unless its bib has no entry at all: that blocks.
 4. Evidence: gap texts once, the barrier (a nonzero exit blocks), overrides.
-5. Outline: like Plan.
+5. Outline: like Plan. Its record, and each ``write-<n>``'s, is current
+   only while its ``keys_digest`` is today's (a key rename stales them);
+   the outline's also only while its brief holds today's shared works.
 6. Write: like Research without the thin rule; a second attempt carries the
    support-lines note.
 7. Build: once, by its flag.
@@ -97,8 +110,9 @@ Around ``decide`` sit the parts that touch the disk:
 
 State keys beyond those ``decide`` reads (all in ``state.json``): ``owner``
 (the run id), ``name``, ``workspace``, ``started_at``, ``phase``,
-``action`` (``{id, kind, phase, units, attempts: {unit: attempt id}, agents,
-settled}`` while an agent group is out), ``next_id`` (the last action id),
+``action`` (``{id, kind, phase, protocol, units, attempts: {unit: attempt
+id}, agents, settled}`` while an agent group is out; an action without
+``protocol`` 2 is never adopted), ``next_id`` (the last action id),
 ``issued`` (``{unit: int}``, never reset: attempt ids are
 ``f"{unit}-{issued[unit]}"``, so a late report of an older attempt never
 matches), ``flags`` (``build_done``, ``split_done``, ``cleanup_done``,
@@ -106,7 +120,10 @@ matches), ``flags`` (``build_done``, ``split_done``, ``cleanup_done``,
 streams), ``checked_rounds`` (``refs``, ``check``: the number of accepted
 assembler rounds when each last ran, so both run again after every round),
 ``ready_to_publish``, ``worker_active``, ``worker_restarts``,
-``last_next_at``.
+``last_next_at``, ``research_version`` (2: researched with Merge and
+Describe; ``pipeline_steps.retire_pre_merge_units`` moves an older review
+onto it at the worker's start, re-running it from Merge on) and
+``retiring`` (set while that runs).
 
 Lock order: the worker lock first, then the state lock; the publish lock
 first, then the state lock. ``ensure_worker`` takes the state lock itself, so
@@ -183,9 +200,24 @@ PHASES = ("Plan", "Research", "Evidence", "Outline", "Write", "Build", "Check",
 SHOWN_PHASES = ("Plan", "Research", "Evidence", "Outline", "Write", "Check")  # the script's PHASE_TITLES (a test pins it)
 
 DECISION_KINDS = ("agents", "run", "publish", "blocked", "done")
-RUN_STEPS = ("verify", "bib", "gaps", "barrier", "overrides", "build", "refs", "check",
-             "split", "cleanup", "render", "summary")
+RUN_STEPS = ("verify", "merge", "bib", "links", "gaps", "barrier", "overrides", "build",
+             "refs", "check", "split", "cleanup", "render", "summary")
+# The agent action's protocol: an action without it was issued by the
+# per-domain Research (annotations v1), and its reports are never adopted.
+PROTOCOL = 2
 NOTE_KINDS = ("retry", "broaden", "support_lines")
+
+
+@dataclass(frozen=True)
+class DescribePlan:
+    """What Describe needs now (``research_describe.plan_batches``): batches to
+    issue again from their manifest, new batches (sorted ids), and the ids
+    that block the review with their batch. ``error``: the plan could not be
+    computed (it blocks)."""
+    reissue: tuple[int, ...] = ()
+    new: tuple[tuple[str, ...], ...] = ()
+    blocked: tuple[tuple[str, int], ...] = ()
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -216,6 +248,9 @@ class Facts:
     summary_done: bool
     published: bool
     deliver_started: bool = False      # a deliver-intent exists and its manifest still verifies
+    merge_ok: bool = False             # the merge record is current, over today's domain count
+    links_ok: bool = False             # the links record is current (every bib current, today's digests)
+    describe_plan: DescribePlan | None = None   # computed once every annotate is current; None: nothing to do
 
 
 @dataclass(frozen=True)
@@ -226,6 +261,7 @@ class Decision:
     step: str | None = None            # for "run": one of RUN_STEPS
     reason: str | None = None          # for "blocked": one sentence
     notes: tuple[tuple[str, str], ...] = ()   # for "agents": (unit, note kind) pairs
+    batches: tuple[tuple[int, tuple[str, ...]], ...] = ()   # for "agents": new describe batches (k, ids)
 
 
 def _agents(phase, units, notes=()):
@@ -282,6 +318,41 @@ def _fan_out(state, phase, prefix, numbers, ok, *, retry_note, broadened=frozens
         more = f" (and {len(exhausted) - 1} more)" if len(exhausted) > 1 else ""
         return _blocked(phase, f"The {unit} agent{more} gave no valid report after {done} attempts.")
     return None
+
+
+def _describe(state, plan: DescribePlan | None):
+    """Describe: blocked ids first (ruling 3, per work), then every batch to
+    reissue and every new batch, in one decision. New batches are numbered
+    after the highest batch in ``state["describe_batches"]``."""
+    if plan is None:
+        return None
+    if plan.error:
+        why = " ".join(str(plan.error).split()).rstrip(".")
+        return _blocked("Research", f"Describe could not be planned: {why}.")
+    if plan.blocked:
+        cid, k = plan.blocked[0]
+        more = f" (and {len(plan.blocked) - 1} more)" if len(plan.blocked) > 1 else ""
+        return _blocked("Research", f"Describe: work {cid} in batch {k}{more} has no valid "
+                                    f"description after {MAX_ATTEMPTS} attempts.")
+    batches = state.get("describe_batches") if isinstance(state.get("describe_batches"), dict) \
+        else {}
+    units, notes = [], []
+    for k in plan.reissue:
+        unit = f"describe-{k}"
+        units.append(unit)
+        b = batches.get(str(k))
+        if isinstance(b, dict) and _int(b.get("attempts")) >= 1:
+            notes.append((unit, "retry"))
+    top = max((_int(k) for k in batches), default=0)
+    new = []
+    for ids in plan.new:
+        top += 1
+        units.append(f"describe-{top}")
+        new.append((top, tuple(ids)))
+    if not units:
+        return None
+    return Decision(kind="agents", phase="Research", units=tuple(units), notes=tuple(notes),
+                    batches=tuple(new))
 
 
 def _as_set(entry):
@@ -364,7 +435,7 @@ def decide(state: dict, facts: Facts) -> Decision:
         if not facts.domains:
             return _blocked("Plan", "The plan lists no domains.")
 
-        # 3. Research: find, verify, annotate, bib
+        # 3. Research: find, verify, merge, annotate, describe, bib, links
         broadened = frozenset(state.get("broadened") or ())
         domains = set(facts.domains)
         d = _fan_out(state, "Research", "find", facts.domains, facts.find_ok,
@@ -373,12 +444,19 @@ def decide(state: dict, facts: Facts) -> Decision:
             return d
         if domains - set(facts.verify_ok):
             return _run("Research", "verify")
+        if not facts.merge_ok:
+            return _run("Research", "merge")
         d = _fan_out(state, "Research", "annotate", facts.domains, facts.annotate_ok,
                      retry_note="retry")
         if d:
             return d
+        d = _describe(state, facts.describe_plan)
+        if d:
+            return d
         if domains - set(facts.research_ok):
             return _run("Research", "bib")
+        if not facts.links_ok:
+            return _run("Research", "links")
         thin = sorted(n for n in set(facts.research_thin) if n in facts.research_ok
                       and n in domains)
         fresh = [f"find-{n}" for n in thin if f"find-{n}" not in broadened]
@@ -701,10 +779,41 @@ def _finder_fields(ctx, n, req):
             "candidates_path": _posix(ctx.workdir / _candidates_rel(n))}
 
 
+def _slice_rel(n) -> str:
+    return f"{RESEARCH_DIR}/works-{n}.json"      # research_merge.slice_rel
+
+
 def _annotator_fields(ctx, n, req):
     return {**_domain_fields(ctx, n, req),
-            "verified_path": _posix(ctx.workdir / _verified_rel(n)),
+            "works_path": _posix(ctx.workdir / _slice_rel(n)),
             "annotations_path": _posix(ctx.workdir / _annotations_rel(n))}
+
+
+def _rd():
+    """``research_describe``, imported on first use (it pulls in the bib
+    builder, which most ``next`` calls never need)."""
+    import research_describe  # noqa: PLC0415
+
+    return research_describe
+
+
+def _describer_fields(ctx, k, req):
+    rd = _rd()
+    return {"batch": str(k), "manifest_path": _posix(ctx.workdir / rd.manifest_rel(k)),
+            "output_path": _posix(ctx.workdir / rd.output_rel(k))}
+
+
+def _manifest_captures(w: Path, k) -> list[str]:
+    """The capture of every web work batch k's manifest names (a describe
+    record's inputs)."""
+    data = _read_json(Path(w) / _rd().manifest_rel(k))
+    out = []
+    for e in (data.get("works") if isinstance(data, dict) else None) or []:
+        web = e.get("web") if isinstance(e, dict) else None
+        rel = web.get("capture_path") if isinstance(web, dict) else None
+        if isinstance(rel, str) and rel and rel not in out:
+            out.append(rel)
+    return out
 
 
 def _capture_files(w: Path, n) -> list[str]:
@@ -717,18 +826,16 @@ def _capture_files(w: Path, n) -> list[str]:
     return sorted(f"{_captures_rel(n)}/{p.name}" for p in base.iterdir() if p.is_file())
 
 
-def _named_captures(w: Path, n) -> list[str]:
-    """The capture of every web record the verified file names (an annotate
-    record's inputs)."""
-    data = _read_json(Path(w) / _verified_rel(n))
+def _slice_captures(w: Path, n) -> list[str]:
+    """The capture of every web record domain n's works slice names (an
+    annotate record's inputs)."""
+    data = _read_json(Path(w) / _slice_rel(n))
     out = []
     for rec in (data.get("records") if isinstance(data, dict) else None) or []:
         web = rec.get("web") if isinstance(rec, dict) else None
-        cap = web.get("capture") if isinstance(web, dict) else None
-        if isinstance(cap, str) and cap and "/" not in cap and "\\" not in cap:
-            rel = f"{_captures_rel(n)}/{cap}"
-            if rel not in out:
-                out.append(rel)
+        rel = web.get("capture_path") if isinstance(web, dict) else None
+        if isinstance(rel, str) and rel and rel not in out:
+            out.append(rel)
     return out
 
 
@@ -737,8 +844,29 @@ def _domain_bib_names(ctx) -> list[str]:
             if isinstance(d, dict) and isinstance(d.get("n"), int)]
 
 
+def shared_works_text(ctx, domains=None) -> str | None:
+    """The outline brief's list of shared works (``outline_links``, what
+    Build will make of the domain bibs), or None while ``links`` is not
+    current or its file is missing (not ready)."""
+    if domains is None:
+        domains = [d["n"] for d in plan_data(ctx).get("domains") or []
+                   if isinstance(d, dict) and isinstance(d.get("n"), int)]
+    try:
+        if not domains or not pipeline_steps.links_current(
+                ctx, len(domains), current=lambda m: bib_current(ctx, m)):
+            return None
+        return briefs.shared_works_block(pipeline_steps.outline_links(ctx))
+    except Exception:  # noqa: BLE001 - a links file that cannot be read is not ready
+        return None
+
+
 def _outline_fields(ctx, n, req):
+    shared = shared_works_text(ctx)
+    if shared is None:
+        # decide issues the outline only after links (Research precedes it).
+        raise RuntimeError("the outline brief needs current links")
     return {"topic": req.get("topic") or "",
+            "shared_works": shared,
             "target_length_line": briefs.target_length_line(req.get("target_length")),
             "bib_files": ", ".join(_domain_bib_names(ctx)),
             "plan_path": _posix(ctx.workdir / PLAN_MD),
@@ -848,10 +976,18 @@ UNITS: dict[str, UnitSpec] = {
         role="annotator", agent="literature-annotator", phase="Research",
         owned=lambda n: [_annotations_rel(n), _report_rel(f"annotate-{n}")],
         output=lambda n: _annotations_rel(n),
-        inputs=lambda n: [_brief_rel(f"annotate-{n}"), _verified_rel(n)],
+        inputs=lambda n: [_brief_rel(f"annotate-{n}"), _slice_rel(n)],
         fields=_annotator_fields,
         label=lambda ctx, n: f"Domain {n}: {_domain_name(ctx, n)} (notes)",
-        bound_inputs=_named_captures),
+        bound_inputs=_slice_captures),
+    "describe": UnitSpec(
+        role="describer", agent="literature-describer", phase="Research",
+        owned=lambda k: [_rd().output_rel(k), _report_rel(f"describe-{k}")],
+        output=lambda k: _rd().output_rel(k),
+        inputs=lambda k: [_brief_rel(f"describe-{k}"), _rd().manifest_rel(k)],
+        fields=_describer_fields,
+        label=lambda ctx, k: f"Describe works: batch {k}",
+        bound_inputs=_manifest_captures),
     "outline": UnitSpec(
         role="synthesis-planner", agent="synthesis-planner", phase="Outline",
         owned=lambda n: [OUTLINE_MD, f"{PIPELINE_DIR}/outline.json", _report_rel("outline")],
@@ -954,15 +1090,23 @@ def _keep_round(ctx, unit: str) -> list[str]:
     return made
 
 
-def issue_units(ctx, state: dict, decision: Decision) -> dict:
+def issue_units(ctx, state: dict, decision: Decision) -> dict | None:
     """Issue ``decision.units``. First every counter is advanced (attempts,
-    issued, broadened, fix_round, next_id) and the state SAVED, so a crash
-    later in the issue never reuses an attempt id; then, per unit, its record
-    is dropped, its owned files are moved aside and its brief is written.
-    A find unit broadened for the first time first has its accepted round
-    copied to the ``.r<k>`` names (``_keep_round``), and its domain's
-    annotate count starts again. The caller holds the state lock. Mutates
-    ``state`` and returns the action, which the caller stores."""
+    issued, broadened, fix_round, next_id) and every new describe batch
+    registered (``decision.batches``: ``describe_batches[k] = {ids,
+    manifest_sha256: None, attempts: 0, report_failures: 0}``), and the
+    state SAVED, so a crash later in the issue never reuses an attempt id;
+    then, per unit, its record is dropped, its owned files are moved aside
+    and its brief is written. A describe unit first gets its manifest
+    (``research_describe.issue_manifest``: written once, adopted or read
+    back) and the manifest's hash is saved in state before the brief is
+    written; a manifest that cannot be issued (``ManifestError``, an id no
+    longer derivable) charges the batch one whole-report failure and the
+    unit is left out. A find unit broadened for the first time first has its
+    accepted round copied to the ``.r<k>`` names (``_keep_round``), and its
+    domain's annotate count starts again. The caller holds the state lock.
+    Mutates ``state`` and returns the action (``protocol`` 2), which the
+    caller stores, or None when every unit was left out."""
     notes: dict[str, list[str]] = {}
     for unit, kind in decision.notes:
         notes.setdefault(unit, []).append(kind)
@@ -970,6 +1114,7 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
     attempts = state.setdefault("attempts", {})
     issued = state.setdefault("issued", {})
     broadened = state.setdefault("broadened", [])
+    new_batches = {int(k): list(ids) for k, ids in decision.batches}
     out_attempts: dict[str, str] = {}
     first_broaden: set[str] = set()
     for unit in decision.units:
@@ -984,11 +1129,16 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
                 attempts[f"annotate-{n}"] = 0
         if spec.role == "assembler":
             state["fix_round"] = max(_int(state.get("fix_round")), n)
+        if spec.role == "describer" and n in new_batches:
+            batches = state.setdefault("describe_batches", {})
+            batches.setdefault(str(n), {"ids": new_batches[n], "manifest_sha256": None,
+                                        "attempts": 0, "report_failures": 0})
     action_id = _int(state.get("next_id")) + 1
     state["next_id"] = action_id
     ctx.store.save_state(state)
 
-    agents = []
+    agents, units = [], []
+    needed: dict | None = None
     for unit in decision.units:
         spec, n = unit_spec(unit)
         attempt = out_attempts[unit]
@@ -998,6 +1148,13 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
         ctx.store.drop_record(unit)
         moved = _move_aside(ctx, unit, attempt)
         fields = dict(spec.fields(ctx, n, req))
+        if spec.role == "describer":
+            if needed is None:
+                needed = _describe_needed(ctx)
+            sha = _issue_manifest(ctx, state, n, needed)
+            if sha is None:
+                continue
+            fields["manifest_sha256"] = sha
         fields["attempt"] = attempt
         note = " ".join(NOTE_TEXT[k] for k in kinds if k in NOTE_TEXT)
         if spec.role == "assembler":
@@ -1007,10 +1164,62 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict:
         brief = briefs.write_brief(ctx.store, unit, spec.role, fields)
         prompt = briefs.dispatch_prompt(spec.role, brief)
         agents.append({"agent": spec.agent, "label": spec.label(ctx, n), "prompt": prompt})
+        units.append(unit)
         ctx.store.journal("issue", unit=unit, attempt=attempt, notes=kinds, moved=moved)
-    return {"id": action_id, "kind": "agents", "phase": decision.phase,
-            "units": list(decision.units), "attempts": out_attempts, "agents": agents,
-            "settled": False}
+    if not agents:
+        return None
+    return {"id": action_id, "kind": "agents", "phase": decision.phase, "protocol": PROTOCOL,
+            "units": units, "attempts": {u: out_attempts[u] for u in units},
+            "agents": agents, "settled": False}
+
+
+def _describe_needed(ctx) -> dict:
+    """``{content id: work}`` Describe must describe now; {} when it cannot
+    be read (every manifest then fails to issue and is charged)."""
+    domains = [d["n"] for d in plan_data(ctx).get("domains") or []
+               if isinstance(d, dict) and isinstance(d.get("n"), int)]
+    try:
+        return pipeline_steps.describe_needed(ctx, len(domains))
+    except Exception as exc:  # noqa: BLE001 - charged per batch, never a crash
+        ctx.store.journal("describe_needed_failed", error=f"{type(exc).__name__}: {exc}")
+        return {}
+
+
+def _charge_describe(state: dict, k: int, why: str | None, acceptance=None) -> None:
+    """Charge batch k one attempt (``research_describe.charge_attempt``): a
+    whole-report failure with ``why``, else ``acceptance``'s per-id failures."""
+    rd = _rd()
+    batches = state.setdefault("describe_batches", {})
+    batch = batches.get(str(k))
+    if not isinstance(batch, dict):
+        return
+    if acceptance is None:
+        acceptance = rd.Acceptance([], {}, [why or "the attempt failed"])
+    ids = state.get("describe_id_attempts")
+    batch, ids = rd.charge_attempt(batch, ids if isinstance(ids, dict) else {}, acceptance)
+    batches[str(k)] = batch
+    state["describe_id_attempts"] = ids
+
+
+def _issue_manifest(ctx, state: dict, k: int, needed: dict) -> str | None:
+    """Batch k's manifest written (or read back) and its hash SAVED in state;
+    None when it cannot be issued: the attempt is charged as a whole-report
+    failure (the issue counted it) and the batch is left out."""
+    rd = _rd()
+    batch = (state.get("describe_batches") or {}).get(str(k))
+    try:
+        if not isinstance(batch, dict):
+            raise rd.ManifestError(f"batch {k} is not registered")
+        _obj, sha = rd.issue_manifest(ctx.workdir, k, batch, needed)
+    except (rd.ManifestError, KeyError, ValueError, OSError) as exc:
+        why = f"{type(exc).__name__}: {exc}"
+        _charge_describe(state, k, f"the manifest could not be issued: {why}")
+        ctx.store.save_state(state)
+        ctx.store.journal("describe_manifest_failed", unit=f"describe-{k}", error=why)
+        return None
+    batch["manifest_sha256"] = sha
+    ctx.store.save_state(state)
+    return sha
 
 
 def _first_line(text: str) -> str:
@@ -1033,6 +1242,7 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
             md = (w / OUTLINE_MD).read_text(encoding="utf-8")
         except OSError:
             return [f"{OUTLINE_MD} is missing"]
+        result["keys_digest"] = keys_digest(ctx)
         return briefs.validate_outline(_read_json(briefs.outline_json_path(ctx.store)), md)
     if spec.role == "finder":
         return _finder_errors(ctx, n, data, result)
@@ -1041,13 +1251,14 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
         ann = _read_json(w / _annotations_rel(n))
         if ann is None:
             return [f"{_annotations_rel(n)} is missing or not JSON"]
-        verified = _read_json(w / _verified_rel(n))
-        if not isinstance(verified, dict):
-            return [f"{_verified_rel(n)} is missing or not JSON"]
-        errors = rb.validate_annotations(ann, verified)
+        slice_ = _read_json(w / _slice_rel(n))
+        if not isinstance(slice_, dict):
+            return [f"{_slice_rel(n)} is missing or not JSON"]
+        errors = rb.validate_domain_annotations(ann, slice_)
         if errors:
             return errors
         works = ann["works"]
+        result["annotations_version"] = rb.ANNOTATIONS_V2
         result["kept"] = sum(1 for x in works if x["decision"] == "keep")
         result["dropped"] = len(works) - result["kept"]
         return []
@@ -1067,8 +1278,28 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
         if extract_citations(text) and not data["support_lines"]:
             return ["the section cites works but the report lists no support line"]
         result["citations"] = len(extract_citations(text))
+        result["keys_digest"] = keys_digest(ctx)
         return []
     return []
+
+
+def _domain_numbers(ctx) -> list[int]:
+    return [d["n"] for d in plan_data(ctx).get("domains") or []
+            if isinstance(d, dict) and isinstance(d.get("n"), int)]
+
+
+def keys_digest(ctx) -> str | None:
+    """Today's ``keys_digest`` over every domain's ``bib-<n>`` record
+    (``pipeline_steps.generation_digests``), or None while one is missing.
+    The outline and every section bind it: a key rename stales them."""
+    domains = _domain_numbers(ctx)
+    if not domains:
+        return None
+    try:
+        digests = pipeline_steps.generation_digests(ctx, domains)
+    except StoreError:
+        return None
+    return digests["keys_digest"] if digests else None
 
 
 def _finder_errors(ctx, n: int, data: dict, result: dict) -> list[str]:
@@ -1121,17 +1352,25 @@ def _finder_errors(ctx, n: int, data: dict, result: dict) -> list[str]:
     return errors
 
 
-def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
+def complete_unit(ctx, unit: str, attempt: str | None, *, state: dict | None = None,
+                  action: dict | None = None) -> bool:
     """Accept an agent unit's attempt (R11): a valid report for this attempt
     and the expected output, plus the role's semantic checks. Only then is
     the record written, binding the unit's inputs and its owned outputs (an
     assembler's: its report) by hash. The owned files are hashed before the
     report is read and again after the checks; a difference fails the
     attempt, so the record binds exactly the bytes that were validated. A
-    rejection writes a journal line saying why and nothing else."""
+    rejection writes a journal line saying why and nothing else, except for
+    a describe unit (``_complete_describe``), which charges its batch on
+    every outcome and needs the run ``state`` (the caller's, under its
+    lock). ``action``: the action the attempt belongs to; one without
+    ``protocol`` 2 (issued by the per-domain Research) is never adopted."""
     def reject(why: str) -> bool:
         ctx.store.journal("unit_rejected", unit=unit, attempt=attempt, reason=why)
         return False
+
+    if action is not None and action.get("protocol") != PROTOCOL:
+        return reject("the action was issued by an older pipeline protocol")
 
     try:
         spec, n = unit_spec(unit)
@@ -1142,6 +1381,10 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
         return reject("the unit is not one this pipeline knows")
     if not attempt:
         return reject("the action names no attempt id for this unit")
+    if spec.role == "describer":
+        if state is None:
+            return reject("a describe unit is completed only with the run state")
+        return _complete_describe(ctx, unit, spec, n, attempt, state, reject)
 
     def bound():
         return [*spec.owned(n), *spec.bound_outputs(ctx.workdir, n)]
@@ -1165,6 +1408,66 @@ def complete_unit(ctx, unit: str, attempt: str | None) -> bool:
     ctx.store.write_record(unit, inputs=manifest(ctx.workdir, inputs),
                            outputs=owned, result=result)
     ctx.store.journal("unit_complete", unit=unit, attempt=attempt, status="ok")
+    return True
+
+
+def _complete_describe(ctx, unit: str, spec: UnitSpec, k: int, attempt: str, state: dict,
+                       reject) -> bool:
+    """Batch k's attempt: the report (schema, this attempt, the output path,
+    the manifest hash saved at issue), the output file's counts against the
+    report's, then ``research_describe.accept`` (it re-hashes the manifest on
+    disk and indexes every valid description), then the record. Every
+    outcome charges the batch (``charge_attempt``): a failure before
+    ``accept``, a missing report or output included, is a whole-report
+    failure; ``accept`` charges each invalid description's id."""
+    rd = _rd()
+    batch = (state.get("describe_batches") or {}).get(str(k))
+    if not isinstance(batch, dict):
+        return reject(f"batch {k} is not registered")
+
+    def fail(why: str) -> bool:
+        _charge_describe(state, k, why)
+        return reject(why)
+
+    def bound():
+        return list(spec.owned(k))
+
+    owned = manifest(ctx.workdir, bound())
+    data, why = briefs.load_report(ctx.store, unit)
+    if data is None:
+        return fail(why or "no report")
+    errors = briefs.validate_report(spec.role, data,
+                                    expected_output=_expected_output(ctx, spec, k),
+                                    expected_attempt=attempt)
+    if errors:
+        return fail("; ".join(errors))
+    saved = batch.get("manifest_sha256")
+    if not saved:
+        return fail("the batch's manifest hash was never saved")
+    if data["manifest_sha256"] != saved:
+        return fail(f"the report's manifest_sha256 is not the issued manifest's ({saved})")
+    desc = _read_json(ctx.workdir / spec.output(k))
+    if not isinstance(desc, dict) or not isinstance(desc.get("works"), list):
+        return fail(f"{spec.output(k)} is missing or not a describer output")
+    flags = [d.get("abstained") for d in desc["works"] if isinstance(d, dict)]
+    counts = (sum(1 for f in flags if f is False), sum(1 for f in flags if f is True))
+    if counts != (data["described"], data["abstained"]):
+        return fail(f"the report counts {data['described']} described and "
+                    f"{data['abstained']} abstained, the output {counts[0]} and {counts[1]}")
+    acceptance = rd.accept(ctx.workdir, desc, k, attempt, manifest_sha256=saved)
+    _charge_describe(state, k, None, acceptance)
+    if acceptance.errors:
+        return reject("; ".join(acceptance.errors))
+    if manifest(ctx.workdir, bound()) != owned:
+        return reject("an output of the unit changed while it was being validated")
+    inputs = list(dict.fromkeys([*spec.inputs(k), *spec.bound_inputs(ctx.workdir, k)]))
+    ctx.store.write_record(unit, inputs=manifest(ctx.workdir, inputs), outputs=owned,
+                           result={"attempt": attempt, "role": spec.role, "step_status": "ok",
+                                   "manifest_sha256": saved,
+                                   "accepted": len(acceptance.accepted),
+                                   "failed": sorted(acceptance.failed)})
+    ctx.store.journal("unit_complete", unit=unit, attempt=attempt, status="ok",
+                      accepted=len(acceptance.accepted), failed=sorted(acceptance.failed))
     return True
 
 
@@ -1246,15 +1549,62 @@ def _barrier_outputs(ctx) -> dict | None:
 
 def bib_current(ctx, n: int, barrier_outputs: dict | None = None,
                 planned: dict | None = None) -> bool:
-    """``bib-<n>`` is current with the barrier's exemptions: the one rule
-    for both ``gather_facts`` and the bib step (``step_bib(current=...)``),
-    so the step never rebuilds a bib the facts count as done, nor the
-    reverse. With no maps given they are read now."""
+    """``bib-<n>`` is current with the barrier's exemptions and of today's
+    ``pipeline_steps.BIB_VERSION``: the one rule for ``gather_facts``, the
+    bib step (``step_bib(current=...)``) and the links step, so no step
+    rebuilds a bib the facts count as done, nor the reverse. With no maps
+    given they are read now."""
     if barrier_outputs is None:
         barrier_outputs = _barrier_outputs(ctx)
     if planned is None:
         planned = _barrier_plan(ctx)
-    return _unit_current(ctx, f"bib-{n}", barrier_outputs, planned)
+    return (_unit_current(ctx, f"bib-{n}", barrier_outputs, planned)
+            and pipeline_steps.bib_version_ok(_record(ctx, f"bib-{n}")))
+
+
+def annotate_current(ctx, n: int) -> bool:
+    """``annotate-<n>`` is current and holds v2 annotations: the one rule for
+    ``gather_facts`` and the bib step (``step_bib(annotated=...)``)."""
+    rb = pipeline_steps._research_bib(ctx)
+    return (_unit_current(ctx, f"annotate-{n}")
+            and _result(_record(ctx, f"annotate-{n}")).get("annotations_version")
+            == rb.ANNOTATIONS_V2)
+
+
+def describe_plan(ctx, state: dict, domains) -> DescribePlan:
+    """What Describe needs now: ``research_describe.plan_batches`` over the
+    works that need a description (``pipeline_steps.describe_needed``), the
+    index, ``state["describe_batches"]`` and ``state["describe_id_attempts"]``.
+    Any failure to compute it is the plan's ``error`` (it blocks)."""
+    rd = _rd()
+    try:
+        need = pipeline_steps.describe_needed(ctx, len(domains))
+        have = rd.described(ctx.workdir, need)
+        batches = state.get("describe_batches") if isinstance(
+            state.get("describe_batches"), dict) else {}
+        ids = state.get("describe_id_attempts") if isinstance(
+            state.get("describe_id_attempts"), dict) else {}
+        plan = rd.plan_batches(batches, ids, set(need) - set(have), set(need))
+    except Exception as exc:  # noqa: BLE001 - fail closed: the plan blocks
+        return DescribePlan(error=f"{type(exc).__name__}: {exc}")
+    return DescribePlan(reissue=tuple(int(k) for k in plan.reissue),
+                        new=tuple(tuple(ids) for ids in plan.new),
+                        blocked=tuple((cid, int(k)) for cid, k in plan.blocked_batch.items()))
+
+
+def _outline_current(ctx, shared: str | None, digest: str | None) -> bool:
+    """The outline record is current, binds today's ``keys_digest`` and its
+    brief holds today's list of shared works ``shared`` (the brief changes
+    with the reconciled links, though a key may not)."""
+    if not _unit_current(ctx, "outline"):
+        return False
+    if digest is None or _result(_record(ctx, "outline")).get("keys_digest") != digest:
+        return False
+    try:
+        brief = (ctx.workdir / _brief_rel("outline")).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return shared is not None and shared in brief
 
 
 def _intent_verifies(ctx) -> bool:
@@ -1319,6 +1669,11 @@ def gather_facts(ctx, state: dict) -> Facts:
     plan_ok = _unit_current(ctx, "plan")
     domains = tuple(d["n"] for d in plan_data(ctx).get("domains") or []
                     if isinstance(d, dict) and isinstance(d.get("n"), int)) if plan_ok else ()
+    deliver_started = _intent_verifies(ctx)
+    # Once Deliver has begun decide never reads Research, Outline or Write
+    # again, and their files may have moved (or, in a review researched by
+    # the per-domain protocol, never existed): those facts are not computed.
+    delivering = deliver_started or any(flags.get(f) for f in pipeline_finish.DELIVER_FLAGS)
     barrier_rec = _record(ctx, "barrier")
     barrier_out = barrier_rec.get("outputs") if barrier_rec and isinstance(
         barrier_rec.get("outputs"), dict) else None
@@ -1326,7 +1681,12 @@ def gather_facts(ctx, state: dict) -> Facts:
     planned = _barrier_plan(ctx)
     find_ok = {n for n in domains if _unit_current(ctx, f"find-{n}")}
     verify_ok = {n for n in domains if pipeline_steps.verify_current(ctx, n)}
-    annotate_ok = {n for n in domains if _unit_current(ctx, f"annotate-{n}")}
+    merge_ok = bool(domains) and not delivering and pipeline_steps.merge_current(
+        ctx, len(domains))
+    annotate_ok = {n for n in domains if annotate_current(ctx, n)}
+    plan_d = None
+    if merge_ok and set(domains) <= annotate_ok:
+        plan_d = describe_plan(ctx, state, domains)
     for n in domains:
         if bib_current(ctx, n, barrier_out, planned):
             research_ok.add(n)
@@ -1335,11 +1695,21 @@ def gather_facts(ctx, state: dict) -> Facts:
                 thin.add(n)
             if entries <= 0:
                 empty.add(n)
+    links_ok = bool(domains) and not delivering and set(domains) <= research_ok \
+        and pipeline_steps.links_current(
+            ctx, len(domains), current=lambda m: bib_current(ctx, m, barrier_out, planned))
+    # The outline brief's shared works: links counts as done only while they
+    # can be listed (else the links step runs again, and blocks if it is
+    # asked for twice), so the outline is never issued without them.
+    shared = shared_works_text(ctx, domains) if links_ok else None
+    links_ok = links_ok and shared is not None
     barrier, barrier_reason = _barrier_fact(ctx, barrier_rec, domains)
-    outline_ok = _unit_current(ctx, "outline")
+    digest = None if delivering else keys_digest(ctx)
+    outline_ok = not delivering and _outline_current(ctx, shared, digest)
     sections = tuple(s["n"] for s in outline_data(ctx).get("sections") or []
                      if isinstance(s, dict) and isinstance(s.get("n"), int)) if outline_ok else ()
-    write_ok = {n for n in sections if _unit_current(ctx, f"write-{n}")}
+    write_ok = {n for n in sections if _unit_current(ctx, f"write-{n}")
+                and _result(_record(ctx, f"write-{n}")).get("keys_digest") == digest}
     k = assemble_ok_rounds(ctx)
     checked = state.get("checked_rounds") if isinstance(state.get("checked_rounds"), dict) else {}
     refs_current = (_ok_record(ctx, "refs") and ctx.store.is_current("refs")
@@ -1363,7 +1733,8 @@ def gather_facts(ctx, state: dict) -> Facts:
         rendered_done=bool(flags.get("rendered_done")),
         summary_done=pipeline_finish.summary_is_ready(ctx),
         published=(outcome or {}).get("status") == "published",
-        deliver_started=_intent_verifies(ctx))
+        deliver_started=deliver_started, merge_ok=merge_ok, links_ok=links_ok,
+        describe_plan=plan_d)
 
 
 # ---------------------------------------------------------------- steps
@@ -1374,8 +1745,12 @@ def default_steps() -> dict[str, Callable]:
     st, fin = pipeline_steps, pipeline_finish
     return {
         "verify": lambda ctx, a: st.step_verify(ctx, a["n_domains"], until=a.get("until")),
+        "merge": lambda ctx, a: st.step_merge(ctx, a["n_domains"]),
         "bib": lambda ctx, a: st.step_bib(ctx, a["n_domains"], until=a.get("until"),
-                                          current=lambda n: bib_current(ctx, n)),
+                                          current=lambda n: bib_current(ctx, n),
+                                          annotated=lambda n: annotate_current(ctx, n)),
+        "links": lambda ctx, a: st.step_links(ctx, a["n_domains"],
+                                              current=lambda n: bib_current(ctx, n)),
         "gaps": lambda ctx, a: st.step_gaps(ctx, a["n_domains"], until=a.get("until")),
         "barrier": lambda ctx, a: st.step_barrier(ctx, a["n_domains"], until=a.get("until")),
         "overrides": lambda ctx, a: st.step_overrides(ctx),
@@ -1392,7 +1767,8 @@ def default_steps() -> dict[str, Callable]:
 FLAG_OF_STEP = {"build": "build_done", "split": "split_done", "cleanup": "cleanup_done",
                 "render": "rendered_done"}
 # Steps whose failure ``decide`` cannot see: the worker stores it in done.
-_BLOCK_ON_FAILURE = ("verify", "bib", "overrides", "build", "refs", "split", "cleanup", "render", "summary")
+_BLOCK_ON_FAILURE = ("verify", "merge", "bib", "links", "overrides", "build", "refs", "split",
+                     "cleanup", "render", "summary")
 
 
 def _step_args(ctx, state: dict, facts: Facts, step: str) -> dict:
@@ -1504,6 +1880,9 @@ def run_worker(ctx, run_id: str, *, steps: dict | None = None) -> None:
     table.update(steps or {})
     try:
         with pipeline_worker.hold_worker_lock(ctx.workdir):
+            # A review researched by the per-domain protocol moves onto
+            # Research v2 first (it takes the state lock itself).
+            pipeline_steps.retire_pre_merge_units(ctx)
             _worker_loop(ctx, run_id, table)
     except (pipeline_worker.AlreadyRunning, _Superseded):
         return
@@ -1542,8 +1921,10 @@ def _same_step_again(ctx, d: Decision, last_run: str | None) -> str | None:
     runs again, one that resolved none yields the call; a bib step that
     left domains ``pending`` (it stopped near ``until``) yields the call,
     and any other second bib step in a row blocks (the first one finished
-    every domain it could). Any other step runs again only after an ok
-    record."""
+    every domain it could). Merge and links block when asked for twice in
+    a row: each computes all it can in one run, so an ok record that left
+    it not current would otherwise loop. Any other step runs again only
+    after an ok record."""
     if d.kind != "run" or d.step != last_run:
         return None
     if not _ok_record(ctx, d.step):
@@ -1552,6 +1933,8 @@ def _same_step_again(ctx, d: Decision, last_run: str | None) -> str | None:
         return None if _int(_result(_record(ctx, "verify")).get("progress")) > 0 else "yield"
     if d.step == "bib":
         return "yield" if _result(_record(ctx, "bib")).get("pending") else "block"
+    if d.step in ("merge", "links"):
+        return "block"
     return None
 
 
@@ -1559,6 +1942,7 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
     store = ctx.store
     gctx = _guarded(ctx, run_id)
     last_run: str | None = None       # the run step this worker ran last
+    left_out: tuple | None = None     # units of the last issue that issued none
     while True:
         with store.state_lock():
             state = store.load_state()
@@ -1581,7 +1965,7 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
             if isinstance(action, dict) and action.get("kind") == "agents":
                 attempts = action.get("attempts") if isinstance(action.get("attempts"), dict) else {}
                 for unit in action.get("units") or []:
-                    complete_unit(ctx, unit, attempts.get(unit))
+                    complete_unit(ctx, unit, attempts.get(unit), state=state, action=action)
                 state.pop("action", None)
             stale = _stale_intent(ctx, state)
             facts = gather_facts(ctx, state)
@@ -1626,11 +2010,23 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
             if d.phase:
                 state["phase"] = d.phase
             if d.kind == "agents":
-                state["action"] = issue_units(ctx, state, d)
-                state["worker_active"] = False
-                store.save_state(state)
-                write_progress(ctx, state)
-                return
+                action = issue_units(ctx, state, d)
+                if action is None:
+                    # Every unit was left out (a describe manifest that could
+                    # not be issued, charged to its batch): decide again. The
+                    # same units left out twice in a row never loop.
+                    store.save_state(state)
+                    if left_out != d.units:
+                        left_out = d.units
+                        continue
+                    d = _blocked(d.phase, f"No unit of {', '.join(d.units)} could be issued "
+                                          "twice in a row; the journal says why.")
+                else:
+                    state["action"] = action
+                    state["worker_active"] = False
+                    store.save_state(state)
+                    write_progress(ctx, state)
+                    return
             if d.kind == "publish":
                 state["ready_to_publish"] = True
                 state["worker_active"] = False
@@ -1698,9 +2094,23 @@ def _worker_loop(ctx, run_id: str, steps: dict) -> None:
                 # started before the switch to find and annotate) builds
                 # again from them.
                 state.setdefault("flags", {}).pop("build_done", None)
+            if step == "merge" and (res or {}).get("status") == "ok":
+                # A new merge changes the slice of every domain whose works'
+                # projection changed (a broaden elsewhere): that annotator's
+                # task is new, so its attempt limit starts again.
+                _reset_stale_annotate(ctx, state)
             store.journal("stage_end", step=step, status=(res or {}).get("status"))
             store.save_state(state)
             write_progress(ctx, state)
+
+
+def _reset_stale_annotate(ctx, state: dict) -> None:
+    attempts = state.get("attempts") if isinstance(state.get("attempts"), dict) else {}
+    for unit in [u for u in attempts if re.fullmatch(r"annotate-[0-9]+", u)]:
+        if _record(ctx, unit) is not None and not _unit_current(ctx, unit):
+            ctx.store.drop_record(unit)
+            attempts[unit] = 0
+            ctx.store.journal("annotate_reset", unit=unit, why="its works slice changed")
 
 
 # ----------------------------------------------------------------- start
@@ -1788,6 +2198,20 @@ def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target
             req.setdefault(key, default)
         _write_json_atomic(workdir / REQUEST_PATH, req)
 
+        if not state.get("owner"):
+            # A new review: researched by Research v2 from the start.
+            state.setdefault("research_version", pipeline_steps.RESEARCH_VERSION)
+        if state.get("research_version") == pipeline_steps.RESEARCH_VERSION:
+            # A retirement killed after setting the version (its last save).
+            state.pop("retiring", None)
+        # Describe's counters start again, like every agent unit's limit: a
+        # continued review gives a batch that blocked two more attempts.
+        if isinstance(state.get("describe_batches"), dict):
+            for b in state["describe_batches"].values():
+                if isinstance(b, dict):
+                    b["attempts"] = 0
+                    b["report_failures"] = 0
+        state.pop("describe_id_attempts", None)
         run = f"{time.time_ns():x}"
         # last_next_at counts from the start too: `outcome` reads a review
         # whose workflow has not called `next` for STOPPED_AFTER_SECONDS as

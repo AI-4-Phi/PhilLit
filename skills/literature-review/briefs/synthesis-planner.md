@@ -18,6 +18,10 @@ Bibliography files, in the working directory: {bib_files}
 
 Plan of the review: `{plan_path}`
 
+Works that two or more domains' bibliography files hold, each under one citekey and with the same entry in every file that holds it (a file that holds a work under another key says so). Plan each as one work, wherever its domains meet:
+
+{shared_works}
+
 Tier override lines, unchanged. Each names a work the user asked to include by name; an override lets you and the writers include a work whose evidence tier would otherwise bar it:
 
 {override_lines}

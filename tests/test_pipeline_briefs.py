@@ -29,9 +29,11 @@ PLACEHOLDERS = {
                "other_domains", "candidates_path", "report_path", "attempt_note",
                "attempt"},
     "annotator": {"workdir", "domain_n", "domain_name", "focus", "key_questions", "topic",
-                  "other_domains", "verified_path", "annotations_path", "report_path",
+                  "other_domains", "works_path", "annotations_path", "report_path",
                   "attempt_note", "attempt"},
-    "synthesis-planner": {"workdir", "topic", "target_length_line",
+    "describer": {"workdir", "manifest_path", "manifest_sha256", "output_path", "batch",
+                  "report_path", "attempt_note", "attempt"},
+    "synthesis-planner": {"workdir", "topic", "target_length_line", "shared_works",
                           "bib_files", "plan_path", "override_lines",
                           "output_path", "outline_json_path", "report_path",
                           "attempt_note", "attempt"},
@@ -247,6 +249,9 @@ REPORTS = {
     "annotator": {"attempt": "annotate-1-1",
                   "annotations_path": "/w/intermediate_files/research/annotations-1.json",
                   "kept": 9, "dropped": 3},
+    "describer": {"attempt": "describe-1-1",
+                  "output_path": "/w/intermediate_files/research/describe-1.out.json",
+                  "manifest_sha256": "a" * 64, "described": 4, "abstained": 1},
     "planner": {"attempt": "plan-1", "plan_path": "/w/lit-review-plan.md", "domains": 4},
     "synthesis-planner": {"attempt": "outline-1", "outline_path": "/w/synthesis-outline.md",
                           "sections": 5},
@@ -386,7 +391,8 @@ def test_writer_count_alone_is_not_a_source_check():
 
 
 @pytest.mark.parametrize("role,field", [
-    ("finder", "candidates_path"), ("annotator", "annotations_path"), ("planner", "plan_path"),
+    ("finder", "candidates_path"), ("annotator", "annotations_path"),
+    ("describer", "output_path"), ("planner", "plan_path"),
     ("synthesis-planner", "outline_path"), ("writer", "section_path")])
 def test_expected_output_must_match_the_path_field(role, field, tmp_path):
     expected = tmp_path / "out.file"

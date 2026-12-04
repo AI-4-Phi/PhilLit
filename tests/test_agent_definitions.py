@@ -8,6 +8,7 @@ during the plugin conversion; the agent files were not.
 """
 
 import re
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -264,6 +265,7 @@ _FRONTMATTER = {
     "literature-review-planner": ("opus", "medium"),
     "literature-finder": ("sonnet", "medium"),
     "literature-annotator": ("sonnet", "medium"),
+    "literature-describer": ("sonnet", "medium"),
     "synthesis-planner": ("opus", "medium"),
     "synthesis-writer": ("sonnet", "high"),
     "step-runner": ("haiku", "medium"),
@@ -293,7 +295,7 @@ def test_every_agent_sets_model_and_effort_and_says_it_is_internal():
         assert "permissionMode" not in fields, name
 
 
-def test_the_agent_directory_holds_exactly_the_seven_agents():
+def test_the_agent_directory_holds_exactly_the_eight_agents():
     names = {p.stem for p in (REPO_ROOT / "agents").glob("*.md")}
     assert names == set(_FRONTMATTER)
 
@@ -307,7 +309,7 @@ def test_step_runner_and_assembler_tools():
 
 def test_workflow_agents_read_a_brief_and_write_a_report():
     for name in ("literature-review-planner", "literature-finder", "literature-annotator",
-                 "synthesis-planner", "synthesis-writer"):
+                 "literature-describer", "synthesis-planner", "synthesis-writer"):
         text = (REPO_ROOT / "agents" / f"{name}.md").read_text(encoding="utf-8")
         assert text.count("## Your brief and your report") == 1, name
         for gone in ("## Input from Orchestrator", "## Status Updates",
@@ -319,8 +321,36 @@ def test_workflow_agents_read_a_brief_and_write_a_report():
     assert "write the report file the brief names last" in assembler.lower()
 
 
+def test_describer_tools_read_and_write_only():
+    tools = {t.strip() for t in _frontmatter("literature-describer")["tools"].split(",")}
+    assert tools == {"Read", "Write", "Glob", "Grep"}  # no Edit, no Bash
+
+
+# The describer prompt's hash per DESCRIBE_CONTRACT: a description indexed
+# under a contract was written by exactly this prompt. Changing the agent or
+# its brief re-describes every work, so it needs a contract bump (and a new
+# line here); line endings are normalised so a CRLF checkout agrees.
+_DESCRIBER_PROMPT_SHA256 = {
+    1: "151f2169d9e8f202b1c5d1cd80d1d6ec0ffe15035aa058f54fa8332e09aa73b4",
+}
+
+
+def test_contract_pins_the_describer_prompt_hash():
+    import hashlib
+    sys.path.insert(0, str(REPO_ROOT / "skills" / "literature-review" / "scripts"))
+    import research_describe
+
+    h = hashlib.sha256()
+    for rel in ("agents/literature-describer.md", "skills/literature-review/briefs/describer.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n")
+        h.update(text.encode("utf-8"))
+    assert _DESCRIBER_PROMPT_SHA256[research_describe.DESCRIBE_CONTRACT] == h.hexdigest(), (
+        "the describer's prompt changed: bump research_describe.DESCRIBE_CONTRACT and pin "
+        "the new hash")
+
+
 def test_new_agents_carry_no_plugin_internals():
-    for name in ("step-runner", "review-assembler"):
+    for name in ("step-runner", "review-assembler", "literature-describer"):
         text = (REPO_ROOT / "agents" / f"{name}.md").read_text(encoding="utf-8")
         for literal in ("phillit:", "phillit-run", "PHILLIT_ROOT", "hooks.json",
                         "fast_gate", "SessionStart", ".claude-plugin"):

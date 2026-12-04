@@ -46,6 +46,7 @@ Filenames count the Introduction as file 1, so `synthesis-section-3.md` usually 
 2. Parse BibTeX entries for individual papers:
    - Standard fields: author, title, journal/publisher, year, doi
    - `note` field: Contains CORE ARGUMENT, RELEVANCE, POSITION
+     A note has one of two layouts, flattened to one line: a work one domain keeps reads `CORE ARGUMENT: <work part> RELEVANCE: ... POSITION: ...`, and a work several domains keep reads `<work part> Domain <n> (<name>): RELEVANCE: ... POSITION: ...` with one domain part per keeping domain, where the leading work part is what this prompt calls the CORE ARGUMENT note.
    - `keywords` field: Contains topic tags and importance level (High/Medium/Low)
    - `abstract` field: Paper's actual abstract (if available)
    - `fulltext_file` field: where the work's full text is (`EVIDENCE-FULLTEXT` entries only; see the tier table)

@@ -37,7 +37,8 @@ BRIEFS_DIR = Path(__file__).resolve().parent.parent / "briefs"
 BRIEF_OUT_DIR = "intermediate_files/briefs"
 REPORTS_DIR = PIPELINE_DIR + "/reports"
 
-ROLES = ("planner", "finder", "annotator", "synthesis-planner", "writer", "assembler")
+ROLES = ("planner", "finder", "annotator", "describer", "synthesis-planner", "writer",
+         "assembler")
 
 # Fields a template may use without the caller supplying them.
 OPTIONAL_FIELDS = {"attempt_note": "", "round_note": ""}
@@ -269,6 +270,10 @@ _SCHEMAS: dict[str, dict[str, Callable]] = {
                "listed_per_search": _listed_ok, "search_date": _str_ok,
                "search_sources": _str_list_ok},
     "annotator": {"annotations_path": _str_ok, "kept": _count_ok, "dropped": _count_ok},
+    # The describer's counts are cross-checked against its output file, and
+    # its manifest_sha256 against the hash the pipeline saved at issue.
+    "describer": {"output_path": _str_ok, "manifest_sha256": _str_ok,
+                  "described": _count_ok, "abstained": _count_ok},
     "planner": {"plan_path": _str_ok, "domains": _positive_ok},
     "synthesis-planner": {"outline_path": _str_ok, "sections": _positive_ok},
     "writer": {"section_path": _str_ok, "claims_checked": _count_ok,
@@ -283,7 +288,7 @@ for _schema in _SCHEMAS.values():
 
 # role -> the report field naming the file the unit was asked to write.
 _PATH_FIELD = {"finder": "candidates_path", "annotator": "annotations_path",
-               "planner": "plan_path",
+               "describer": "output_path", "planner": "plan_path",
                "synthesis-planner": "outline_path", "writer": "section_path"}
 
 

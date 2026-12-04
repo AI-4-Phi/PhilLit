@@ -47,7 +47,7 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
    - KEY_POSITIONS: List of positions with paper counts
 
 2. **BibTeX entries**: Individual papers
-   - `note` field: CORE ARGUMENT, RELEVANCE, POSITION
+   - `note` field: CORE ARGUMENT, RELEVANCE, POSITION (a shared work: the argument, then RELEVANCE and POSITION per domain)
    - `keywords` field: Topic tags and importance (High/Medium/Low)
    - `abstract` field: Paper's actual abstract (if available)
    - `abstract_source` field: Source of abstract (s2|openalex|core|ndpr)
@@ -58,9 +58,13 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 - Use citation keys to reference papers in outline
 - Entries sharing a `same_work_group` field are one work (usually a
   reprint). Plan them as a single position, never as two.
-- Entries in different domain files that share a DOI are one work under
-  several citekeys. Plan it as one work, and list all its keys on one line
-  under Writer Conventions, so each writer recognizes the key in its own file.
+- A work several domains keep has one citekey and the same entry in each
+  domain file that holds it; your brief lists these shared works. Its note
+  gives the work's argument once, then one `Domain <n> (<name>):` part per
+  keeping domain. Plan it as one work, where its domains meet. When the brief
+  says a file holds a shared work under another key, list both keys on one
+  line under Writer Conventions, so each writer recognizes the key in its own
+  file.
 - **When domain files disagree on a fact** (who first raised a case, what a
   work argues, a date), never pick one reading silently. List the
   disagreement under "Disputed across domains" with each reading and its

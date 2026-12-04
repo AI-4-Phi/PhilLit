@@ -31,7 +31,9 @@ COMMON = {"workdir", "domain_n", "domain_name", "focus", "key_questions", "topic
           "other_domains", "attempt_note", "attempt", "report_path"}
 PLACEHOLDERS = {
     "finder": COMMON | {"candidates_path"},
-    "annotator": COMMON | {"verified_path", "annotations_path"},
+    "annotator": COMMON | {"works_path", "annotations_path"},
+    "describer": {"workdir", "attempt_note", "attempt", "report_path", "manifest_path",
+                  "manifest_sha256", "output_path", "batch"},
 }
 
 
@@ -150,17 +152,18 @@ def test_annotator_states_the_validation_rules():
         assert marker in text, marker
     for value in research_bib.IMPORTANCE:
         assert f"`{value}`" in text, value
-    assert "`missing`" in text
-    assert "`||`" in text
-    assert "web_span" in text
-    # Abstention and the whole-note web discipline.
-    assert "Abstain where you have no text" in text
-    assert "the whole note is held to the capture" in text
+    assert "`relevance`" in text and "`position`" in text
+    # The labels the pipeline writes are forbidden in the annotator's texts.
+    for label in ("`RELEVANCE:`", "`POSITION:`", "`CORE ARGUMENT:`", "`Domain <n> (`"):
+        assert label in text, label
+    assert "No kept work has a `note`, `web_span` or `fill`" in text
+    assert "Claim nothing the text does not show" in text
     assert "A doubt about metadata is always a drop" in text
+    assert "verified file" not in text
 
 
-def test_annotator_example_validates_against_a_matching_verified_file():
-    """A filled-in copy of the worked example passes validate_annotations."""
+def test_annotator_example_validates_against_a_matching_works_slice():
+    """A filled-in copy of the worked example passes validate_domain_annotations."""
     text = _agent("literature-annotator")
     block = text.split("## The annotations file", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
     ann = json.loads(block)
@@ -170,19 +173,49 @@ def test_annotator_example_validates_against_a_matching_verified_file():
             w["basis_sha256"] = abstract_sha
         elif w.get("basis_sha256") == "<the record's capture_sha256>":
             w["basis_sha256"] = capture_sha
+        for name in ("relevance", "position"):
+            if w.get(name) == "...":
+                w[name] = "It bears on the competence question."
     api = {"abstract_sha256": abstract_sha, "capture_sha256": None, "web": None}
-    verified = {"version": 1, "domain": 3, "records": [
+    slice_ = {"version": 1, "domain": 3, "records": [
         dict(api, key="sosa2007virtue"),
         {"key": "webpositionpaper3f2a1c", "abstract_sha256": None,
-         "capture_sha256": capture_sha, "missing": ["date"],
-         "web": {"url": "https://example.org/post", "capture": "web-q1.json",
+         "capture_sha256": capture_sha,
+         "web": {"url": "https://example.org/post", "capture_path": "web_captures/x.json",
                  "meta": {"title": "Position paper", "authors": ["A Group"], "date": None}}},
         dict(api, key="smith2019ethics"),
     ]}
-    assert research_bib.validate_annotations(ann, verified) == []
-    # Every key validate_annotations accepts appears in the example.
-    for key in research_bib._WORK_KEYS:
+    for k, v in list(ann["overview"].items()):
+        if v == "...":
+            ann["overview"][k] = "Text."
+    assert research_bib.validate_domain_annotations(ann, slice_) == []
+    for key in research_bib._WORK_KEYS_V2:
         assert f'"{key}"' in block, key
+
+
+def test_describer_states_its_rules():
+    text = _agent("literature-describer")
+    for label in ("`RELEVANCE:`", "`POSITION:`", "`CORE ARGUMENT:`", "`Domain <n> (`"):
+        assert label in text, label
+    assert "Abstain where the text does not state the argument" in text
+    assert "`missing`" in text and "`||`" in text and "web_span" in text
+    assert "6 to 40 words" in text
+    assert "Copy each work's `basis_sha256`" in _brief("describer")
+    # The describer is not told the topic: it describes the work, not its use.
+    assert "{topic}" not in _brief("describer")
+
+
+def test_describer_example_has_the_out_file_shape():
+    import research_describe
+    text = _agent("literature-describer")
+    block = text.split("## The output file", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
+    out = json.loads(block)
+    assert out["version"] == research_describe.OUTPUT_VERSION
+    assert set(out) == {"version", "batch", "manifest_sha256", "works"}
+    for d in out["works"]:
+        assert set(d) == {"id", "abstained", "note", "basis_sha256", "web_span", "fill"}
+        if d["abstained"]:
+            assert d["note"] is None and d["web_span"] == [] and d["fill"] == {}
 
 
 # --- the briefs ---------------------------------------------------------------

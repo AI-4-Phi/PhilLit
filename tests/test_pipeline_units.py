@@ -11,8 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from pipeline_harness import (  # noqa: E402
-    JSON_DIR, NAME, PIPE, RESEARCH, FakeSteps, annotator, assembler, default_agents, fake_ctx,
-    finder, fin, journal, pb, pl, planner, ps, report, state, synthesis_planner, write,
+    JSON_DIR, NAME, PIPE, RESEARCH, FakeSteps, annotator, assembler, default_agents, describer,
+    fake_ctx, finder, fin, journal, pb, pl, planner, ps, report, state, synthesis_planner, write,
     write_json, writer,
 )
 
@@ -65,14 +65,39 @@ def annotated(ctx, units=("annotate-1", "annotate-2"), **kw):
     return a
 
 
+def described(ctx, domains=2, agent=describer):
+    """Issue what Describe needs now (decide's own rule over the plan the facts
+    compute) and complete every batch with ``agent``; returns the action."""
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        d = pl._describe(s, pl.describe_plan(ctx, s, tuple(range(1, domains + 1))))
+        if d is None or d.kind != "agents":
+            return d
+        action = pl.issue_units(ctx, s, d)
+        s["action"] = action
+        ctx.store.save_state(s)
+    for unit in action["units"]:
+        agent(ctx.workdir, unit, action["attempts"][unit])
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        for unit in action["units"]:
+            pl.complete_unit(ctx, unit, action["attempts"][unit], state=s, action=action)
+        s.pop("action", None)
+        ctx.store.save_state(s)
+    return action
+
+
 def researched(ctx, domains=2, steps=None):
     """Plan, then every Research unit of every domain, through the fakes."""
     steps = steps or FakeSteps()
     planned(ctx, domains)
     found(ctx, [f"find-{n}" for n in range(1, domains + 1)])
     steps.table()["verify"](ctx, {"n_domains": domains})
+    steps.table()["merge"](ctx, {"n_domains": domains})
     annotated(ctx, [f"annotate-{n}" for n in range(1, domains + 1)])
+    described(ctx, domains)
     steps.table()["bib"](ctx, {"n_domains": domains})
+    steps.table()["links"](ctx, {"n_domains": domains})
     return steps
 
 
@@ -98,7 +123,7 @@ def test_unit_spec_names():
 def test_agents_named_without_a_plugin_prefix():
     assert {s.agent for s in pl.UNITS.values()} == {
         "literature-review-planner", "literature-finder", "literature-annotator",
-        "synthesis-planner", "synthesis-writer", "review-assembler"}
+        "literature-describer", "synthesis-planner", "synthesis-writer", "review-assembler"}
 
 
 def test_pipeline_has_no_forbidden_literal():
@@ -133,12 +158,13 @@ def test_issue_writes_briefs_with_the_attempt_and_fills_every_field(rv):
     assert [x["label"] for x in a["agents"]] == [f"Domain {n}: Topic {n}" for n in (1, 2, 3)]
 
 
-def test_annotate_brief_names_the_verified_and_annotations_files(rv):
+def test_annotate_brief_names_the_works_slice_and_annotations_files(rv):
     w, ws, run, ctx = rv
     planned(ctx)
     a = issue(ctx, ["annotate-2"])
     brief = (w / "intermediate_files" / "briefs" / "annotate-2.md").read_text(encoding="utf-8")
-    assert f"`{(w / RESEARCH / 'verified-2.json').resolve().as_posix()}`" in brief
+    assert f"`{(w / RESEARCH / 'works-2.json').resolve().as_posix()}`" in brief
+    assert "verified-2.json" not in brief
     assert f"to `{(w / RESEARCH / 'annotations-2.json').resolve().as_posix()}`" in brief
     assert a["agents"][0]["agent"] == "literature-annotator"
     assert a["agents"][0]["label"] == "Domain 2: Topic 2 (notes)"
@@ -146,20 +172,30 @@ def test_annotate_brief_names_the_verified_and_annotations_files(rv):
 
 def test_outline_brief_carries_target_length_bibs_and_overrides(rv):
     w, ws, run, ctx = rv
-    planned(ctx)
+    researched(ctx)
     write(w / "tier-overrides.md", 'Tier override (user request): k1 (EVIDENCE-NONE)\n')
     issue(ctx, ["outline"], "Outline")
     brief = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
     assert "Target length: 4000 words" in brief
     assert "literature-domain-1.bib, literature-domain-2.bib" in brief
     assert "Tier override (user request): k1 (EVIDENCE-NONE)" in brief
+    assert "No work is held by more than one domain's bibliography." in brief
+
+
+def test_the_outline_brief_is_not_written_before_links(rv):
+    """decide issues the outline only after links; were it asked earlier, the
+    brief would lack the shared works, so the issue refuses."""
+    w, ws, run, ctx = rv
+    planned(ctx)
+    with pytest.raises(RuntimeError, match="current links"):
+        issue(ctx, ["outline"], "Outline")
 
 
 def test_writer_bibs_include_the_bib_that_holds_an_override_key(rv):
     w, ws, run, ctx = rv
     researched(ctx)
     write(w / "tier-overrides.md",
-          'Tier override (user request): author2x3_2020, author2x32020 (no tier)\n')
+          'Tier override (user request): author2x3_2020, author2x32020work (no tier)\n')
     outlined(ctx)                       # section 1 lists only domain 1
     issue(ctx, ["write-1"], "Write")
     brief = (w / "intermediate_files" / "briefs" / "write-1.md").read_text(encoding="utf-8")
@@ -344,11 +380,12 @@ def test_a_find_record_binds_its_files_and_the_captures(rv):
     assert not pl.gather_facts(ctx, state(w)).find_ok
 
 
-def test_an_annotator_attempt_is_checked_against_the_verified_file(rv):
+def test_an_annotator_attempt_is_checked_against_the_works_slice(rv):
     w, ws, run, ctx = rv
     planned(ctx, 1)
     found(ctx, ["find-1"])
     FakeSteps().table()["verify"](ctx, {"n_domains": 1})
+    FakeSteps().table()["merge"](ctx, {"n_domains": 1})
     a = issue(ctx, ["annotate-1"])
     annotator(w, "annotate-1", a["attempts"]["annotate-1"])
     path = w / RESEARCH / "annotations-1.json"
@@ -363,25 +400,39 @@ def test_an_annotator_attempt_is_checked_against_the_verified_file(rv):
     assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
     rec = ps.Store(w).read_record("annotate-1")
     assert rec["result"]["kept"] == 5 and rec["result"]["dropped"] == 1
+    assert rec["result"]["annotations_version"] == 2
     assert set(rec["inputs"]) == {"intermediate_files/briefs/annotate-1.md",
-                                  f"{RESEARCH}/verified-1.json"}
+                                  f"{RESEARCH}/works-1.json"}
+    assert pl.annotate_current(ctx, 1)
+    # A v1 file (a note, no relevance) is refused.
+    v1 = json.loads(json.dumps(good))
+    v1["version"] = 1
+    v1["works"][0] = {k: v for k, v in v1["works"][0].items()
+                      if k not in ("relevance", "position")} | {"note": "CORE ARGUMENT: x."}
+    a = issue(ctx, ["annotate-1"])
+    write_json(path, v1)
+    report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
+                             "annotations_path": str(path), "kept": 5, "dropped": 1})
+    assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
+    assert "version is not 2" in rejections(w)[-1][1]
 
 
 def test_an_annotate_record_binds_the_captures_its_web_records_name(rv):
     w, ws, run, ctx = rv
     planned(ctx, 1)
-    write_json(w / RESEARCH / "verified-1.json", {"version": 1, "domain": 1, "drops": [], "records": [
-        {"key": "webx", "web": {"url": "https://x.org/p", "capture": "p.json", "meta": {}},
+    write_json(w / RESEARCH / "works-1.json", {"version": 1, "domain": 1, "records": [
+        {"key": "webx", "web": {"url": "https://x.org/p",
+                                "capture_path": f"{RESEARCH}/captures-1/p.json", "meta": {}},
          "abstract_sha256": None, "capture_sha256": "c" * 64}]})
     write(w / RESEARCH / "captures-1" / "p.json", "{}")
     write(w / RESEARCH / "captures-1" / "unrelated.json", "{}")
     a = issue(ctx, ["annotate-1"])
     apath = w / RESEARCH / "annotations-1.json"
-    write_json(apath, {"version": 1, "domain": 1, "overview": {
+    write_json(apath, {"version": 2, "domain": 1, "overview": {
         "DOMAIN_OVERVIEW": "O.", "KEY_POSITIONS": "K.", "NOTABLE_GAPS": "G.",
         "SYNTHESIS_GUIDANCE": "S.", "RELEVANCE_TO_PROJECT": "R."}, "works": [
-        {"key": "webx", "decision": "keep", "reason": "r", "note": "n", "importance": "Low",
-         "tags": [], "web_span": ["a span"], "basis_sha256": "c" * 64}]})
+        {"key": "webx", "decision": "keep", "reason": "r", "relevance": "n.", "position": "p.",
+         "importance": "Low", "tags": [], "basis_sha256": "c" * 64}]})
     report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
                              "annotations_path": str(apath), "kept": 1, "dropped": 0})
     assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"]), rejections(w)
@@ -398,7 +449,7 @@ def test_an_annotate_record_binds_the_captures_its_web_records_name(rv):
 ])
 def test_writer_completion(rv, kw, ok, why):
     w, ws, run, ctx = rv
-    planned(ctx)
+    researched(ctx)
     outlined(ctx)
     a = issue(ctx, ["write-1"], "Write")
     writer(w, "write-1", a["attempts"]["write-1"], **kw)
@@ -409,7 +460,7 @@ def test_writer_completion(rv, kw, ok, why):
 
 def test_a_half_written_section_without_a_report_is_not_accepted(rv):
     w, ws, run, ctx = rv
-    planned(ctx)
+    researched(ctx)
     outlined(ctx)
     a = issue(ctx, ["write-1"], "Write")
     write(w / "synthesis-section-1.md", "## Section 1: Theme 1\n\nHalf a sent")
@@ -492,12 +543,23 @@ def test_research_facts_follow_each_unit(rv):
     f = pl.gather_facts(ctx, state(w))
     assert f.find_ok == {1, 2} and not f.verify_ok and not f.annotate_ok and not f.research_ok
     steps.table()["verify"](ctx, {"n_domains": 2})
-    assert pl.gather_facts(ctx, state(w)).verify_ok == {1, 2}
+    f = pl.gather_facts(ctx, state(w))
+    assert f.verify_ok == {1, 2} and not f.merge_ok
+    steps.table()["merge"](ctx, {"n_domains": 2})
+    f = pl.gather_facts(ctx, state(w))
+    assert f.merge_ok and f.describe_plan is None          # no plan before every annotate
     annotated(ctx)
-    assert pl.gather_facts(ctx, state(w)).annotate_ok == {1, 2}
+    f = pl.gather_facts(ctx, state(w))
+    assert f.annotate_ok == {1, 2} and f.describe_plan.new and not f.describe_plan.blocked
+    described(ctx)
+    f = pl.gather_facts(ctx, state(w))
+    assert f.describe_plan == pl.DescribePlan() and not f.research_ok
     steps.table()["bib"](ctx, {"n_domains": 2})
     f = pl.gather_facts(ctx, state(w))
     assert f.research_ok == {1, 2} and not f.research_thin and not f.research_empty
+    assert not f.links_ok
+    steps.table()["links"](ctx, {"n_domains": 2})
+    assert pl.gather_facts(ctx, state(w)).links_ok
 
 
 def test_thin_and_empty_domains_come_from_the_bib_record(rv):
@@ -509,11 +571,13 @@ def test_thin_and_empty_domains_come_from_the_bib_record(rv):
     for u in ("find-1", "find-2"):
         assert pl.complete_unit(ctx, u, a["attempts"][u])
     FakeSteps().table()["verify"](ctx, {"n_domains": 2})
+    FakeSteps().table()["merge"](ctx, {"n_domains": 2})
     a = issue(ctx, ["annotate-1", "annotate-2"])
     annotator(w, "annotate-1", a["attempts"]["annotate-1"])
     annotator(w, "annotate-2", a["attempts"]["annotate-2"], drop=("author2x12020", "author2x22020"))
     for u in ("annotate-1", "annotate-2"):
         assert pl.complete_unit(ctx, u, a["attempts"][u])
+    described(ctx)
     FakeSteps().table()["bib"](ctx, {"n_domains": 2})
     f = pl.gather_facts(ctx, state(w))
     assert f.research_thin == {1, 2} and f.research_empty == {2}
@@ -823,9 +887,10 @@ def test_a_review_started_before_the_switch_runs_research_again(rv):
     s = state(w)
     assert "done" not in s
     assert s["action"]["units"] == ["find-1", "find-2"] and s["phase"] == "Research"
+    # The action predates protocol 2: none of its reports is adopted.
     assert [r for r in rejections(w) if r[0].startswith("research-")] == [
-        ("research-1", "the unit is not one this pipeline knows"),
-        ("research-2", "the unit is not one this pipeline knows")]
+        ("research-1", "the action was issued by an older pipeline protocol"),
+        ("research-2", "the action was issued by an older pipeline protocol")]
 
 
 def test_a_worker_never_reissues_an_action_that_is_still_out(rv):
@@ -855,6 +920,7 @@ def test_the_full_flow_with_default_agents_reaches_ready(rv):
             s["action"]["settled"] = True
             ps.Store(w).save_state(s)
     assert issued == [("plan",), ("find-1", "find-2"), ("annotate-1", "annotate-2"),
-                      ("outline",), ("write-1", "write-2"), ("assemble-1",)]
-    assert [c for c in steps.calls if c in ("verify", "bib")] == ["verify", "bib"]
+                      ("describe-1",), ("outline",), ("write-1", "write-2"), ("assemble-1",)]
+    assert [c for c in steps.calls if c in ("verify", "merge", "bib", "links")] == [
+        "verify", "merge", "bib", "links"]
     assert state(w)["ready_to_publish"] is True

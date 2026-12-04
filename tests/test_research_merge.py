@@ -489,6 +489,8 @@ def test_a_kill_before_the_record_leaves_no_record_and_reruns_to_the_same_bytes(
     assert ctx.store.read_record("merge") is None and not st.merge_current(ctx)
     monkeypatch.undo()
     assert st.step_merge(ctx, 2)["status"] == "ok" and st.merge_current(ctx)
+    # The record covers the domain count it merged: a third domain stales it.
+    assert st.merge_current(ctx, 2) and not st.merge_current(ctx, 3)
     assert (workdir / f"{R}/works.json").read_bytes() == first
 
 
@@ -544,7 +546,7 @@ def _bib_record(ctx, n, keys, captures=()):
                                            rb.annotations_rel(2)]),
         outputs=ps.manifest(w, [rb.bib_rel(n), *captures]),
         result={"step_status": "ok", "final_keys": {f"local{i}": k for i, k in enumerate(keys)},
-                "entries": len(keys)})
+                "entries": len(keys), "bib_version": st.BIB_VERSION})
 
 
 @pytest.fixture
@@ -721,7 +723,7 @@ def test_links_deletes_captures_no_bib_lists(lr):
     # deletes nothing.
     _write(lr.workdir, f"{cap}/stale.json", {"url": "again"})
     lr.store.write_record("bib-2", inputs={}, outputs=ps.manifest(lr.workdir, [rb.bib_rel(2)]),
-                          result={"step_status": "ok",
+                          result={"step_status": "ok", "bib_version": st.BIB_VERSION,
                                   "final_keys": {"a": lr.keys["Free Will"]}})
     res = st.step_links(lr, 2)
     assert res["status"] == "blocked" and "bib-2 does not bind" in res["blocking"][0]
@@ -831,3 +833,15 @@ def test_outline_links_two_single_domain_keys_merge_into_a_new_link(workdir):
 def test_outline_links_without_a_links_file_raises(workdir):
     with pytest.raises(ValueError, match="links"):
         st.outline_links(_ctx(workdir))
+
+
+def test_a_bib_record_of_the_per_domain_build_is_not_current(lr):
+    """A bib-<n> written before the shared build (no bib_version 2) is stale:
+    links is not computed from it, and the bib step rebuilds it."""
+    assert st.bib_current(lr, 1)
+    rec = lr.store.read_record("bib-1")
+    lr.store.write_record("bib-1", inputs=rec["inputs"], outputs=rec["outputs"],
+                          result={k: v for k, v in rec["result"].items() if k != "bib_version"})
+    assert not st.bib_current(lr, 1)
+    res = st.step_links(lr, 2)
+    assert res["status"] == "blocked" and "bib-1 is not current" in res["blocking"][0]

@@ -86,29 +86,26 @@ def _find(w, n, cands, sources):
 
 
 def _annotate(ctx, n):
+    """The Research stretch after Verify for domain n: the real Merge (every
+    plan domain), v2 annotations keeping every record of the slice, the
+    annotate record (v2) and one Describe index entry per work the domains
+    annotated so far keep. Returns domain n's verified file."""
     w = ctx.workdir
-    v = json.loads((w / rv.verified_rel(n)).read_text(encoding="utf-8"))
-    works = []
-    for rec in v["records"]:
-        work = {"key": rec["key"], "decision": "keep", "reason": "on topic",
-                "note": "CORE ARGUMENT: x. RELEVANCE: y. POSITION: z.",
-                "importance": "High", "tags": ["free-will"],
-                "basis_sha256": rec["abstract_sha256"] or rec["capture_sha256"]}
-        if rec["web"]:
-            work["web_span"] = [SPAN]
-        works.append(work)
-    ov = {"DOMAIN_OVERVIEW": "Overview.", "KEY_POSITIONS": "- A: b.",
-          "NOTABLE_GAPS": "Gaps.", "SYNTHESIS_GUIDANCE": "Guide.",
-          "RELEVANCE_TO_PROJECT": "Relevant."}
-    wj(w, f"{R}/annotations-{n}.json", {"version": 1, "domain": n, "works": works,
-                                        "overview": ov})
-    rels = [rv.verified_rel(n), f"{R}/annotations-{n}.json"]
-    caps = w / R / f"captures-{n}"
-    if caps.is_dir():
-        rels += [f"{R}/captures-{n}/{p.name}" for p in caps.iterdir()]
-    ctx.store.write_record(f"annotate-{n}", inputs=ps.manifest(w, rels), outputs={},
-                           result={"step_status": "ok"})
-    return v
+    ndom = len(json.loads((w / P / "plan.json").read_text(encoding="utf-8"))["domains"])
+    assert st.step_merge(ctx, ndom)["status"] == "ok"
+    _annotate_v2(w, n)
+    _record_annotate(ctx, n)
+    anns = {m: json.loads((w / rb.annotations_rel(m)).read_text(encoding="utf-8"))
+            for m in range(1, ndom + 1) if (w / rb.annotations_rel(m)).is_file()}
+    _describe_all(w, anns)
+    return json.loads((w / rv.verified_rel(n)).read_text(encoding="utf-8"))
+
+
+def _record_annotate(ctx, n):
+    w = ctx.workdir
+    ctx.store.write_record(f"annotate-{n}",
+                           inputs=ps.manifest(w, [rm.slice_rel(n), rb.annotations_rel(n)]),
+                           outputs={}, result={"step_status": "ok", "annotations_version": 2})
 
 
 class Runner:
@@ -275,7 +272,7 @@ def test_a_broaden_keeps_the_first_round_and_verify_and_bib_union_both(tmp_path,
     the second round points at another work, and Verify and the bib step
     build the domain from both rounds."""
     import pipeline as pl
-    from pipeline_harness import FakeSteps, annotator, planner, report
+    from pipeline_harness import FakeSteps, annotator, describer, planner, report
 
     ws = tmp_path / "ws"
     w = ws / "reviews" / "topic"
@@ -286,8 +283,7 @@ def test_a_broaden_keeps_the_first_round_and_verify_and_bib_union_both(tmp_path,
     fake = lookups()
     steps = {**FakeSteps().table(),                  # no real script after Research
              "verify": lambda c, a: st.step_verify(c, a["n_domains"], lookups=fake),
-             "bib": lambda c, a: st.step_bib(c, a["n_domains"],
-                                             current=lambda n: pl.bib_current(c, n))}
+             "bib": pl.default_steps()["bib"]}
 
     def worker():
         pl.run_worker(ctx, run, steps=steps)
@@ -323,10 +319,12 @@ def test_a_broaden_keeps_the_first_round_and_verify_and_bib_union_both(tmp_path,
     settle(lambda unit, attempt: planner(w, attempt, domains=1))
     assert worker()["action"]["units"] == ["find-1"]
     settle(find("P1", "first"))
-    s = worker()                                      # verify runs, then the annotator
+    s = worker()                                      # verify, merge, then the annotator
     assert s["action"]["units"] == ["annotate-1"]
     settle(lambda unit, attempt: annotator(w, unit, attempt))
-    s = worker()                                      # bib: one entry, thin: broaden
+    assert worker()["action"]["units"] == ["describe-1"]
+    settle(lambda unit, attempt: describer(w, unit, attempt))
+    s = worker()                                      # bib, links: one entry, thin: broaden
     assert s["action"]["units"] == ["find-1"] and s["broadened"] == ["find-1"]
     assert s["attempts"]["annotate-1"] == 0
     first = ps.Store(w).read_record("bib-1")["result"]
@@ -350,6 +348,8 @@ def test_a_broaden_keeps_the_first_round_and_verify_and_bib_union_both(tmp_path,
     brief = (w / "intermediate_files" / "briefs" / "annotate-1.md").read_text(encoding="utf-8")
     assert pl.briefs.RETRY_NOTE not in brief          # a fresh annotation, not a retry
     settle(lambda unit, attempt: annotator(w, unit, attempt))
+    # The new work has no abstract: its work part is the fixed sentence, so
+    # Describe has nothing to do.
     s = worker()                                      # bib: two entries, still thin, accepted
     assert ps.Store(w).read_record("bib-1")["result"]["entries"] == 2
     assert s["action"]["units"] == ["outline"]
@@ -377,9 +377,7 @@ def test_a_domain_whose_every_work_is_dropped_gets_an_empty_bib(tmp_path, monkey
     ann["works"] = [{"key": r["key"], "decision": "drop", "reason": "a review"}
                     for r in v["records"]]
     wj(w, f"{R}/annotations-1.json", ann)
-    ctx.store.write_record("annotate-1", inputs=ps.manifest(w, [rv.verified_rel(1),
-                                                                 f"{R}/annotations-1.json"]),
-                           outputs={}, result={"step_status": "ok"})
+    _record_annotate(ctx, 1)
     res = st.step_bib(ctx, 1)
     assert res["status"] == "ok", res
     result = ctx.store.read_record("bib-1")["result"]
@@ -458,7 +456,7 @@ def test_a_review_without_legacy_records_keeps_its_outline(tmp_path, monkeypatch
 # Merge -> v2 annotations and Describe's index (written here) -> the shared
 # build through `pipeline_steps._bib_pass` (the real enrichment with faked
 # lookups, the real cleaner) -> the barrier (faked network) -> the real
-# dedupe. The builder is not wired into the step yet (Task 9).
+# dedupe.
 
 import pipeline_parse  # noqa: E402
 import research_bib as rb  # noqa: E402
@@ -540,7 +538,8 @@ def _shared_bibs(ctx, n_domains=2, drop=None):
     for n in range(1, n_domains + 1):
         built = rb.build_shared_bib(w, n)
         assert built.inputs == rb.bib_inputs_shared(w, n)
-        _enrich, clean, errs = st._bib_pass(ctx, n, built, set(), [])
+        generation = ps.sha256_file(w / rm.WORKS_REL)
+        _enrich, clean, errs = st._bib_pass(ctx, n, built, set(), [], generation, {})
         assert errs == [], errs
         builds[n], cleans[n] = built, clean
     return works, anns, builds, cleans
@@ -711,7 +710,8 @@ def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
             f"bib-{n}", inputs=ps.manifest(w, [rm.WORKS_REL, rb.annotations_rel(1),
                                                rb.annotations_rel(2)]),
             outputs=ps.manifest(w, [rb.bib_rel(n), *builds[n].captures]),
-            result={"step_status": "ok", "final_keys": builds[n].final_keys})
+            result={"step_status": "ok", "final_keys": builds[n].final_keys,
+                    "bib_version": st.BIB_VERSION})
     assert st.step_links(ctx, 2)["status"] == "ok"
     linked = json.loads((w / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]
     assert [(x["key"], x["domains"]) for x in linked] == [(key_b, [1, 2])]

@@ -26,6 +26,7 @@ import pipeline_finish as fin  # noqa: E402
 import pipeline_steps as st  # noqa: E402
 import pipeline_store as ps  # noqa: E402
 import pipeline_worker as pw  # noqa: E402
+import research_describe as rd  # noqa: E402
 
 RESEARCH = "intermediate_files/research"
 JSON_DIR = "intermediate_files/json"
@@ -133,24 +134,48 @@ def finder(w, unit, attempt, works=6, issues=()):
 
 
 def annotator(w, unit, attempt, drop=()):
-    """Keep every verified record (but the keys in ``drop``), with a note
-    whose basis is the record's abstract."""
+    """Keep every record of the domain's works slice (but the keys in
+    ``drop``), with a relevance and a position whose basis is the record's
+    abstract (annotations v2)."""
     n = int(unit.split("-")[1])
-    verified = json.loads((w / RESEARCH / f"verified-{n}.json").read_text(encoding="utf-8"))
+    slice_ = json.loads((w / RESEARCH / f"works-{n}.json").read_text(encoding="utf-8"))
     works = []
-    for rec in verified["records"]:
+    for rec in slice_["records"]:
         if rec["key"] in drop:
             works.append({"key": rec["key"], "decision": "drop", "reason": "off topic"})
             continue
         works.append({"key": rec["key"], "decision": "keep", "reason": "on topic",
-                      "note": "CORE ARGUMENT: x. RELEVANCE: y. POSITION: z.",
+                      "relevance": "It bears on the question.", "position": "A view.",
                       "importance": "High", "tags": ["autonomy"],
                       "basis_sha256": rec["abstract_sha256"] or rec["capture_sha256"]})
     apath = w / RESEARCH / f"annotations-{n}.json"
-    write_json(apath, {"version": 1, "domain": n, "works": works, "overview": dict(OVERVIEW)})
+    write_json(apath, {"version": 2, "domain": n, "works": works, "overview": dict(OVERVIEW)})
     kept = sum(1 for x in works if x["decision"] == "keep")
     report(w, unit, {"attempt": attempt, "annotations_path": str(apath), "kept": kept,
                      "dropped": len(works) - kept})
+
+
+def describer(w, unit, attempt, *, abstain=(), skip=(), manifest_sha=None):
+    """Describe every work of the batch's manifest (``abstain``: ids that
+    abstain; ``skip``: ids left out), then the report. ``manifest_sha``
+    overrides the hash the files name."""
+    k = int(unit.split("-")[1])
+    path = w / rd.manifest_rel(k)
+    man = json.loads(path.read_text(encoding="utf-8"))
+    sha = manifest_sha or hashlib.sha256(path.read_bytes()).hexdigest()
+    works = []
+    for e in man["works"]:
+        if e["id"] in skip:
+            continue
+        out = e["id"] in abstain
+        works.append({"id": e["id"], "abstained": out,
+                      "note": None if out else "The work argues that autonomy matters.",
+                      "basis_sha256": e["basis_sha256"], "web_span": [], "fill": {}})
+    opath = w / rd.output_rel(k)
+    write_json(opath, {"version": 1, "batch": k, "manifest_sha256": sha, "works": works})
+    out_n = sum(1 for x in works if x["abstained"])
+    report(w, unit, {"attempt": attempt, "output_path": str(opath), "manifest_sha256": sha,
+                     "described": len(works) - out_n, "abstained": out_n})
 
 
 def synthesis_planner(w, attempt, sections=2, domains=2):
@@ -191,6 +216,7 @@ def default_agents(**over):
         "plan": lambda w, u, a: planner(w, a),
         "find": lambda w, u, a: finder(w, u, a),
         "annotate": lambda w, u, a: annotator(w, u, a),
+        "describe": lambda w, u, a: describer(w, u, a),
         "outline": lambda w, u, a: synthesis_planner(w, a),
         "write": lambda w, u, a: writer(w, u, a),
         "assemble": lambda w, u, a: assembler(w, u, a),
@@ -219,15 +245,19 @@ class FakeSteps:
 
     ``blocking`` is the set of findings the fake check reports while the
     review text does not contain ``fixed_marker``; set ``never_fix`` and the
-    fake assembler's edits change nothing."""
+    fake assembler's edits change nothing. ``same`` maps ``(n, i)`` to ``(m,
+    j)``: domain n's i-th verified record is domain m's j-th work (its
+    author, title and abstract), so Merge joins the two into one shared
+    work."""
 
-    def __init__(self, blocking=(), fixed_marker="FIXED", fail=None):
+    def __init__(self, blocking=(), fixed_marker="FIXED", fail=None, same=None):
         self.calls: list[str] = []
         self.blocking = list(blocking)
         self.fixed_marker = fixed_marker
         self.fail = dict(fail or {})        # step -> StepResult to return instead
         self.verify_drops: dict = {}         # domain -> verified-<n>.json drops
         self.bib_drops: dict = {}            # domain -> bib-<n> result drops
+        self.same: dict = dict(same or {})   # (n, i) -> (m, j): one shared work
 
     def table(self) -> dict:
         return {name: self._make(name) for name in pl.RUN_STEPS}
@@ -256,11 +286,12 @@ class FakeSteps:
                 continue
             records = []
             for i, (_pkey, c) in enumerate(rv.load_candidates(w, n), 1):
-                abstract = f"Abstract of work {i} of domain {n}."
+                m, j = self.same.get((n, i), (n, i))
+                abstract = f"Abstract of work {j} of domain {m}."
                 records.append({
                     "key": f"author{n}x{i}2020", "outcome": "matched", "detail": "fake",
                     "entry_type": "book",
-                    "fields": {"author": f"Author{n}x{i}, Ann", "title": f"Work {i}",
+                    "fields": {"author": f"Author{m}x{j}, Ann", "title": f"Work {j} of {m}",
                                "publisher": "Press", "year": "2020"},
                     "field_sources": {}, "abstract": abstract,
                     "abstract_sha256": hashlib.sha256(abstract.encode("utf-8")).hexdigest(),
@@ -281,26 +312,49 @@ class FakeSteps:
             "recorded": recorded})
         return _ok()
 
+    def _merge(self, ctx, a):
+        """The real Merge (in process, no network)."""
+        return st.step_merge(ctx, a["n_domains"])
+
+    def _links(self, ctx, a):
+        """The real links step, with the pipeline's own bib rule."""
+        return st.step_links(ctx, a["n_domains"], current=lambda n: pl.bib_current(ctx, n))
+
     def _bib(self, ctx, a):
-        """bib-<n> for each domain whose annotate is current and whose bib is
-        not (the pipeline's own rule): the kept works as entries, and a
-        cleaning ledger bound to the bib."""
+        """bib-<n> (``bib_version`` 2) for each domain whose bib is not
+        current once every annotate is (the pipeline's own rules): the works
+        the domain keeps as entries under Merge's keys, and a cleaning ledger
+        bound to the bib. Binds works.json and every annotations file, as
+        the shared build does."""
         w = ctx.workdir
         recorded = []
-        for n in range(1, a["n_domains"] + 1):
-            if not ctx.store.is_current(f"annotate-{n}") or pl.bib_current(ctx, n):
+        domains = range(1, a["n_domains"] + 1)
+        every = all(pl.annotate_current(ctx, m) for m in domains)
+        works = json.loads((w / RESEARCH / "works.json").read_text(encoding="utf-8")) \
+            if every else {"works": []}
+        key_of = {(m["domain"], m["local"]): wk["key"] for wk in works["works"]
+                  for m in wk["members"]}
+        for n in domains:
+            if not every or pl.bib_current(ctx, n):
                 continue
             ann = json.loads((w / RESEARCH / f"annotations-{n}.json").read_text(encoding="utf-8"))
-            keys = [x["key"] for x in ann["works"] if x["decision"] == "keep"]
+            final: dict = {}
+            for x in ann["works"]:
+                if x["decision"] == "keep" and key_of[(n, x["key"])] not in final.values():
+                    final[x["key"]] = key_of[(n, x["key"])]
+            keys = list(final.values())
             bib = f"literature-domain-{n}.bib"
             write(w / bib, entries_text(keys))
             ledger = f"{JSON_DIR}/cleaning_ledger-literature-domain-{n}.json"
             write_json(w / ledger, {"bib_sha256": ps.sha256_file(w / bib)})
-            ins = [f"{RESEARCH}/verified-{n}.json", f"{RESEARCH}/annotations-{n}.json"]
+            ins = [f"{RESEARCH}/works.json",
+                   *(f"{RESEARCH}/annotations-{m}.json" for m in domains)]
             ctx.store.write_record(f"bib-{n}", inputs=ps.manifest(w, ins),
                                    outputs=ps.manifest(w, [bib, ledger]),
                                    result={"step_status": "ok", "blocking": [],
-                                           "entries": len(keys),
+                                           "bib_version": st.BIB_VERSION,
+                                           "entries": len(keys), "final_keys": final,
+                                           "aliases": {},
                                            "drops": self.bib_drops.get(n, []),
                                            "basis_changed": []})
             recorded.append(n)

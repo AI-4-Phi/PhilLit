@@ -1,21 +1,27 @@
-"""The bib step's pure part: a domain's bib from Verify's records and
-Annotate's notes (PL-43).
+"""The bib step's pure part: a domain's bib from Merge's works, every
+domain's annotations and Describe's index (PL-43).
 
-`build_domain_bib` reads `research/verified-N.json`, `research/annotations-N.json`,
-every Find round's report and slug file, the domain name in `plan.json`, the
-provisional captures and Verify's raw records, and returns the bib text, the
+`build_shared_bib` reads Merge's `research/works.json`, every domain's slice
+`research/works-M.json` and v2 annotations `research/annotations-M.json`
+(`validate_domain_annotations`), Describe's index, every Find round's report
+and slug file of the domain, the domain names in `plan.json`, the pick's
+provisional capture and Verify's raw records, and returns the bib text, the
 files to materialise and the recorded drops. It writes nothing:
 `pipeline_steps.step_bib` writes, validates, enriches, cleans and records.
+A work several domains keep is one entry with one key (Merge's), the merged
+fields and one note (`note_text`), the same text in every keeping domain's
+bib.
 
 The accuracy rules it keeps:
 
-* **Fields come from Verify's records** (built by `bib_build`); for a web work
-  from the capture's `meta` (`bib_build.web_fields`). Annotate may FILL a
-  field the metadata lacks (a field named in the record's `missing`), never
-  override one: a fill for a present field is the drop `metadata conflict`
-  with both values, and a filled value must appear in the capture text under
-  `web_evidence`'s span fold, else the drop `fill not in capture`. A web work
-  still without a title is the drop `missing title`.
+* **Fields come from Merge's merged record** (built by `bib_build` from
+  Verify's records); for a web work from the capture's `meta`
+  (`bib_build.web_fields`). Describe may FILL a field the metadata lacks (a
+  field named in the work's `missing`), never override one: a fill for a
+  present field is the drop `metadata conflict` with both values, and a
+  filled value must appear in the capture text under `web_evidence`'s span
+  fold, else the drop `fill not in capture` (`_web_entry`). A web work still
+  without a title is the drop `missing title`.
 * **An entry that would fail `bib_validator` for its data is a recorded
   drop**, never a crash (and so is one the cleaner leaves invalid: the step
   passes it back in `exclude`): a field `bib_validator.REQUIRED_FIELDS` requires
@@ -24,24 +30,17 @@ The accuracy rules it keeps:
   a fetched value, or entry text pybtex cannot parse, such as a name with too
   many commas (`entry fails validation: ...`). So a whole-file validation
   failure after these drops is a code bug.
-* **Final keys are derived here**, over the kept works in verified order:
-  `bib_build.derive_key` within the domain; a web work's is
-  `suffixed_key(derive_key(fields, taken), f"{url}|{N}")`, so the same URL in
-  two domains gets two keys, two `web_captures/<key>.json` files, and either
-  domain's order of arrival gives the same keys.
-* Annotate's text is checked by `validate_annotations` (also Task 7's semantic
-  check) for everything that would make the bib unwritable: unbalanced braces,
-  LaTeX escapes, `,` in a tag, `||` in a span, and an overview that does not
+* **Keys are Merge's**, review-wide (`research_merge.allocate_keys`); no
+  agent names one.
+* Annotate's text is checked by `validate_domain_annotations` (also the
+  pipeline's semantic check of the annotator) for everything that would make
+  the bib unwritable: unbalanced braces, LaTeX escapes, `,` in a tag, a
+  forged label (`forged_label_errors`), and an overview that does not
   round-trip through `research_notes.parse_block` and
   `bib_comments.comment_defects`. Find's `gaps`, `search_date` and
   `search_sources` are written one line each and neutralised
   (`comment_safe`): Find's report check owns them, this is the backstop.
 
-**The shared build** (`build_shared_bib`, Part 2; not yet called by the
-step) reads Merge's `works.json`, every slice and v2 annotations file
-(`validate_domain_annotations`) and Describe's index instead: a work several
-domains keep is one entry with one key, the merged fields and one note
-(`note_text`), the same text in every keeping domain's bib.
 `publish_capture` and `stale_captures` own the generation rule for shared
 `web_captures/<key>.json` files.
 
@@ -79,13 +78,10 @@ JSON_DIR = "intermediate_files/json"
 REPORTS_DIR = "intermediate_files/pipeline/reports"
 PLAN_JSON = "intermediate_files/pipeline/plan.json"
 
-ANNOTATIONS_VERSION = 1
 DECISIONS = ("keep", "drop")
 IMPORTANCE = ("High", "Medium", "Low")
 FORBIDDEN_TAG_PARTS = ("EVIDENCE-", "INCOMPLETE", "METADATA_CLEANED")
 _TOP_KEYS = {"version", "domain", "works", "overview"}
-_WORK_KEYS = {"key", "decision", "reason", "note", "importance", "tags", "web_span",
-              "fill", "basis_sha256"}
 _FILL_KEYS = ("title", "authors", "date")
 # Verify's raw source name -> the cleaner's file-name prefix
 # (metadata_cleaner.detect_api_source reads the envelope's `source` first).
@@ -105,10 +101,6 @@ class BibStepError(Exception):
 
 def bib_rel(n: int) -> str:
     return f"literature-domain-{n}.bib"
-
-
-def verified_rel(n: int) -> str:
-    return f"{RESEARCH_DIR}/verified-{n}.json"
 
 
 def annotations_rel(n: int) -> str:
@@ -342,8 +334,8 @@ def _str_list(v) -> bool:
 def fill_errors(fill: dict, where: str) -> list[str]:
     """The fill grammar of a web work's missing fields: keys from
     `_FILL_KEYS`, `title` and `date` non-empty strings, `authors` a non-empty
-    list of names, and no text the bib cannot hold. Annotate's check and
-    Describe's (`research_describe`) share it."""
+    list of names, and no text the bib cannot hold. Describe's check
+    (`research_describe`) uses it."""
     errs: list[str] = []
     for k, v in fill.items():
         if k not in _FILL_KEYS:
@@ -361,104 +353,7 @@ def fill_errors(fill: dict, where: str) -> list[str]:
     return errs
 
 
-def validate_annotations(ann, verified) -> list[str]:
-    """Every reason Annotate's file does not fit Verify's records, or [].
-
-    Keys equal the verified record keys exactly, each once; `decision` keep or
-    drop; a non-empty `reason`; a kept work has a non-empty `note`, an
-    `importance`, and `basis_sha256` equal to its record's `abstract_sha256`
-    or `capture_sha256` (null when both are null); no unknown keys; no tag
-    containing `EVIDENCE-`, `INCOMPLETE` or `METADATA_CLEANED`, or a comma; a
-    kept web work has a non-empty `web_span` (and a non-web work none); a
-    `fill` only on a web work, of `title` / `date` (strings) and `authors` (a
-    list of strings); `overview` holds exactly the five `IN_LABELS`, each a
-    string that the notes block carries unchanged; no text the bib cannot
-    hold. A fill for a field the metadata has is NOT an error: the bib step
-    records the drop `metadata conflict`."""
-    if not isinstance(ann, dict):
-        return ["the annotations file is not a JSON object"]
-    errs: list[str] = []
-    unknown = sorted(set(ann) - _TOP_KEYS)
-    if unknown:
-        errs.append(f"unknown top-level keys: {', '.join(unknown)}")
-    if ann.get("version") != ANNOTATIONS_VERSION:
-        errs.append(f"version is not {ANNOTATIONS_VERSION}")
-    if isinstance(verified, dict) and "domain" in verified and ann.get("domain") != verified["domain"]:
-        errs.append(f"domain is not {verified['domain']}")
-    records = {r["key"]: r for r in (verified or {}).get("records") or []
-               if isinstance(r, dict) and isinstance(r.get("key"), str)}
-    works = ann.get("works")
-    if not isinstance(works, list):
-        errs.append("works is not a list")
-        works = []
-    seen: set[str] = set()
-    for i, w in enumerate(works):
-        where = f"works[{i}]"
-        if not isinstance(w, dict):
-            errs.append(f"{where} is not an object")
-            continue
-        key = w.get("key")
-        if isinstance(key, str):
-            where = f"work {key}"
-        bad = sorted(set(w) - _WORK_KEYS)
-        if bad:
-            errs.append(f"{where}: unknown keys: {', '.join(bad)}")
-        if not isinstance(key, str) or key not in records:
-            errs.append(f"{where}: key {key!r} is not a verified record's key")
-            rec = None
-        else:
-            if key in seen:
-                errs.append(f"{where}: listed twice")
-            seen.add(key)
-            rec = records[key]
-        decision = w.get("decision")
-        if decision not in DECISIONS:
-            errs.append(f"{where}: decision is not keep or drop: {decision!r}")
-        if not isinstance(w.get("reason"), str) or not w["reason"].strip():
-            errs.append(f"{where}: reason is empty")
-        is_web = bool(rec and rec.get("web"))
-        errs += _tag_errors(w.get("tags", []), where)
-        spans = w.get("web_span", [])
-        if not isinstance(spans, list) or not all(isinstance(s, str) and s.strip() for s in spans):
-            errs.append(f"{where}: web_span is not a list of non-empty strings")
-            spans = []
-        if spans and rec is not None and not is_web:
-            errs.append(f"{where}: web_span on a work that is not a web work")
-        for s in spans:
-            if SPAN_DELIM in s:
-                errs.append(f"{where}: a web_span contains {SPAN_DELIM!r}")
-            errs += text_errors(s, f"{where}: web_span")
-        fill = w.get("fill", {})
-        if not isinstance(fill, dict):
-            errs.append(f"{where}: fill is not an object")
-            fill = {}
-        if fill and rec is not None and not is_web:
-            errs.append(f"{where}: fill on a work that is not a web work")
-        errs += fill_errors(fill, where)
-        if decision == "keep":
-            note = w.get("note")
-            if not isinstance(note, str) or not note.strip():
-                errs.append(f"{where}: a kept work has no note")
-            else:
-                errs += text_errors(note, f"{where}: note")
-            if w.get("importance") not in IMPORTANCE:
-                errs.append(f"{where}: importance is not High, Medium or Low")
-            if "basis_sha256" not in w:
-                errs.append(f"{where}: a kept work has no basis_sha256")
-            elif w["basis_sha256"] is not None and not isinstance(w["basis_sha256"], str):
-                errs.append(f"{where}: basis_sha256 is not a string or null")
-            elif rec is not None and w["basis_sha256"] not in _expected_basis(rec):
-                want = " or ".join(sorted(str(x) for x in _expected_basis(rec)))
-                errs.append(f"{where}: basis_sha256 is not its record's ({want})")
-            if is_web and not spans:
-                errs.append(f"{where}: a kept web work has no web_span")
-    for key in records:
-        if key not in seen:
-            errs.append(f"work {key}: missing (every verified record needs a decision)")
-    return errs + _overview_field_errors(ann.get("overview"))
-
-
-# ------------------------------------------------- annotations v2 (Part 2)
+# ---------------------------------------------------------- annotations
 
 ANNOTATIONS_V2 = 2
 _WORK_KEYS_V2 = {"key", "decision", "reason", "relevance", "position", "importance", "tags",
@@ -505,9 +400,14 @@ def validate_domain_annotations(ann, slice_) -> list[str]:
     """Every reason Annotate's v2 file does not fit its slice `works-N.json`,
     or [].
 
-    As `validate_annotations`, against the slice's records, with `relevance`
-    and `position` (non-empty strings, for a kept work) in place of `note`,
-    and no `web_span` or `fill` (Describe writes those). Neither text may
+    Keys equal the slice's record keys exactly, each once; `decision` keep or
+    drop; a non-empty `reason`; a kept work has `relevance` and `position`
+    (non-empty strings), an `importance`, and `basis_sha256` equal to its
+    record's `abstract_sha256` or `capture_sha256` (null when both are
+    null); no unknown keys (so no `note`, `web_span` or `fill`: Describe
+    writes the work's part); no tag containing `EVIDENCE-`, `INCOMPLETE` or
+    `METADATA_CLEANED`, or a comma; `overview` holds exactly the five
+    `IN_LABELS`; no text the bib cannot hold. Neither text may
     hold a line that reads as a label: code writes `RELEVANCE:` and
     `POSITION:`."""
     if not isinstance(ann, dict):
@@ -673,31 +573,6 @@ def _web_entry(rec: dict, work: dict, capture: dict) -> tuple[dict | None, dict 
     return fields, None
 
 
-def _entry_fields(rec: dict, work: dict) -> dict:
-    fields = dict(rec.get("fields") or {})
-    fields["note"] = work["note"].strip()
-    fields["keywords"] = ", ".join([t.strip() for t in work.get("tags") or []]
-                                   + [work["importance"]])
-    if rec.get("web"):
-        fields["web_span"] = f" {SPAN_DELIM} ".join(s.strip() for s in work["web_span"])
-    return fields
-
-
-def _final_key(fields: dict, taken: set[str], salt: str | None) -> str:
-    """derive_key within the domain; a web work's with its URL-and-domain
-    suffix, re-derived past a suffix that collides case-insensitively."""
-    lowered = {k.lower() for k in taken}
-    if salt is None:
-        return bib_build.derive_key(fields, taken)
-    avoid = set(taken)
-    while True:
-        base = bib_build.derive_key(fields, avoid)
-        key = bib_build.suffixed_key(base, salt)
-        if key.lower() not in lowered:
-            return key
-        avoid.add(base)
-
-
 def _raw_rel(rel, n: int) -> str:
     """A record's raw path, checked to be one of Verify's files for domain n."""
     if not isinstance(rel, str) or "\\" in rel:
@@ -709,156 +584,7 @@ def _raw_rel(rel, n: int) -> str:
     return p.as_posix()
 
 
-def build_domain_bib(workdir: Path, n: int, exclude: dict | None = None) -> BuildResult:
-    """Domain n's bib text and the files to materialise; writes nothing.
-    `exclude`: provisional key -> the validator's errors, for kept works whose
-    CLEANED entry failed validation in an earlier pass (the drop
-    `cleaned entry fails validation`). Raises BibStepError on inputs it
-    cannot build from (annotations that fail `validate_annotations`
-    included)."""
-    exclude = exclude or {}
-    workdir = Path(workdir)
-    verified = _read_json(workdir, verified_rel(n))
-    ann = _read_json(workdir, annotations_rel(n))
-    if not isinstance(verified, dict) or not isinstance(verified.get("records"), list):
-        raise BibStepError(f"{verified_rel(n)}: not a verified file")
-    errs = validate_annotations(ann, verified)
-    if errs:
-        raise BibStepError(f"{annotations_rel(n)}: " + "; ".join(errs))
-    name = comment_safe(_domain_name(workdir, n))
-    date, sources, gaps, report_rels = _find_reports(workdir, n)
-    slug_rels = slug_round_rels(workdir, n)
-    slug_union(workdir, n)              # every round's slug file must pass check_slugs
-    inputs = [verified_rel(n), annotations_rel(n), PLAN_JSON, *report_rels, *slug_rels]
-    works = {w["key"]: w for w in ann["works"]}
-    taken: set[str] = set()
-    entries: list[str] = []
-    drops: list[dict] = []
-    final_keys: dict[str, str] = {}
-    captures: dict[str, Path] = {}
-    raw: dict[str, Path] = {}
-    kept: list[dict] = []
-    for rec in verified["records"]:
-        prov = rec["key"]
-        work = works[prov]
-        base_drop = {"key": prov, "pointers": rec.get("pointers") or []}
-        cap_path = None
-        if rec.get("web"):
-            cap_name = rec["web"].get("capture")
-            if not isinstance(cap_name, str) or "/" in cap_name or "\\" in cap_name \
-                    or cap_name.startswith("."):
-                raise BibStepError(f"record {prov}: bad capture name {cap_name!r}")
-            cap_rel = f"{RESEARCH_DIR}/captures-{n}/{cap_name}"
-            inputs.append(cap_rel)
-            cap_path = workdir / cap_rel
-        for src, rel in sorted((rec.get("raw") or {}).items()):
-            inputs.append(_raw_rel(rel, n))
-        if work["decision"] == "drop":
-            drops.append({**base_drop, "stage": "annotate", "reason": work["reason"].strip()})
-            continue
-        if prov in exclude:
-            drops.append({**base_drop, "stage": "clean",
-                          "reason": "cleaned entry fails validation",
-                          "detail": exclude[prov]})
-            continue
-        entry_type = rec.get("entry_type") or "misc"
-        if cap_path is not None:
-            try:
-                data = cap_path.read_bytes()
-            except OSError as exc:
-                raise BibStepError(f"record {prov}: capture unreadable: {exc}") from exc
-            if _sha_bytes(data) != rec.get("capture_sha256"):
-                raise BibStepError(f"record {prov}: the capture changed after Verify")
-            capture = json.loads(data.decode("utf-8"))
-            web, why = _web_entry(rec, work, capture)
-            if web is None:
-                drops.append({**base_drop, "stage": "bib", **why})
-                continue
-            rec = {**rec, "fields": web}
-        fields = _entry_fields(rec, work)
-        missing = _missing_required(entry_type, fields)
-        if missing:
-            drops.append({**base_drop, "stage": "bib",
-                          "reason": f"missing required field: {missing[0]}",
-                          "missing": missing})
-            continue
-        salt = f"{rec['web']['url']}|{n}" if rec.get("web") else None
-        key = _final_key(fields, taken, salt)
-        try:
-            text = bib_build.entry_text(entry_type, key, fields)
-        except ValueError as exc:
-            drops.append({**base_drop, "stage": "bib",
-                          "reason": f"entry fails validation: {exc}"})
-            continue
-        escapes = check_latex_escapes("", text)
-        if escapes:
-            drops.append({**base_drop, "stage": "bib",
-                          "reason": f"entry fails validation: {escapes[0]}"})
-            continue
-        parse_error = _parse_error(text)
-        if parse_error:
-            drops.append({**base_drop, "stage": "bib",
-                          "reason": f"entry fails validation: {parse_error}"})
-            continue
-        taken.add(key)
-        final_keys[prov] = key
-        entries.append(text)
-        if cap_path is not None:
-            captures[capture_out_rel(key)] = cap_path
-        for src, rel in sorted((rec.get("raw") or {}).items()):
-            if src not in RAW_PREFIX:
-                raise BibStepError(f"record {prov}: unknown raw source {src!r}")
-            raw[raw_out_rel(n, key, src)] = workdir / _raw_rel(rel, n)
-        kept.append({"key": key, "provisional": prov, "basis_sha256": work.get("basis_sha256"),
-                     "abstract": rec.get("abstract"),
-                     "abstract_sha256": rec.get("abstract_sha256"),
-                     "web": bool(rec.get("web")), "importance": work["importance"]})
-    counts = {lvl: sum(1 for k in kept if k["importance"] == lvl) for lvl in IMPORTANCE}
-    papers = (f"{len(kept)} total (High: {counts['High']}, Medium: {counts['Medium']}, "
-              f"Low: {counts['Low']})")
-    sections = dict(ann["overview"])
-    gap_lines = "\n".join(f"- {g}" for g in gaps)
-    own = sections.get("NOTABLE_GAPS", "").strip()
-    sections["NOTABLE_GAPS"] = "\n".join(p for p in (own, gap_lines) if p)
-    block = comment_block(domain=name, search_date=date or "unknown", papers_found=papers,
-                          search_sources=", ".join(sources) or "none", sections=sections)
-    text = block + "".join("\n" + e for e in entries)
-    seen_inputs: list[str] = []
-    for rel in inputs:
-        if rel not in seen_inputs:
-            seen_inputs.append(rel)
-    return BuildResult(text=text, final_keys=final_keys, drops=drops, captures=captures,
-                       raw=raw, inputs=seen_inputs, kept=kept)
-
-
-def bib_inputs(workdir: Path, n: int) -> list[str]:
-    """The files `build_domain_bib` reads, listed without building (the
-    before-hash of the step's record): the fixed files, and every capture and
-    raw file the verified file names."""
-    workdir = Path(workdir)
-    rels = [verified_rel(n), annotations_rel(n), PLAN_JSON,
-            *report_round_rels(workdir, n), *slug_round_rels(workdir, n)]
-    try:
-        verified = json.loads((workdir / verified_rel(n)).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return rels
-    for rec in (verified.get("records") if isinstance(verified, dict) else None) or []:
-        if not isinstance(rec, dict):
-            continue
-        web = rec.get("web")
-        if isinstance(web, dict) and isinstance(web.get("capture"), str):
-            rels.append(f"{RESEARCH_DIR}/captures-{n}/{web['capture']}")
-        for _src, rel in sorted((rec.get("raw") or {}).items()) if isinstance(rec.get("raw"), dict) else ():
-            if isinstance(rel, str):
-                rels.append(rel)
-    out: list[str] = []
-    for rel in rels:
-        if rel not in out:
-            out.append(rel)
-    return out
-
-
-# ---------------------------------------------------- shared build (Part 2)
+# ------------------------------------------------------------ shared build
 #
 # After Merge, a work several domains keep is ONE entry, written with the
 # same text into every keeping domain's bib: the review-wide key Merge gave

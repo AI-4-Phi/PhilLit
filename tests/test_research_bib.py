@@ -134,10 +134,14 @@ def drop(rec, reason="off topic"):
 
 
 def domain(w, n, records, works, *, ov=None, report=None, slugs=None):
+    """Domain n's verified file, Find's report and slug file, and its
+    decisions in the one-note shape of `keep` (`v1-annotations-<n>.json`, a
+    test-only file): `annotated` turns them into Merge's slices, v2
+    annotations and Describe's index entries."""
     wj(w, f"{R}/verified-{n}.json", {"version": 1, "domain": n, "records": records,
                                       "drops": []})
-    wj(w, f"{R}/annotations-{n}.json", {"version": 1, "domain": n, "works": works,
-                                         "overview": ov or overview()})
+    wj(w, f"{R}/v1-annotations-{n}.json", {"version": 1, "domain": n, "works": works,
+                                            "overview": ov or overview()})
     wj(w, f"{P}/reports/find-{n}.json", report or {
         "candidates_path": "x", "sources": 1, "source_issues": [], "gaps": [],
         "listed_per_search": {}, "search_date": "2026-11-30",
@@ -145,14 +149,53 @@ def domain(w, n, records, works, *, ov=None, report=None, slugs=None):
     wj(w, f"{R}/slugs-{n}.json", slugs or {"sep_entries": ["freewill"], "iep_entries": []})
 
 
+def _split_note(note: str):
+    """A `keep` note `CORE ARGUMENT: d RELEVANCE: r POSITION: p` as (d, r,
+    p): the describer's part and the annotator's two texts, so a work one
+    domain keeps gets back the same note. Any other text is the description."""
+    if note.startswith("CORE ARGUMENT: ") and " RELEVANCE: " in note \
+            and " POSITION: " in note:
+        d, rest = note[len("CORE ARGUMENT: "):].split(" RELEVANCE: ", 1)
+        r, pos = rest.split(" POSITION: ", 1)
+        return d, r, pos
+    return note, "y.", "z."
+
+
 def annotated(ctx, n):
+    """Merge every domain with a verified file, write v2 annotations from
+    each domain's one-note decisions (`domain`), one Describe index entry per
+    work that needs one (the note's work part, the span and the fill of the
+    first keeping member) and domain n's annotate record (v2)."""
     w = ctx.workdir
-    rels = [f"{R}/verified-{n}.json", f"{R}/annotations-{n}.json"]
-    caps = w / R / f"captures-{n}"
-    if caps.is_dir():
-        rels += [f"{R}/captures-{n}/{p.name}" for p in caps.iterdir()]
+    ndom = 0
+    while (w / f"{R}/verified-{ndom + 1}.json").is_file():
+        ndom += 1
+    one_plan(w, ndom)                    # the plan names exactly the domains built
+    assert st.step_merge(ctx, ndom)["status"] == "ok"
+    anns, parts = {}, {}
+    for m in range(1, ndom + 1):
+        v1 = json.loads((w / f"{R}/v1-annotations-{m}.json").read_text(encoding="utf-8"))
+        works = []
+        for x in v1["works"]:
+            if x.get("decision") != "keep":
+                works.append(x)
+                continue
+            d, r, pos = _split_note(x.get("note") or "")
+            parts[(m, x["key"])] = {"note": d, "web_span": x.get("web_span") or [],
+                                    "fill": x.get("fill") or {}}
+            works.append({k: v for k, v in x.items() if k not in ("note", "web_span", "fill")}
+                         | {"relevance": r, "position": pos})
+        anns[m] = {**v1, "version": 2, "works": works}
+        wj(w, rb.annotations_rel(m), anns[m])
+    merged = json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))
+    for cid, work in rd.needed(merged, anns, load_capture=_loader(w)).items():
+        part = next((parts[(mb["domain"], mb["local"])] for mb in work["members"]
+                     if (mb["domain"], mb["local"]) in parts), None)
+        if part is not None:
+            index_entry(w, cid, work, **part)
+    rels = [rm.slice_rel(n), rb.annotations_rel(n)]
     ctx.store.write_record(f"annotate-{n}", inputs=ps.manifest(w, rels), outputs={},
-                           result={"step_status": "ok"})
+                           result={"step_status": "ok", "annotations_version": 2})
 
 
 class Runner:
@@ -224,20 +267,29 @@ def test_check_slugs(tmp_path):
     assert rb.check_slugs(p) == []
 
 
-# ----------------------------------------------------- validate_annotations
+# ----------------------------------------------- validate_domain_annotations
+
+
+def _v2(rec, **over):
+    work = {"key": rec["key"], "decision": "keep", "reason": "relevant",
+            "relevance": "It bears on the question.", "position": "A compatibilist view.",
+            "importance": "High", "tags": ["free-will"],
+            "basis_sha256": rec.get("abstract_sha256") or rec.get("capture_sha256")}
+    work.update(over)
+    return work
 
 
 def _pair(w):
     a = api_record(w, 1, "frankfurt1971freedom")
     web = web_record(w, 1)
-    verified = {"version": 1, "domain": 1, "records": [a, web], "drops": []}
-    ann = {"version": 1, "domain": 1, "works": [keep(a), keep(web)], "overview": overview()}
-    return a, web, verified, ann
+    slice_ = {"version": 1, "domain": 1, "records": [a, web]}
+    ann = {"version": 2, "domain": 1, "works": [_v2(a), _v2(web)], "overview": overview()}
+    return a, web, slice_, ann
 
 
 def test_valid_annotations_have_no_errors(workdir):
-    _, _, verified, ann = _pair(workdir)
-    assert rb.validate_annotations(ann, verified) == []
+    _, _, slice_, ann = _pair(workdir)
+    assert rb.validate_domain_annotations(ann, slice_) == []
 
 
 @pytest.mark.parametrize("mutate, needle", [
@@ -247,22 +299,21 @@ def test_valid_annotations_have_no_errors(workdir):
     (lambda a: a["works"][0].update(reason="  "), "reason is empty"),
     (lambda a: a["works"][0].update(basis_sha256="0" * 64), "basis_sha256"),
     (lambda a: a["works"][0].update(stance="x"), "unknown keys"),
+    (lambda a: a["works"][0].update(note="CORE ARGUMENT: x."), "unknown keys"),
+    (lambda a: a["works"][1].update(web_span=["a run"]), "unknown keys"),
+    (lambda a: a["works"][1].update(fill={"title": "X"}), "unknown keys"),
     (lambda a: a.update(extra=1), "unknown top-level keys"),
-    (lambda a: a.update(version=2), "version is not 1"),
+    (lambda a: a.update(version=1), "version is not 2"),
     (lambda a: a.update(domain=2), "domain is not 1"),
-    (lambda a: a["works"][0].update(key="nobody2000x"), "not a verified record"),
+    (lambda a: a["works"][0].update(key="nobody2000x"), "not a record key"),
     (lambda a: a["works"][0].update(tags=["EVIDENCE-WEB"]), "pipeline marker"),
     (lambda a: a["works"][0].update(tags=["INCOMPLETE"]), "pipeline marker"),
     (lambda a: a["works"][0].update(tags=["a,b"]), "comma"),
-    (lambda a: a["works"][0].update(note=""), "no note"),
+    (lambda a: a["works"][0].update(relevance=""), "no relevance"),
+    (lambda a: a["works"][0].pop("position"), "no position"),
     (lambda a: a["works"][0].update(importance="Top"), "importance"),
-    (lambda a: a["works"][0].update(note="unbalanced {brace"), "unbalanced braces"),
-    (lambda a: a["works"][0].update(note='Br\\"uck'), "LaTeX"),
-    (lambda a: a["works"][1].pop("web_span"), "no web_span"),
-    (lambda a: a["works"][0].update(web_span=["x y"]), "not a web work"),
-    (lambda a: a["works"][0].update(fill={"title": "X"}), "not a web work"),
-    (lambda a: a["works"][1].update(fill={"publisher": "X"}), "unknown field"),
-    (lambda a: a["works"][1].update(web_span=["a || b"]), "'||'"),
+    (lambda a: a["works"][0].update(relevance="unbalanced {brace"), "unbalanced braces"),
+    (lambda a: a["works"][0].update(position='Br\\"uck'), "LaTeX"),
     (lambda a: a["overview"].pop("KEY_POSITIONS"), "overview must hold"),
     (lambda a: a["overview"].update(KEY_POSITIONS=3), "overview must hold"),
     (lambda a: a["overview"].update(DOMAIN_OVERVIEW="Line one.\nCORE: a stray label"),
@@ -271,34 +322,28 @@ def test_valid_annotations_have_no_errors(workdir):
     (lambda a: a["overview"].update(DOMAIN_OVERVIEW="a\n" + "=" * 20 + "\nb"), "notes block"),
 ])
 def test_each_annotation_error(workdir, mutate, needle):
-    _, _, verified, ann = _pair(workdir)
+    _, _, slice_, ann = _pair(workdir)
     mutate(ann)
-    errs = rb.validate_annotations(ann, verified)
+    errs = rb.validate_domain_annotations(ann, slice_)
     assert any(needle in e for e in errs), errs
-
-
-def test_a_fill_for_a_present_field_is_not_an_annotation_error(workdir):
-    _, _, verified, ann = _pair(workdir)
-    ann["works"][1]["fill"] = {"title": "Another Title"}
-    assert rb.validate_annotations(ann, verified) == []
 
 
 def test_a_null_basis_is_required_when_the_record_has_no_text(workdir):
     a = api_record(workdir, 1, "frankfurt1971freedom", abstract=None)
-    verified = {"version": 1, "domain": 1, "records": [a], "drops": []}
-    ann = {"version": 1, "domain": 1, "works": [keep(a, basis_sha256=None)],
+    slice_ = {"version": 1, "domain": 1, "records": [a]}
+    ann = {"version": 2, "domain": 1, "works": [_v2(a, basis_sha256=None)],
            "overview": overview()}
-    assert rb.validate_annotations(ann, verified) == []
+    assert rb.validate_domain_annotations(ann, slice_) == []
     ann["works"][0]["basis_sha256"] = sha(ABSTRACT)
-    assert any("basis_sha256" in e for e in rb.validate_annotations(ann, verified))
-
+    assert any("basis_sha256" in e for e in rb.validate_domain_annotations(ann, slice_))
 
 
 @pytest.mark.parametrize("bad", [[], {}, 3])
 def test_a_basis_of_the_wrong_type_is_an_error_not_a_crash(workdir, bad):
-    _, _, verified, ann = _pair(workdir)
+    _, _, slice_, ann = _pair(workdir)
     ann["works"][0]["basis_sha256"] = bad
-    assert any("not a string or null" in e for e in rb.validate_annotations(ann, verified))
+    assert any("not a string or null" in e
+               for e in rb.validate_domain_annotations(ann, slice_))
 
 
 # ------------------------------------------------------------- the build
@@ -396,8 +441,8 @@ def test_web_work_key_capture_and_span(workdir, monkeypatch):
     annotated(ctx, 1)
     assert st.step_bib(ctx, 1)["status"] == "ok"
     [e] = bib_entries(workdir)
-    base = bib_build.derive_key(e["fields"], set())
-    assert e["key"] == bib_build.suffixed_key(base, f"{URL}|1")
+    [work] = json.loads((workdir / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
+    assert e["key"] == work["key"]                      # Merge's key, review-wide
     assert e["fields"]["web_span"] == SPAN and e["fields"]["url"] == URL
     cap = workdir / "intermediate_files" / "web_captures" / f"{e['key']}.json"
     assert cap.read_bytes() == (workdir / R / "captures-1" / "cap1.json").read_bytes()
@@ -414,7 +459,9 @@ def test_fills_give_fields_key_and_capture_name(workdir, monkeypatch):
     [e] = bib_entries(workdir)
     assert e["fields"]["title"] == fill["title"]
     assert e["fields"]["author"] == "Jane Doe" and e["fields"]["year"] == "2021"
-    assert e["key"].startswith("doe2021luck")
+    # The key is Merge's, allocated before Describe's fill: a fill never renames.
+    [work] = json.loads((workdir / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
+    assert e["key"] == work["key"]
     assert (workdir / "intermediate_files" / "web_captures" / f"{e['key']}.json").is_file()
     made = ctx.store.read_record("bib-1")["result"]["materialised"]
     assert made == [f"intermediate_files/web_captures/{e['key']}.json"]
@@ -461,7 +508,7 @@ def _two_domains_same_url(w):
         domain(w, n, [web], [keep(web)])
 
 
-def test_same_url_in_two_domains_two_keys_either_order(tmp_path, monkeypatch):
+def test_same_url_in_two_domains_is_one_shared_key_either_order(tmp_path, monkeypatch):
     keys = {}
     for order in ((1, 2), (2, 1)):
         w = tmp_path / f"o{order[0]}" / "reviews" / "topic"
@@ -475,9 +522,8 @@ def test_same_url_in_two_domains_two_keys_either_order(tmp_path, monkeypatch):
             annotated(ctx, n)
             assert st.step_bib(ctx, 2)["status"] == "ok"
         got = (bib_entries(w, 1)[0]["key"], bib_entries(w, 2)[0]["key"])
-        assert got[0] != got[1]
-        for k in got:
-            assert (w / "intermediate_files" / "web_captures" / f"{k}.json").is_file()
+        assert got[0] == got[1]                          # Merge made them one work
+        assert (w / "intermediate_files" / "web_captures" / f"{got[0]}.json").is_file()
         assert ctx.store.is_current("bib-1") and ctx.store.is_current("bib-2")
         keys[order] = got
     assert keys[(1, 2)] == keys[(2, 1)]
@@ -486,13 +532,12 @@ def test_same_url_in_two_domains_two_keys_either_order(tmp_path, monkeypatch):
 def test_a_leftover_capture_at_the_target_is_replaced(workdir, monkeypatch):
     web = web_record(workdir, 1)
     domain(workdir, 1, [web], [keep(web)])
-    fields = bib_build.web_fields(web["web"]["meta"], {}, url=URL)
-    key = bib_build.suffixed_key(bib_build.derive_key(fields, set()), f"{URL}|1")
-    target = workdir / "intermediate_files" / "web_captures" / f"{key}.json"
-    target.parent.mkdir(parents=True)
-    target.write_text('{"half": ', encoding="utf-8")
     ctx = ctx_for(workdir, Runner(monkeypatch))
     annotated(ctx, 1)
+    [work] = json.loads((workdir / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
+    target = workdir / "intermediate_files" / "web_captures" / f"{work['key']}.json"
+    target.parent.mkdir(parents=True)
+    target.write_text('{"half": ', encoding="utf-8")
     assert st.step_bib(ctx, 1)["status"] == "ok"
     assert target.read_bytes() == (workdir / R / "captures-1" / "cap1.json").read_bytes()
 
@@ -594,7 +639,111 @@ def test_a_rerun_after_an_earlier_record_removes_its_old_files(workdir, monkeypa
     st.step_bib(ctx, 1)
     assert ctx.store.read_record("bib-1")["result"]["materialised"] == [
         f"{J}/verify_1_frankfurt1971freedom.json"]
-    assert not any((workdir / rel).exists() for rel in made if "web_captures" in rel)
+    # A shared capture may be another domain's: the bib step never deletes
+    # one; links deletes those no current bib record lists.
+    caps = [rel for rel in made if "web_captures" in rel]
+    assert caps and all((workdir / rel).exists() for rel in caps)
+    assert st.step_links(ctx, 1)["status"] == "ok"
+    assert not any((workdir / rel).exists() for rel in caps)
+
+
+def test_kill_after_capture_publish_before_bib_record(workdir, monkeypatch):
+    """Killed after the shared capture is published and before bib-1 is
+    recorded: the capture stays (no bib step deletes one), the rerun
+    publishes the same bytes again and records it, and links keeps it."""
+    web = web_record(workdir, 1)
+    domain(workdir, 1, [web], [keep(web)])
+    ctx = ctx_for(workdir, Runner(monkeypatch, fail="enrich-"))
+    annotated(ctx, 1)
+    assert st.step_bib(ctx, 1)["status"] == "crashed"
+    assert ctx.store.read_record("bib-1") is None
+    [work] = json.loads((workdir / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
+    cap = f"intermediate_files/web_captures/{work['key']}.json"
+    src = (workdir / R / "captures-1" / "cap1.json").read_bytes()
+    assert (workdir / cap).read_bytes() == src
+    ctx = ctx_for(workdir, Runner(monkeypatch))
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    assert (workdir / cap).read_bytes() == src
+    assert cap in ctx.store.read_record("bib-1")["outputs"]
+    assert st.step_links(ctx, 1)["status"] == "ok"
+    assert (workdir / cap).is_file()
+
+
+@pytest.mark.parametrize("dies", [1, 2])
+def test_kill_between_two_bib_commits_both_orders_all_old_stale(tmp_path, monkeypatch, dies):
+    """A new generation of works.json stales both bibs; one domain's bib
+    commits, the other's run dies. Links is not computed between the two
+    commits (one bib is still the old generation's) and deletes nothing;
+    the rerun commits the other and links runs."""
+    w = tmp_path / "ws" / "reviews" / "topic"
+    _two_domains_same_url(w)
+    ctx = ctx_for(w, Runner(monkeypatch))
+    for n in (1, 2):
+        annotated(ctx, n)
+    assert st.step_bib(ctx, 2)["status"] == "ok"
+    assert st.step_links(ctx, 2)["status"] == "ok"
+    [shared] = json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
+    cap = w / "intermediate_files" / "web_captures" / f"{shared['key']}.json"
+    # A new work in domain 2: a new works.json generation.
+    web = web_record(w, 2)
+    other = api_record(w, 2, "frankfurt1971freedom")
+    domain(w, 2, [web, other], [keep(web), keep(other)])
+    for n in (1, 2):
+        annotated(ctx, n)
+    assert not st.bib_current(ctx, 1) and not st.bib_current(ctx, 2)   # all old stale
+    ctx = ctx_for(w, Runner(monkeypatch, fail=f"enrich-{dies}"))
+    assert st.step_bib(ctx, 2)["status"] == "crashed"
+    lives = 3 - dies
+    assert st.bib_current(ctx, lives) and not st.bib_current(ctx, dies)
+    res = st.step_links(ctx, 2)
+    assert res["status"] == "blocked" and f"bib-{dies} is not current" in res["blocking"][0]
+    assert cap.is_file()
+    ctx = ctx_for(w, Runner(monkeypatch))
+    assert st.step_bib(ctx, 2)["status"] == "ok"
+    assert st.bib_current(ctx, 1) and st.bib_current(ctx, 2)
+    assert st.step_links(ctx, 2)["status"] == "ok"
+    assert cap.is_file()
+
+
+def test_a_noop_broaden_restales_only_its_own_bib_in_the_real_step(tmp_path, monkeypatch):
+    """A broaden that finds the same works (works.json byte-identical) in
+    the real bib step: no annotation or description is redone and bib-1
+    stays current, but bib-2 binds its find rounds (its notes block carries
+    the new round's gaps), so it alone is rebuilt. Its keys are unchanged
+    (keys_digest), its bytes not (bib_digest): links runs again, and so
+    does everything downstream that binds the domain bibs."""
+    w = tmp_path / "ws" / "reviews" / "topic"
+    for n in (1, 2):
+        a = api_record(w, n, "frankfurt1971freedom" if n == 1 else "smith2001other",
+                       fields=None if n == 1 else {
+                           "author": "Smith, Jane", "title": "Other Things",
+                           "journal": "Mind", "year": "2001"})
+        domain(w, n, [a], [keep(a)])
+    ctx = ctx_for(w, Runner(monkeypatch))
+    for n in (1, 2):
+        annotated(ctx, n)
+    assert st.step_bib(ctx, 2)["status"] == "ok"
+    assert st.step_links(ctx, 2)["status"] == "ok"
+    works = (w / rm.WORKS_REL).read_bytes()
+    before = st.generation_digests(ctx, [1, 2])
+    anns = {n: (w / rb.annotations_rel(n)).read_bytes() for n in (1, 2)}
+    # The broaden: round 1 kept under its .r1 names, a new round's report.
+    report = json.loads((w / P / "reports" / "find-2.json").read_text(encoding="utf-8"))
+    wj(w, f"{R}/find-2.r1.report.json", report)
+    wj(w, f"{R}/slugs-2.r1.json", json.loads((w / R / "slugs-2.json").read_text(encoding="utf-8")))
+    wj(w, f"{P}/reports/find-2.json", {**report, "gaps": ["Stage 4: none in round 2"]})
+    for n in (1, 2):
+        annotated(ctx, n)                     # Merge again: the same works
+    assert (w / rm.WORKS_REL).read_bytes() == works
+    assert all((w / rb.annotations_rel(n)).read_bytes() == anns[n] for n in (1, 2))
+    assert st.bib_current(ctx, 1) and not st.bib_current(ctx, 2)
+    assert st.step_bib(ctx, 2)["status"] == "ok"
+    assert ctx.store.read_record("bib")["result"]["recorded"] == [2]
+    assert "Stage 4: none in round 2" in block(w, 2)
+    after = st.generation_digests(ctx, [1, 2])
+    assert after["keys_digest"] == before["keys_digest"]
+    assert after["bib_digest"] != before["bib_digest"]
+    assert not st.links_current(ctx, 2)
 
 
 # ------------------------------------------------------------ basis
@@ -1087,7 +1236,8 @@ def test_cleaner_finds_verify_files_under_the_final_key_when_the_pick_is_another
     assert built.raw == {f"{J}/verify_2_{key}.json":
                          workdir / R / "raw-1" / "frankfurt1971freedom-crossref.json"}
     ctx = ctx_for(workdir, Runner(monkeypatch, real_clean=True))
-    enrich, clean, errs = st._bib_pass(ctx, 2, built, set(), [])
+    generation = ps.sha256_file(workdir / rm.WORKS_REL)
+    enrich, clean, errs = st._bib_pass(ctx, 2, built, set(), [], generation, {})
     assert errs == []
     assert clean["summary"]["total_fields_removed"] == 0, clean
     [e] = bib_entries(workdir, 2)

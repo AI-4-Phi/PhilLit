@@ -11,7 +11,7 @@ import pytest
 SCRIPTS = Path(__file__).parent.parent / "skills" / "literature-review" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import pipeline as pl  # noqa: E402
-from pipeline import Decision, Facts, decide  # noqa: E402
+from pipeline import Decision, DescribePlan, Facts, decide  # noqa: E402
 
 KINDS = {"agents", "run", "publish", "blocked", "done"}
 
@@ -34,7 +34,7 @@ def researched(domains, **over) -> dict:
     """Facts fields of a Research stage that is done for ``domains``."""
     done = frozenset(domains)
     base = dict(plan_ok=True, domains=tuple(domains), find_ok=done, verify_ok=done,
-                annotate_ok=done, research_ok=done)
+                merge_ok=True, annotate_ok=done, research_ok=done, links_ok=True)
     base.update(over)
     return base
 
@@ -103,11 +103,25 @@ def test_happy_path_sequence():
         (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
          nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1, 2}),
                       verify_ok=frozenset({1, 2})),
+         run("Research", "merge")),
+        (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
+         nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1, 2}),
+                      verify_ok=frozenset({1, 2}), merge_ok=True),
          agents("Research", ["annotate-1", "annotate-2"])),
         (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
          nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1, 2}),
-                      verify_ok=frozenset({1, 2}), annotate_ok=frozenset({1, 2})),
+                      verify_ok=frozenset({1, 2}), merge_ok=True,
+                      annotate_ok=frozenset({1, 2}),
+                      describe_plan=DescribePlan(new=(("a", "b"),))),
+         Decision(kind="agents", phase="Research", units=("describe-1",),
+                  batches=((1, ("a", "b")),))),
+        (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
+         nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1, 2}),
+                      verify_ok=frozenset({1, 2}), merge_ok=True,
+                      annotate_ok=frozenset({1, 2}), describe_plan=DescribePlan()),
          run("Research", "bib")),
+        (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
+         nothing_done(**researched((1, 2), links_ok=False)), run("Research", "links")),
         (st(attempts={"plan": 1, "find-1": 1, "find-2": 1}),
          nothing_done(**researched((1, 2))), run("Evidence", "gaps")),
     ]
@@ -207,7 +221,7 @@ def _found(domains, **over):
     return nothing_done(**base)
 
 
-def test_research_runs_find_verify_annotate_bib_in_that_order():
+def test_research_runs_find_verify_merge_annotate_describe_bib_links_in_that_order():
     doms = (1, 2)
     f = nothing_done(plan_ok=True, domains=doms)
     assert decide(st(), f) == agents("Research", ["find-1", "find-2"])
@@ -219,15 +233,23 @@ def test_research_runs_find_verify_annotate_bib_in_that_order():
     f = dataclasses.replace(f, verify_ok=frozenset({2}))
     assert decide(st(), f) == run("Research", "verify")       # one domain still pending
     f = dataclasses.replace(f, verify_ok=frozenset(doms))
+    assert decide(st(), f) == run("Research", "merge")
+    f = dataclasses.replace(f, merge_ok=True)
     assert decide(st(), f) == agents("Research", ["annotate-1", "annotate-2"])
     f = dataclasses.replace(f, annotate_ok=frozenset({1}))
     assert decide(st(attempts={"annotate-2": 1}), f) == agents(
         "Research", ["annotate-2"], [("annotate-2", "retry")])
     f = dataclasses.replace(f, annotate_ok=frozenset(doms))
+    assert decide(st(), f) == run("Research", "bib")          # no describe plan: nothing to do
+    f = dataclasses.replace(f, describe_plan=DescribePlan(new=(("x",),)))
+    assert decide(st(), f).units == ("describe-1",)
+    f = dataclasses.replace(f, describe_plan=DescribePlan())
     assert decide(st(), f) == run("Research", "bib")
     f = dataclasses.replace(f, research_ok=frozenset({1}))
     assert decide(st(), f) == run("Research", "bib")
     f = dataclasses.replace(f, research_ok=frozenset(doms))
+    assert decide(st(), f) == run("Research", "links")
+    f = dataclasses.replace(f, links_ok=True)
     assert decide(st(), f) == run("Evidence", "gaps")
 
 
@@ -237,8 +259,14 @@ def test_an_earlier_unit_goes_first_whatever_the_later_facts_say():
     assert decide(st(), f) == agents("Research", ["find-2"])
     f = nothing_done(**researched((1, 2), verify_ok=frozenset({1})))
     assert decide(st(), f) == run("Research", "verify")
+    f = nothing_done(**researched((1, 2), merge_ok=False))
+    assert decide(st(), f) == run("Research", "merge")
     f = nothing_done(**researched((1, 2), annotate_ok=frozenset({2})))
     assert decide(st(), f) == agents("Research", ["annotate-1"])
+    f = nothing_done(**researched((1, 2), describe_plan=DescribePlan(reissue=(1,))))
+    assert decide(st(), f).units == ("describe-1",)
+    f = nothing_done(**researched((1, 2), research_ok=frozenset({1})))
+    assert decide(st(), f) == run("Research", "bib")
 
 
 def test_find_issues_only_missing_domains_sorted():
@@ -250,7 +278,7 @@ def test_find_issues_only_missing_domains_sorted():
 
 @pytest.mark.parametrize("prefix, facts", [
     ("find", lambda: nothing_done(plan_ok=True, domains=(1, 2), find_ok=frozenset({1}))),
-    ("annotate", lambda: _found((1, 2), verify_ok=frozenset({1, 2}),
+    ("annotate", lambda: _found((1, 2), verify_ok=frozenset({1, 2}), merge_ok=True,
                                 annotate_ok=frozenset({1}))),
 ])
 def test_each_agent_unit_retries_once_then_blocks(prefix, facts):
@@ -266,7 +294,7 @@ def test_an_exhausted_unit_waits_for_the_others_first(prefix):
     if prefix == "find":
         f = nothing_done(plan_ok=True, domains=(1, 2))
     else:
-        f = _found((1, 2), verify_ok=frozenset({1, 2}))
+        f = _found((1, 2), verify_ok=frozenset({1, 2}), merge_ok=True)
     d = decide(st(attempts={f"{prefix}-1": 2, f"{prefix}-2": 1}), f)
     assert d == agents("Research", [f"{prefix}-2"], [(f"{prefix}-2", "retry")])
     d = decide(st(attempts={f"{prefix}-1": 2, f"{prefix}-2": 2}), f)
@@ -308,13 +336,16 @@ def test_a_broadened_find_that_fails_gets_one_retry():
 
 
 def test_after_a_broaden_the_rest_of_the_domain_runs_again():
-    # The broadened find is current again; its verify is not: verify, then
-    # annotate (whose count issue_units reset), then the bib step.
-    f = nothing_done(**researched((1,), verify_ok=frozenset(), annotate_ok=frozenset(),
-                                  research_ok=frozenset()))
+    # The broadened find is current again; its verify is not: verify, merge,
+    # then annotate (whose count issue_units reset), then the bib step.
+    f = nothing_done(**researched((1,), verify_ok=frozenset(), merge_ok=False,
+                                  annotate_ok=frozenset(), research_ok=frozenset(),
+                                  links_ok=False))
     s = st(attempts={"find-1": 2, "annotate-1": 0}, broadened=["find-1"])
     assert decide(s, f) == run("Research", "verify")
     f = dataclasses.replace(f, verify_ok=frozenset({1}))
+    assert decide(s, f) == run("Research", "merge")
+    f = dataclasses.replace(f, merge_ok=True)
     assert decide(s, f) == agents("Research", ["annotate-1"])
 
 
@@ -578,7 +609,11 @@ def test_every_blocked_reason_is_one_sentence():
     cases = [
         (st(attempts={"plan": 2}), nothing_done()),
         (st(attempts={"find-1": 2}), nothing_done(plan_ok=True, domains=(1,))),
-        (st(attempts={"annotate-1": 2}), _found((1,), verify_ok=frozenset({1}))),
+        (st(attempts={"annotate-1": 2}), _found((1,), verify_ok=frozenset({1}), merge_ok=True)),
+        (st(), nothing_done(**researched((1,), research_ok=frozenset(), describe_plan=DescribePlan(
+            blocked=(("c" * 16, 2), ("d" * 16, 2)))))),
+        (st(), nothing_done(**researched((1,), research_ok=frozenset(), describe_plan=DescribePlan(
+            error="ValueError: works.json is missing")))),
         (st(broadened=["find-1"]), nothing_done(**researched(
             (1,), research_thin=frozenset({1}), research_empty=frozenset({1})))),
         (st(), _researched(gaps_done=True, barrier="blocked")),
@@ -615,6 +650,11 @@ def _random_facts(rng):
         blocking=frozenset(rng.sample(["a", "b", "c"], rng.randint(0, 3))),
         assemble_ok_rounds=rng.randint(0, 5), split_done=b(), cleanup_done=b(),
         rendered_done=b(), summary_done=b(), published=rng.random() < 0.1,
+        merge_ok=b(), links_ok=b(),
+        describe_plan=rng.choice([None, DescribePlan(), DescribePlan(reissue=(2,)),
+                                  DescribePlan(new=(("x", "y"),)),
+                                  DescribePlan(blocked=(("x", 1),)),
+                                  DescribePlan(error="boom")]),
     )
 
 
@@ -622,12 +662,15 @@ def _random_state(rng):
     if rng.random() < 0.1:
         return {}
     units = ["plan", "outline"] + [f"find-{i}" for i in range(9)] + \
-        [f"annotate-{i}" for i in range(9)] + \
+        [f"annotate-{i}" for i in range(9)] + [f"describe-{i}" for i in range(1, 4)] + \
         [f"write-{i}" for i in range(9)] + [f"assemble-{i}" for i in range(1, 6)]
     s = {
         "attempts": {u: rng.randint(0, 4) for u in rng.sample(units, rng.randint(0, 8))},
         "broadened": rng.sample([f"find-{i}" for i in range(9)], rng.randint(0, 3)),
         "fix_round": rng.randint(0, 5),
+        "describe_batches": {str(k): {"ids": ["x"], "manifest_sha256": None,
+                                      "attempts": rng.randint(0, 2), "report_failures": 0}
+                             for k in rng.sample([1, 2, 3], rng.randint(0, 3))},
         "blocking_history": [rng.sample(["a", "b", "c"], rng.randint(0, 3))
                              for _ in range(rng.randint(0, 6))],
     }
@@ -659,8 +702,9 @@ def test_property_decide_never_raises():
             assert d.units and d.step is None
             assert all(u in d.units for u, _ in d.notes)
             assert all(k in {"retry", "broaden", "support_lines"} for _, k in d.notes)
+            assert all(f"describe-{k}" in d.units for k, _ in d.batches)
         if d.kind == "run":
-            assert d.step in {"verify", "bib", "gaps", "barrier", "overrides", "build",
+            assert d.step in {"verify", "merge", "bib", "links", "gaps", "barrier", "overrides", "build",
                               "refs", "check",
                               "split", "cleanup", "render", "summary"}
         if d.kind == "blocked":
@@ -674,3 +718,37 @@ def test_an_inconsistent_floor_grants_no_rounds():
     s = st(fix_round=4, fix_round_floor=100, blocking_history=[["a"], ["b"], ["c"], ["d"], ["a"]])
     d = decide(s, f)
     assert d.kind == "blocked" and "after 4 fix rounds" in d.reason
+
+
+# --- Describe ------------------------------------------------------------------------
+
+def _annotated(**over):
+    return nothing_done(**researched((1, 2), research_ok=frozenset(), links_ok=False, **over))
+
+
+def test_describe_numbers_new_batches_after_the_highest_registered():
+    s = st(describe_batches={"1": {"ids": ["a"], "attempts": 1}, "4": {"ids": ["b"]}})
+    d = decide(s, _annotated(describe_plan=DescribePlan(reissue=(1,), new=(("c",), ("d", "e")))))
+    assert d == Decision(kind="agents", phase="Research",
+                         units=("describe-1", "describe-5", "describe-6"),
+                         notes=(("describe-1", "retry"),),
+                         batches=((5, ("c",)), (6, ("d", "e"))))
+
+
+def test_describe_blocks_on_a_work_out_of_attempts_before_any_issue():
+    d = decide(st(), _annotated(describe_plan=DescribePlan(
+        reissue=(1,), new=(("c",),), blocked=(("f" * 16, 3),))))
+    assert d.kind == "blocked" and d.phase == "Research"
+    assert "f" * 16 in d.reason and "batch 3" in d.reason and "2 attempts" in d.reason
+
+
+def test_a_describe_plan_error_blocks():
+    d = decide(st(), _annotated(describe_plan=DescribePlan(error="KeyError: x")))
+    assert d.kind == "blocked" and "could not be planned" in d.reason
+
+
+def test_describe_waits_for_every_annotate():
+    # gather_facts computes no plan before every annotate is current; decide
+    # issues the missing annotator first whatever the plan says.
+    f = _annotated(annotate_ok=frozenset({1}), describe_plan=DescribePlan(new=(("c",),)))
+    assert decide(st(), f) == agents("Research", ["annotate-2"])
