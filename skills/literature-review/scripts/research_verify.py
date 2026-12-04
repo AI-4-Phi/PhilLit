@@ -92,11 +92,14 @@ records sharing a DOI whose titles and first authors both disagree
 (`bib_build.doi_names_two_works`) are two works and are not grouped, and
 neither keeps that disputed DOI, or an abstract found by it, unless CrossRef
 matched it, and a work kept through one pointer
-takes every pointer to it. Keys are `derive_key` within the domain; a web
-work's is `suffixed_key("web", url)`. Raw API records are written as
-single-record envelopes (`{"status", "source", "query", "results": [rec],
-...}`, the shape `metadata_cleaner` indexes) under `research/raw-N/`, stale
-files there are removed, and only then is `verified-N.json` written. The
+takes every pointer to it. A record names its own source (`source`: the
+API its source record came from, never a CrossRef or OpenAlex record fetched
+to check it), which Merge's `source_id` reads; a web record has none.
+Keys are `derive_key` within the domain; a web work's is
+`suffixed_key("web", url)`. Raw API records are written as single-record
+envelopes (`{"status", "source", "query", "results": [rec], ...}`, the
+shape `metadata_cleaner` indexes) under `research/raw-N/`, stale files there
+are removed, and only then is `verified-N.json` written. The
 pipeline's record comes after both, so a kill at any point leaves no record.
 
 Abstract text (for Annotate's choosing only): the source record's own
@@ -139,7 +142,7 @@ from pipeline_store import sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 18
+VERIFY_VERSION = 19
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -1268,8 +1271,8 @@ def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict
             raws[rel] = _envelope(name, _source_id(name, rec) or rec.get("doi") or key, rec)
             raw_paths[name] = rel
         records.append({
-            "key": key, "outcome": keep["outcome"], "detail": detail,
-            "entry_type": entry_type, "fields": fields, "field_sources": origin,
+            "key": key, "source": keep["source"], "outcome": keep["outcome"],
+            "detail": detail, "entry_type": entry_type, "fields": fields, "field_sources": origin,
             "abstract": text, "abstract_sha256": _text_sha(text),
             "abstract_source": keep.get("abstract_source") if text else None,
             "capture_sha256": None,

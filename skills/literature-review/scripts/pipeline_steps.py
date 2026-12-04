@@ -340,6 +340,65 @@ def step_verify(ctx: Ctx, n_domains: int, *, until: float | None = None,
     return _finish(ctx, unit, inputs={}, outputs_rel=[], result=result, step=step)
 
 
+# ---------------------------------------------------------------------- merge
+
+
+def _research_merge(ctx: Ctx):
+    """``research_merge``, imported on first use from ``ctx.scripts``."""
+    scripts = str(Path(ctx.scripts))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import research_merge  # noqa: PLC0415
+
+    return research_merge
+
+
+def merge_current(ctx: Ctx) -> bool:
+    """``merge`` is current: its record's files have their hashes, it
+    finished ok, and it was made by today's ``MERGE_VERSION``."""
+    rm = _research_merge(ctx)
+    if not ctx.store.is_current("merge"):
+        return False
+    res = (ctx.store.read_record("merge") or {}).get("result") or {}
+    return res.get("step_status") == "ok" and res.get("merge_version") == rm.MERGE_VERSION
+
+
+def step_merge(ctx: Ctx, n_domains: int) -> StepResult:
+    """Merge every domain's verified works (``research_merge.write_merge``,
+    in process): ``works.json`` and one slice per domain. The record
+    ``merge`` binds every file Merge read (the verified files, and the
+    captures and raw files they name) and the files it wrote; ``result``
+    carries ``merge_version`` and the counts ``works``, ``shared`` and
+    ``disagreements``. The files are written before the record, so a kill
+    between them leaves no record, and the rerun writes the same bytes. A
+    ``MergeError`` (a record ``render`` refuses, named) or ``KeyCollision``
+    is ``crashed`` with that reason, recorded with no outputs; so is an
+    input that changed during the run."""
+    unit = "merge"
+    ctx.store.journal("begin", unit=unit)
+    rm = _research_merge(ctx)
+    before = manifest(ctx.workdir, rm.merge_inputs(ctx.workdir, n_domains))
+    result: dict = {"merge_version": rm.MERGE_VERSION}
+    try:
+        out = rm.write_merge(ctx.workdir, n_domains)
+    except (rm.MergeError, rm.KeyCollision) as exc:
+        reason = f"Merge failed: {exc}"
+        step = StepResult(status="crashed", blocking=[reason], lines={"crash": [reason]})
+        return _finish(ctx, unit, inputs=before, outputs_rel=[],
+                       result={**result, "error": str(exc)}, step=step)
+    after = manifest(ctx.workdir, out["inputs"])
+    if after != before:
+        reason = "Merge failed: its inputs changed during the run"
+        step = StepResult(status="crashed", blocking=[reason], lines={"crash": [reason]})
+        return _finish(ctx, unit, inputs=after, outputs_rel=[],
+                       result={**result, "error": reason}, step=step)
+    result.update(works=out["works"], shared=out["shared"],
+                  disagreements=out["disagreements"])
+    step = StepResult(status="ok", blocking=[], lines={})
+    return _finish(ctx, unit, inputs=after, outputs_rel=out["outputs"], result=result,
+                   step=step)
+
+
 # ------------------------------------------------------------------------ bib
 
 

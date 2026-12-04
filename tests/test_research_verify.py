@@ -1266,7 +1266,18 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_current():
-    assert rv.VERIFY_VERSION == 18
+    assert rv.VERIFY_VERSION == 19
+
+
+def test_a_record_names_its_own_source(workdir):
+    # The own source, not CrossRef's or a helper's: Merge's `source_id`
+    # (PL-70 provenance) reads this field, never the order of `raw`.
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001, doi="10.1/x")])
+    candidates(workdir, [ptr(f, "P1")])
+    run(workdir, Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                      cr_doi={"10.1/x": cr("Free Will", 2001)}))
+    rec = one_record(workdir)
+    assert rec["source"] == "s2" and set(rec["raw"]) == {"s2", "crossref"}
 
 
 # The "Name, Title" retry after phillit-service run 8aee228e74da405c: four

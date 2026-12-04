@@ -1,0 +1,439 @@
+"""Tests for research_merge.py (Merge, PL-43 Part 2, PL-77) and
+pipeline_steps.step_merge / merge_current. No network."""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+SCRIPTS = ROOT / "skills" / "literature-review" / "scripts"
+RESEARCH = ROOT / "skills" / "philosophy-research" / "scripts"
+for _p in (str(SCRIPTS), str(RESEARCH)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import bib_build  # noqa: E402
+import dedupe_bib  # noqa: E402
+import pipeline_steps as st  # noqa: E402
+import pipeline_store as ps  # noqa: E402
+import research_merge as rm  # noqa: E402
+
+R = "intermediate_files/research"
+
+
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+
+
+def rec(key, title, year="2020", author="Smith, Jane", *, doi=None, abstract=None,
+        source="s2", extra=None, sources=None, n=1, entry_type="article"):
+    fields = {"author": author, "title": title, "year": year}
+    if doi:
+        fields["doi"] = doi
+    fields.update(extra or {})
+    return {"key": key, "source": source, "outcome": "matched", "detail": f"detail {key}",
+            "entry_type": entry_type, "fields": fields,
+            "field_sources": sources or {k: source for k in fields},
+            "abstract": abstract, "abstract_sha256": sha(abstract),
+            "abstract_source": source if abstract else None, "capture_sha256": None,
+            "pointers": [{"file": f"p-{key}", "record": 0}], "web": None,
+            "raw": {source: f"{R}/raw-{n}/{key}-{source}.json"}}
+
+
+def web(key, url, capture, title=None, authors=(), date=None):
+    meta = {"title": title, "authors": list(authors), "date": date}
+    fields = bib_build.web_fields(meta, {}, url=url)
+    return {"key": key, "outcome": "source_only", "detail": "web capture metadata",
+            "entry_type": "misc", "fields": fields, "field_sources": {k: "web" for k in fields},
+            "abstract": None, "abstract_sha256": None, "abstract_source": None,
+            "capture_sha256": "c" * 64, "pointers": [{"stage": "web", "url": url}],
+            "web": {"url": url, "capture": capture, "meta": meta},
+            "missing": [k for k in ("title", "authors", "date") if not meta.get(k)], "raw": {}}
+
+
+def vf(n, *records):
+    return {"version": 1, "domain": n, "records": list(records), "drops": []}
+
+
+def merged(verified, **kw):
+    return rm.merge_works(verified, **kw)
+
+
+def only_work(works):
+    assert len(works["works"]) == 1, works
+    return works["works"][0]
+
+
+def test_dedupe_is_an_alias():
+    assert rm._dedupe is dedupe_bib.dedupe_entries
+
+
+# ------------------------------------------------------------ grouping and pick
+
+
+def test_groups_by_doi():
+    works, _ = merged({1: vf(1, rec("smith2020free", "Free Will", doi="10.1/x")),
+                       2: vf(2, rec("smith2020freea", "Free Will: A Study", doi="10.1/x", n=2))})
+    w = only_work(works)
+    assert w["members"] == [{"domain": 1, "local": "smith2020free"},
+                            {"domain": 2, "local": "smith2020freea"}]
+    assert [e["pass"] for e in w["dedupe_events"]] == ["doi"]
+
+
+def test_groups_by_title_year_surname():
+    works, _ = merged({1: vf(1, rec("smith2020free", "Free Will")),
+                       2: vf(2, rec("smith2020free", "Free will", n=2))})
+    w = only_work(works)
+    assert len(w["members"]) == 2 and w["dedupe_events"][0]["pass"] == "title"
+
+
+def test_doi_naming_two_works_not_grouped():
+    works, _ = merged({1: vf(1, rec("smith2020free", "Free Will", doi="10.1/x")),
+                       2: vf(2, rec("jones2020moral", "Moral Luck", author="Jones, Ann",
+                                    doi="10.1/x", n=2))})
+    assert len(works["works"]) == 2
+
+
+def test_same_local_key_in_two_domains_is_two_works():
+    a = rec("noller2026extended", "Extended Judgment", "2026", "Noller, Jakob")
+    b = rec("noller2026extended", "Extended Virtues", "2026", "Noller, Jakob", n=2)
+    works, slices = merged({1: vf(1, a), 2: vf(2, b)})
+    keys = [w["key"] for w in works["works"]]
+    assert len(keys) == 2 and len({k.lower() for k in keys}) == 2
+    assert all(k.startswith("noller2026extended") and len(k) == len("noller2026extended") + 6
+               for k in keys)
+    titles = {w["fields"]["title"] for w in works["works"]}
+    assert titles == {"Extended Judgment", "Extended Virtues"}
+    assert slices[1]["records"][0]["fields"]["title"] == "Extended Judgment"
+    assert slices[2]["records"][0]["fields"]["title"] == "Extended Virtues"
+
+
+def test_pick_field_sources_abstract_source_and_raws_follow_the_survivor_map():
+    # A DOI group (A, B; a tie, the existing A wins), then a title merge with
+    # C (a tie again: A wins and C's pages are unioned in with C's source).
+    a = rec("smith2020free", "Free Will", doi="10.1/x", abstract="The abstract of A.", source="s2")
+    b = rec("smith2020freeb", "Free Will", doi="10.1/x", abstract="The abstract of B.",
+            source="openalex", n=2)
+    c = rec("smith2020freec", "Free Will", abstract="The abstract of C.", source="core", n=3,
+            extra={"pages": "1--20"})
+    works, _ = merged({1: vf(1, a), 2: vf(2, b), 3: vf(3, c)})
+    w = only_work(works)
+    assert w["pick"] == {"domain": 1, "local": "smith2020free"}
+    assert w["abstract"] == "The abstract of A." and w["abstract_sha256"] == sha("The abstract of A.")
+    assert w["abstract_source"] == "s2"
+    assert w["raw"] == {"s2": f"{R}/raw-1/smith2020free-s2.json"}
+    assert w["fields"]["pages"] == "1--20" and w["field_sources"]["pages"] == "core"
+    assert w["field_sources"]["title"] == "s2"
+    assert [(e["pass"], e["winner"]["domain"], e["loser"]["domain"])
+            for e in w["dedupe_events"]] == [("doi", 1, 2), ("title", 1, 3)]
+    # The incoming record wins on its abstract: it is the pick, and the
+    # loser's DOI is unioned in with the loser's source.
+    d = rec("jones2019luck", "Luck", "2019", "Jones, Ann", doi="10.2/y", source="crossref")
+    e = rec("jones2019lucka", "Luck", "2019", "Jones, Ann", abstract="The abstract of E.",
+            source="openalex", n=2, extra={"journal": "Mind"})
+    w = only_work(merged({1: vf(1, d), 2: vf(2, e)})[0])
+    assert w["pick"] == {"domain": 2, "local": "jones2019lucka"}
+    assert w["abstract"] == "The abstract of E." and w["abstract_source"] == "openalex"
+    assert w["fields"]["doi"] == "10.2/y" and w["field_sources"]["doi"] == "crossref"
+    assert w["raw"] == {"openalex": f"{R}/raw-2/jones2019lucka-openalex.json"}
+
+
+def test_disagreements_record_every_value():
+    a = rec("smith2020free", "Free Will", doi="10.1/x", extra={"journal": "Mind"})
+    b = rec("smith2020free", "Free Will", doi="10.1/x", n=2,
+            extra={"journal": "Mind and Language"})
+    c = rec("smith2020free", "Free Will", doi="10.1/x", n=3)
+    w = only_work(merged({1: vf(1, a), 2: vf(2, b), 3: vf(3, c)})[0])
+    assert w["disagreements"] == [{"field": "journal", "values": [
+        {"domain": 1, "local": "smith2020free", "value": "Mind"},
+        {"domain": 2, "local": "smith2020free", "value": "Mind and Language"},
+        {"domain": 3, "local": "smith2020free", "value": None}]}]
+
+
+def test_unrenderable_record_fails_merge_naming_it():
+    bad = rec("smith2020free", "Free {Will", n=2)
+    with pytest.raises(rm.MergeError) as exc:
+        merged({1: vf(1, rec("jones2019luck", "Luck", "2019", "Jones, Ann")), 2: vf(2, bad)})
+    assert exc.value.n == 2 and exc.value.key == "smith2020free"
+    assert "domain 2" in str(exc.value) and "smith2020free" in str(exc.value)
+
+
+def test_source_id_is_the_picks_own_source():
+    r = rec("smith2020free", "Free Will", source="openalex")
+    r["raw"] = {"openalex": f"{R}/raw-1/smith2020free-openalex.json",
+                "crossref": f"{R}/raw-1/smith2020free-verify.json"}
+    envs = {r["raw"]["openalex"]: {"results": [{"openalex_id": "W123"}]},
+            r["raw"]["crossref"]: {"results": [{"doi": "10.1/x"}]}}
+    w = only_work(merged({1: vf(1, r)}, load_raw=envs.get)[0])
+    assert w["source_id"] == {"source": "openalex", "id": "W123"}
+    # Fail closed: no loader, no source, an unreadable raw.
+    assert only_work(merged({1: vf(1, r)})[0])["source_id"] is None
+    old = {k: v for k, v in r.items() if k != "source"}
+    assert only_work(merged({1: vf(1, old)}, load_raw=envs.get)[0])["source_id"] is None
+    assert only_work(merged({1: vf(1, r)}, load_raw=lambda p: None)[0])["source_id"] is None
+
+
+def test_content_id_only_with_a_basis():
+    with_abs = rec("smith2020free", "Free Will", abstract="An abstract")
+    without = rec("jones2019luck", "Luck", "2019", "Jones, Ann")
+    works, _ = merged({1: vf(1, with_abs, without)})
+    by = {w["pick"]["local"]: w for w in works["works"]}
+    assert isinstance(by["smith2020free"]["content_id"], str)
+    assert by["jones2019luck"]["content_id"] is None
+
+
+# ------------------------------------------------------------------------ keys
+
+
+def _bytes(result):
+    works, slices = result
+    return rm.dumps(works), {n: rm.dumps(s) for n, s in slices.items()}
+
+
+def test_input_order_changes_no_byte():
+    v1 = vf(1, rec("smith2020free", "Free Will", doi="10.1/x", abstract="A"),
+            rec("jones2019luck", "Luck", "2019", "Jones, Ann"))
+    v2 = vf(2, rec("smith2020free", "Free Will", doi="10.1/x", abstract="B", n=2),
+            rec("smith2020freea", "Free Agency", n=2))
+    assert _bytes(merged({1: v1, 2: v2})) == _bytes(merged({2: v2, 1: v1}))
+
+
+def test_every_collider_suffixed():
+    works, _ = merged({1: vf(1, rec("smith2020free", "Free Will"),
+                             rec("smith2020freea", "Free Agency"),
+                             rec("jones2019luck", "Luck", "2019", "Jones, Ann")),
+                       2: vf(2, rec("smith2020free", "Free Choice", n=2))})
+    keys = {w["fields"]["title"]: w["key"] for w in works["works"]}
+    assert keys["Luck"] == "jones2019luck"
+    for w in works["works"]:
+        if w["fields"]["title"] != "Luck":
+            assert w["key"] == bib_build.suffixed_key("smith2020free", rm.work_identity(w))
+    assert len(set(keys.values())) == 4
+
+
+def test_forced_hash_collision_goes_to_12_hex(monkeypatch):
+    real = bib_build.suffixed_key
+
+    def fake(key, salt, *, digits=6):
+        return key + "000000" if digits == 6 else real(key, salt, digits=digits)
+
+    monkeypatch.setattr(bib_build, "suffixed_key", fake)
+    works, _ = merged({1: vf(1, rec("smith2020free", "Free Will"),
+                             rec("smith2020freea", "Free Agency"))})
+    for w in works["works"]:
+        assert w["key"] == real("smith2020free", rm.work_identity(w), digits=12)
+
+
+def test_suffix_equal_to_another_base_goes_to_12_hex():
+    pair = vf(1, rec("smith2020free", "Free Will"), rec("smith2020freea", "Free Agency"))
+    first, _ = merged({1: pair})
+    target = next(w for w in first["works"] if w["fields"]["title"] == "Free Will")
+    word = target["key"][len("smith2020"):]           # "free" + 6 hex digits
+    third = rec("smith2020x", word, n=2)
+    assert bib_build.derive_key(third["fields"], set()) == target["key"]
+    works, _ = merged({1: pair, 2: vf(2, third)})
+    keys = {w["fields"]["title"]: w for w in works["works"]}
+    assert keys["Free Will"]["key"] == bib_build.suffixed_key(
+        "smith2020free", rm.work_identity(keys["Free Will"]), digits=12)
+    assert keys[word]["key"] == bib_build.suffixed_key(
+        target["key"], rm.work_identity(keys[word]), digits=12)
+    assert keys["Free Agency"]["key"] == bib_build.suffixed_key(
+        "smith2020free", rm.work_identity(keys["Free Agency"]))
+
+
+def test_collision_after_12_hex_blocks_naming_both(monkeypatch):
+    monkeypatch.setattr(bib_build, "suffixed_key", lambda key, salt, *, digits=6: key + "0")
+    with pytest.raises(rm.KeyCollision) as exc:
+        merged({1: vf(1, rec("smith2020free", "Free Will"),
+                      rec("smith2020freea", "Free Agency"))})
+    text = str(exc.value)
+    assert "|free will|" in text and "|free agency|" in text
+
+
+def test_validate_keys_compares_case_insensitively():
+    rm.validate_keys([("a1", "x"), ("b1", "y")])
+    with pytest.raises(rm.KeyCollision) as exc:
+        rm.validate_keys([("Smith2020", "x"), ("smith2020", "y")])
+    assert (exc.value.a_identity, exc.value.b_identity) == ("x", "y")
+
+
+def test_two_same_url_web_records_in_one_domain_get_two_keys():
+    url = "https://example.org/page"
+    works, slices = merged({1: vf(1, web("weba", url, "a.json"), web("webb", url, "b.json"))})
+    keys = [w["key"] for w in works["works"]]
+    assert len(keys) == 2 and keys[0].lower() != keys[1].lower()
+    assert {w["web"]["capture_path"] for w in works["works"]} == {
+        f"{R}/captures-1/a.json", f"{R}/captures-1/b.json"}
+    assert [r["web"]["capture_path"] for r in slices[1]["records"]] == [
+        f"{R}/captures-1/a.json", f"{R}/captures-1/b.json"]
+    assert slices[1]["records"][0]["missing"] == ["title", "authors", "date"]
+
+
+def test_a_web_key_is_always_suffixed():
+    url = "https://example.org/essay"
+    w = only_work(merged({1: vf(1, web("webx", url, "x.json", title="An Essay",
+                                       authors=["Jane Smith"], date="2020"))})[0])
+    assert w["key"] == bib_build.suffixed_key("smith2020essay", rm.work_identity(w))
+
+
+# ------------------------------------------------------------ slices, broadens
+
+
+def test_slice_holds_no_sharing_information():
+    a = rec("smith2020free", "Free Will", doi="10.1/x")
+    b = rec("smith2020freeq", "Free Will", doi="10.1/x", n=2)
+    alone = merged({1: vf(1, a)})[1][1]
+    works, slices = merged({1: vf(1, a), 2: vf(2, b)})
+    assert len(only_work(works)["members"]) == 2
+    assert rm.dumps(slices[1]) == rm.dumps(alone)
+    text = rm.dumps(slices[1]).decode("utf-8")
+    for needle in ("members", "smith2020freeq", "m1x", "m2x", "pick", "raw"):
+        assert needle not in text
+    r = slices[1]["records"][0]
+    assert set(r) == {"key", "outcome", "detail", "entry_type", "fields", "abstract",
+                      "abstract_sha256", "capture_sha256", "web", "pointers"}
+    assert r["key"] == "smith2020free" and r["pointers"] == a["pointers"]
+
+
+def test_effective_broaden_changes_exactly_the_holders_slices():
+    one = vf(1, rec("smith2020free", "Free Will"))
+    three = vf(3, rec("jones2019luck", "Luck", "2019", "Jones, Ann", n=3))
+    before = _bytes(merged({1: one, 2: vf(2), 3: three}))
+    # A pick change: the new copy has an abstract.
+    picked = vf(2, rec("smith2020free", "Free Will", abstract="A new abstract here.", n=2))
+    after = _bytes(merged({1: one, 2: picked, 3: three}))
+    assert after[1][1] != before[1][1] and after[1][3] == before[1][3]
+    assert json.loads(after[1][1])["records"][0]["abstract"] == "A new abstract here."
+    # A field union without a pick change: the new copy adds pages.
+    union = vf(2, rec("smith2020free", "Free Will", n=2, extra={"pages": "5--9"}))
+    after = _bytes(merged({1: one, 2: union, 3: three}))
+    w = only_work(json.loads(after[0]) | {"works": [
+        x for x in json.loads(after[0])["works"] if x["fields"]["title"] == "Free Will"]})
+    assert w["pick"]["domain"] == 1
+    assert after[1][1] != before[1][1] and after[1][3] == before[1][3]
+    assert json.loads(after[1][1])["records"][0]["fields"]["pages"] == "5--9"
+
+
+def test_noop_broaden_changes_no_byte():
+    v1 = vf(1, rec("smith2020free", "Free Will", abstract="A"))
+    v2 = vf(2, rec("jones2019luck", "Luck", "2019", "Jones, Ann", n=2))
+    first = _bytes(merged({1: v1, 2: v2}))
+    again = _bytes(merged({1: json.loads(json.dumps(v1)), 2: json.loads(json.dumps(v2))}))
+    assert first == again
+
+
+def test_rename_changes_only_works_json():
+    v1 = vf(1, rec("smith2020free", "Free Will"))
+    v2 = vf(2, rec("jones2019luck", "Luck", "2019", "Jones, Ann", n=2))
+    before = _bytes(merged({1: v1, 2: v2, 3: vf(3)}))
+    v3 = vf(3, rec("smith2020free", "Free Agency", n=3))
+    after = _bytes(merged({1: v1, 2: v2, 3: v3}))
+    keys_before = [w["key"] for w in json.loads(before[0])["works"]]
+    keys_after = [w["key"] for w in json.loads(after[0])["works"]]
+    assert "smith2020free" in keys_before and "smith2020free" not in keys_after
+    assert after[1][1] == before[1][1] and after[1][2] == before[1][2]
+
+
+# --------------------------------------------------------------------- the step
+
+
+@pytest.fixture
+def workdir(tmp_path):
+    w = tmp_path / "ws" / "reviews" / "topic"
+    (w / R).mkdir(parents=True)
+    return w
+
+
+def _write(workdir, rel, obj):
+    p = workdir / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(obj, indent=2), encoding="utf-8")
+
+
+def _ctx(workdir):
+    return st.Ctx(workdir=workdir, workspace=workdir.parent.parent, name="topic",
+                  store=ps.Store(workdir), scripts=SCRIPTS, run=None)
+
+
+def _setup(workdir):
+    a = rec("smith2020free", "Free Will", doi="10.1/x", abstract="A")
+    b = rec("smith2020free", "Free Will", doi="10.1/x", n=2)
+    url = "https://example.org/page"
+    page = web("web1", url, "p.json", title="A Page", authors=["Ann Jones"], date="2021")
+    _write(workdir, f"{R}/verified-1.json", vf(1, a, page))
+    _write(workdir, f"{R}/verified-2.json", vf(2, b))
+    _write(workdir, a["raw"]["s2"], {"results": [{"paperId": "P1"}]})
+    _write(workdir, b["raw"]["s2"], {"results": [{"paperId": "P2"}]})
+    capture = {"url": url, "http_status": 200, "text": "Page text.", "meta": page["web"]["meta"]}
+    _write(workdir, f"{R}/captures-1/p.json", capture)
+    page["capture_sha256"] = ps.sha256_file(workdir / f"{R}/captures-1/p.json")
+    _write(workdir, f"{R}/verified-1.json", vf(1, a, page))
+
+
+def test_step_merge_records_and_is_current(workdir):
+    _setup(workdir)
+    ctx = _ctx(workdir)
+    res = st.step_merge(ctx, 2)
+    assert res["status"] == "ok"
+    assert st.merge_current(ctx)
+    record = ctx.store.read_record("merge")
+    assert set(record["inputs"]) == {f"{R}/verified-1.json", f"{R}/verified-2.json",
+                                     f"{R}/raw-1/smith2020free-s2.json",
+                                     f"{R}/raw-2/smith2020free-s2.json",
+                                     f"{R}/captures-1/p.json"}
+    assert set(record["outputs"]) == {f"{R}/works.json", f"{R}/works-1.json",
+                                      f"{R}/works-2.json"}
+    result = record["result"]
+    assert (result["merge_version"], result["works"], result["shared"],
+            result["disagreements"]) == (rm.MERGE_VERSION, 2, 1, 0)
+    works = json.loads((workdir / f"{R}/works.json").read_text(encoding="utf-8"))
+    by = {w["pick"]["local"]: w for w in works["works"]}
+    assert by["smith2020free"]["source_id"] == {"source": "s2", "id": "P1"}
+    assert isinstance(by["web1"]["content_id"], str)       # the capture was loaded
+    # A changed verified file, a changed capture, a new MERGE_VERSION: stale.
+    (workdir / f"{R}/captures-1/p.json").write_text("{}", encoding="utf-8")
+    assert not st.merge_current(ctx)
+
+
+def test_merge_version_change_makes_the_record_stale(workdir, monkeypatch):
+    _setup(workdir)
+    ctx = _ctx(workdir)
+    st.step_merge(ctx, 2)
+    assert st.merge_current(ctx)
+    monkeypatch.setattr(rm, "MERGE_VERSION", rm.MERGE_VERSION + 1)
+    assert not st.merge_current(ctx)
+    monkeypatch.undo()
+    _write(workdir, f"{R}/verified-2.json", vf(2))
+    assert not st.merge_current(ctx)
+
+
+def test_a_kill_before_the_record_leaves_no_record_and_reruns_to_the_same_bytes(
+        workdir, monkeypatch):
+    _setup(workdir)
+    ctx = _ctx(workdir)
+
+    def killed(*a, **k):
+        raise RuntimeError("killed")
+
+    monkeypatch.setattr(ctx.store, "write_record", killed)
+    with pytest.raises(RuntimeError):
+        st.step_merge(ctx, 2)
+    first = (workdir / f"{R}/works.json").read_bytes()
+    assert ctx.store.read_record("merge") is None and not st.merge_current(ctx)
+    monkeypatch.undo()
+    assert st.step_merge(ctx, 2)["status"] == "ok" and st.merge_current(ctx)
+    assert (workdir / f"{R}/works.json").read_bytes() == first
+
+
+def test_a_merge_error_is_crashed_and_named(workdir):
+    _write(workdir, f"{R}/verified-1.json", vf(1, rec("smith2020free", "Free {Will")))
+    ctx = _ctx(workdir)
+    res = st.step_merge(ctx, 1)
+    assert res["status"] == "crashed" and "smith2020free" in res["blocking"][0]
+    record = ctx.store.read_record("merge")
+    assert record["result"]["step_status"] == "crashed" and record["outputs"] == {}
+    assert not st.merge_current(ctx)
+    assert not (workdir / f"{R}/works.json").exists()
