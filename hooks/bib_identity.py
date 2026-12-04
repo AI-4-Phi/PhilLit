@@ -594,10 +594,11 @@ def same_work_year(year) -> str:
 
 # A subtitle starts at `:`, `?`, `.`, or a dash: an em dash or a run of two
 # or three hyphens (S2 writes an em dash as "--"; PL-80), unless the dash
-# stands between digits, spaces allowed (a range: "1900--1950", "1900 — 1950").
+# stands between digits, spaces allowed (a range: "1900--1950", "1900 — 1950",
+# "1920s--1930s").
 _DASH = "(?:\u2014|(?<!-)-{2,3}(?!-))"
 SUBTITLE_MARK_RE = re.compile(
-    "[:?.]|(?<![0-9])(?<![0-9]\\s)" + _DASH + "|" + _DASH + "(?!\\s?[0-9])")
+    "[:?.]|(?<![0-9])(?<![0-9]s)(?<![0-9]\\s)" + _DASH + "|" + _DASH + "(?!\\s?[0-9])")
 
 
 def main_title_key(title: str) -> str:
@@ -605,7 +606,8 @@ def main_title_key(title: str) -> str:
     first `SUBTITLE_MARK_RE` mark when that head keys to at least two words,
     else the whole title's `title_key`. The boundary and the two-word gate
     are `fulltext.title_phrase_cut`'s, the rule-A cut the full-text identity
-    check was measured with, so "differs only by a subtitle" means one
+    check was measured with (the dash marks came later, PL-80, unmeasured
+    there; they cut as a colon does), so "differs only by a subtitle" means one
     thing to the year-letter pass and to the full-text tier. Needs the RAW
     title: `title_key` folds the marks away, so a key cannot be cut."""
     head = SUBTITLE_MARK_RE.split(title or "", maxsplit=1)[0]

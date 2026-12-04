@@ -264,20 +264,28 @@ def test_family_only_crossref_person_matches_under_an_equal_title():
     assert out == "matched", detail
 
 
-def test_family_only_crossref_person_gives_way_to_the_source_names():
-    t = "A Cautionary Tale: On Limiting Epistemic Oppression"
-    cr = crossref(title=t, year="2012")
-    cr["authors"] = [{"family": "Kristie Dotson"}]
-    _, fields, srcs = bb.build_fields(
-        n("s2", s2(title=t, authors=("Kristie Dotson",), year=2012)), n("crossref", cr), [])
-    assert fields["author"] == "Kristie Dotson" and srcs["author"] == "s2"
-    assert fields["doi"] == "10.1000/trust"
+def test_braced_crossref_authors_stay_braced_in_the_bib():
+    # A family-only person and an organization look alike: neither is unbraced.
+    t = "Global Health Report on Trust"
+    cr = crossref(title=t, year="2020")
+    cr["authors"] = [{"family": "World Health Organization"}]
+    src = n("s2", s2(title=t, authors=("World Health Organization",), year=2020))
+    assert bb.identity_outcome(src, n("crossref", cr))[0] == "matched"
+    _, fields, _ = bb.build_fields(src, n("crossref", cr), [])
+    assert fields["author"] == "{World Health Organization}"
 
 
 @pytest.mark.parametrize("a,b", [
     ("Anna Smith", "Jones Smith, Carla"),     # given names disagree
     ("Anna Hall", "{Carnegie Hall}"),         # an organization, not Anna
     ("Smith", "Jones Smith, Carla"),          # no given name: no evidence
+    ("John Smith Jr.", "Brown Jr., John"),    # a lineage suffix is no surname
+    ("John Michael Smith", "Jones Smith, John"),  # Michael is not Jones
+    ("J. B. Smith", "J. C. Smith"),           # middle initials disagree
+    ("Jean-Paul Smith", "Jones Smith, Jean-Luc"),
+    ("明 邓", "邓, 明华"),                     # a one-character name is no initial
+    ("John D'Angelo", "John Angelo"),         # an elided particle, not a compound
+    ("Smith, John, Ph.D., Jr.", "Smith, Jane"),  # unparseable: no evidence
 ])
 def test_compound_surname_needs_agreeing_given_names(a, b):
     assert not bb.same_person_same_title(a, b) and not bb.same_person_same_title(b, a)
@@ -285,6 +293,8 @@ def test_compound_surname_needs_agreeing_given_names(a, b):
 
 def test_compound_surname_given_name_initials_agree():
     assert bb.same_person_same_title("M. Cruz", "Padilla Cruz, Manuel")
+    assert bb.same_person_same_title("Alex James Miller Tate", "Miller Tate, Alex James")
+    assert bb.same_person_same_title("Sartre, J.-P.", "Jean-Paul Sartre")
     assert bb.same_person_same_title("Adegbemi Atanda Adewale", "{ADEGBEMI ATANDA ADEWALE}")
 
 
@@ -298,6 +308,13 @@ def test_same_roster_needs_one_to_one_people():
     assert not bb.same_roster(["Alice Smith", "Ben Lee"], ["Cara Lee", "Dan Smith"])
     assert not bb.same_roster(["Alice Smith", "Ben Lee", "Pat Green"],
                               ["Ben Lee", "Alice Smith", "Morgan Brown"])
+
+
+def test_one_word_titles_stay_on_the_strict_surname():
+    out, _ = bb.identity_outcome(
+        n("s2", s2(title="Introduction", authors=("Jasmine B. Gonzales Rose",))),
+        n("crossref", crossref(title="Introduction", authors=(("Gonzales Rose", "Jasmine B."),))))
+    assert out == "conflict"
 
 
 def test_editor_only_records_stay_on_the_strict_surname():

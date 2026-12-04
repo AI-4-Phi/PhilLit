@@ -219,6 +219,10 @@ class TestIdentityRuleA:
         assert ft.title_phrase_cut("Freedom: A Study of the Will") == "freedom a study of the will"
         assert ft.title_phrase_cut("Moral Luck: Papers") == "moral luck"
         assert ft.title_phrase_cut("Why Not? Socialism Today") == "why not"
+        # PL-80: a dash cuts as a colon does; a range between digits does not.
+        assert ft.title_phrase_cut("Moral Luck--A Reply") == "moral luck"
+        assert ft.title_phrase_cut("Moral Luck\u2014A Reply") == "moral luck"
+        assert ft.title_phrase_cut("Analytic Philosophy 1900--1950") == "analytic philosophy 1900 1950"
 
     def test_phrase_must_start_within_600_folded_chars(self):
         # A citing document: the title sits in its references, deep in the page.

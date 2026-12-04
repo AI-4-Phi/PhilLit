@@ -65,14 +65,15 @@ With titles equal under `title_key`, authors also agree under
 `authors_agree_same_title`: a compound surname cut to its last word
 (`Gonzales Rose` / `Rose`) with agreeing given names, or the same people in
 another order. `_same_surname` itself stays strict, since
-`doi_names_two_works` binds it for DOI merges (PL-80). A CrossRef author list
-with a family-only braced name (`{Kristie Dotson}`) gives way to the source's
-list when the two name the same people (`same_roster`).
+`doi_names_two_works` binds it for DOI merges (PL-80). A matched work whose
+CrossRef author is family-only (`{Kristie Dotson}`) keeps CrossRef's braced
+name: it cannot be told from an organization (`{World Health Organization}`).
 Every written value, from any source, goes through one escaping path (`_written`): `& % #` LaTeX-escaped,
 except in `doi` and `url`.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import html
 import itertools
@@ -378,50 +379,79 @@ def _same_surname(a: str, b: str) -> bool:
             and all(w in _SURNAME_PARTICLES for w in long_[:extra]))
 
 
-def _person_words(name: str) -> tuple[list[str], list[str]]:
+@functools.lru_cache(maxsize=4096)
+def _person_words(name: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     """(surname words, given-name words) of one full name, as
-    `_surname_words` folds them. A wholly braced name (CrossRef's family-only
-    `{Kristie Dotson}`) is all surname."""
+    `_surname_words` folds them; None when pybtex cannot parse it. A wholly
+    braced name (CrossRef's family-only `{Kristie Dotson}`) is all surname."""
     try:
         p = Person(name)
-        given = " ".join(p.first_names + p.middle_names)
     except Exception:
-        given = ""
-    return _surname_words(first_author_surname(name, "")), _surname_words(given)
+        return None
+    given = " ".join(p.first_names + p.middle_names)
+    return (tuple(_surname_words(first_author_surname(name, ""))),
+            tuple(_surname_words(given)))
 
 
-def _given_agree(ga: list[str], gb: list[str]) -> bool:
-    """First given names equal, or one an initial of the other."""
-    x, y = ga[0], gb[0]
-    return x == y or (len(x) == 1 and y.startswith(x)) or (len(y) == 1 and x.startswith(y))
+# Name suffixes pybtex reads as a surname when no comma sets them apart
+# (`John Smith Jr.` has the surname `Jr.`).
+_LINEAGE = frozenset({"jr", "sr", "ii", "iii", "iv"})
+
+
+def _given_agree(ga, gb) -> bool:
+    """Given names that do not disagree, word by word as far as both go:
+    each pair equal, or one a Latin initial of the other (`M` / `Manuel`;
+    not a one-character CJK name)."""
+    def one(x: str, y: str) -> bool:
+        return x == y or any(len(u) == 1 and u.isascii() and v.startswith(u)
+                             for u, v in ((x, y), (y, x)))
+    return all(one(x, y) for x, y in zip(ga, gb))
 
 
 def same_person_same_title(a: str, b: str) -> bool:
     """Do two full names of two records whose titles are ALREADY equal under
     `title_key` name one person? Surnames equal under `_same_surname` with
-    first given names that do not disagree; or a compound family name one
-    source cuts to its last word (S2 `Jasmine B. Gonzales Rose`, CrossRef
-    `Gonzales Rose, Jasmine B.`; PL-80). A compound pair needs evidence: the
-    first given names agree (`_given_agree`), or, when the compound side
-    has no given name (CrossRef's family-only `{Kristie Dotson}`), its
-    extra leading words are the other's first given names. So `Anna Smith`
-    / `Carla Jones Smith` and `{Carnegie Hall}` / `Anna Hall` disagree.
-    Never without the title check; `_same_surname` itself stays strict."""
-    sa, ga = _person_words(a)
-    sb, gb = _person_words(b)
+    given names that do not disagree (`_given_agree`); or a compound family
+    name that one source cuts to its last word (S2 `Jasmine B. Gonzales
+    Rose`, CrossRef `Gonzales Rose, Jasmine B.`; PL-80). A compound pair
+    needs evidence. When the compound side has given names, the other's
+    must agree with them (`_given_agree`), and any given names the other
+    has beyond them must be the compound's extra words (S2 puts `Gonzales`
+    among the given names). When it has none (CrossRef's family-only
+    `{Kristie Dotson}`), its extra words must be the other's first given
+    names. An extra word of one letter is an elided particle, not a compound
+    (`D'Angelo` / `Angelo`), and a suffix that is a lineage (`Jr.`) proves
+    nothing. So `Anna Smith` / `Carla Jones Smith`, `John Michael Smith` /
+    `Jones Smith, John` and `{Carnegie Hall}` / `Anna Hall` disagree. A name
+    pybtex cannot parse agrees with nothing here. Never without the title
+    check; `_same_surname` itself stays strict."""
+    pa, pb = _person_words(a), _person_words(b)
+    if pa is None or pb is None:
+        return False
+    (sa, ga), (sb, gb) = pa, pb
     if not sa or not sb:
         return False
     if _same_surname(first_author_surname(a, ""), first_author_surname(b, "")):
-        return not (ga and gb) or _given_agree(ga, gb)
+        return _given_agree(ga, gb)
     if len(sa) == len(sb):
         return False
-    (sl, gl), (ss, gs) = sorted(((sa, ga), (sb, gb)), key=lambda t: -len(t[0]))
-    if sl[-len(ss):] != ss:
-        return False
-    if gl:
-        return bool(gs) and _given_agree(gl, gs)
+    (sl, gl), (ss, gs) = sorted((pa, pb), key=lambda t: -len(t[0]))
     extra = sl[:len(sl) - len(ss)]
-    return gs[:len(extra)] == extra
+    if sl[-len(ss):] != ss or ss[-1] in _LINEAGE or any(len(w) < 2 for w in extra):
+        return False
+    if not gl:
+        return gs[:len(extra)] == extra
+    if not gs:
+        return False
+    if len(gs) > len(gl):
+        # The short form's surplus given names must be the compound's
+        # extra words (`Jasmine B. Gonzales` / `Jasmine B.` + `Gonzales`).
+        if gs[len(gs) - len(extra):] != extra or len(gs) - len(extra) < 1:
+            return False
+        gs = gs[:len(gs) - len(extra)]
+        if len(gs) > len(gl):
+            return False
+    return _given_agree(gl, gs)
 
 
 def same_roster(names_a: list[str], names_b: list[str]) -> bool:
@@ -451,17 +481,16 @@ def authors_agree_same_title(a: dict, b: dict) -> bool:
     their authors agree beyond `_same_surname` of the first? The first
     authors are one person (`same_person_same_title`), or the two lists
     name the same two or more people in another order (`same_roster`;
-    OpenAlex: Joly Chock, Matheson; CrossRef: Matheson, Joly Chock). Author
-    lists only: an editors-only record stays on `_same_surname` (PL-80)."""
+    OpenAlex: Joly Chock, Matheson; CrossRef: Matheson, Joly Chock). Never
+    for a one-word title ("Introduction", "Reply"), and author lists only:
+    an editors-only record stays on `_same_surname` (PL-80)."""
+    if len(title_key(a.get("title") or "").split()) < 2:
+        return False
     la, lb = a.get("authors") or [], b.get("authors") or []
     if not la or not lb:
         return False
     return (same_person_same_title(la[0], lb[0])
             or (len(la) >= 2 and same_roster(la, lb)))
-
-
-def _braced(name: str) -> bool:
-    return name.startswith("{") and name.endswith("}")
 
 
 def doi_names_two_works(title_a: str, surname_a: str, title_b: str, surname_b: str) -> bool:
@@ -470,7 +499,9 @@ def doi_names_two_works(title_a: str, surname_a: str, title_b: str, surname_b: s
     the titles under `title_key` and the subtitle rule, the surnames under
     `_same_surname`. A database record can carry another work's DOI
     (measured, PL-43: S2's Chen 2026 with CrossRef's DOI of Jiang 2025), and
-    a merge on it would make every citation of one cite the other. The one
+    a merge on it would make every citation of one cite the other. A reply
+    titled as its target plus a subtitle ("Moral Luck: A Reply", also with
+    an em dash or "--") passes the title axis: an accepted residual. The one
     owner of this rule; the DOI merges of `dedupe_bib` and
     `generate_bibliography` bind it as an alias."""
     if not (title_key(title_a) and title_key(title_b)
@@ -668,15 +699,8 @@ def build_fields(source: dict, crossref: dict | None,
         put("editor", " and ".join(crossref["editors"]), "crossref")
     elif people is not None:
         authors, editors = people.get("authors") or [], people.get("editors") or []
-        who = people["source"]
-        if (people is crossref and any(_braced(a) for a in authors)
-                and title_key(source.get("title") or "") == title_key(crossref.get("title") or "")
-                and same_roster(source.get("authors") or [], authors)):
-            # CrossRef's family-only `{Kristie Dotson}` is one person, whom
-            # the source writes with a given name: take the source's list.
-            authors, who = source["authors"], source["source"]
         if authors:
-            put("author", " and ".join(authors), who)
+            put("author", " and ".join(authors), people["source"])
             if editors and entry_type in _CHAPTER_TYPES:
                 put("editor", " and ".join(editors), people["source"])
         elif editors:
