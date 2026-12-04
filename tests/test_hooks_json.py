@@ -61,19 +61,20 @@ def test_ledger_write_gate_wired_for_every_file_editing_tool():
     matchers = set(_matchers_for("PreToolUse", "block_ledger_write.py"))
     assert matchers == {"Write", "Edit", "NotebookEdit"}
     cmds = [c for c in _commands("PreToolUse") if "block_ledger_write.py" in c]
-    # Three tools, each wired twice: once per needle (a ledger name, or the
-    # pipeline folder whose records agents must not write).
-    assert len(cmds) == 6
+    # Three tools, each wired three times: once per needle (a ledger name,
+    # the pipeline folder whose records agents must not write, or Describe's
+    # store under research/describe/).
+    assert len(cmds) == 9
     for c in cmds:
         assert "fast_gate.sh" in c
         assert "${CLAUDE_PLUGIN_ROOT}" in c
-    for needle in ('" _ledger- ', '" pipeline '):  # needle argument precedes the script
+    for needle in ('" _ledger- ', '" pipeline ', '" describe '):  # needle argument precedes the script
         with_needle = [c for c in cmds if needle in c]
         assert len(with_needle) == 3, needle
     for matcher in ("Write", "Edit", "NotebookEdit"):
         per_tool = [e for e in HOOKS["PreToolUse"] if e.get("matcher") == matcher
                     and any("block_ledger_write.py" in h["command"] for h in e["hooks"])]
-        assert len(per_tool) == 2, matcher
+        assert len(per_tool) == 3, matcher
     # It must not be wired as PostToolUse, where it could not block.
     assert not _matchers_for("PostToolUse", "block_ledger_write.py")
 

@@ -259,3 +259,57 @@ class TestPipelineRecords:
         assert not pred("")
         assert not pred(None)
         assert not pred(42)
+
+
+class TestDescribeStore:
+    """Describe's store: the index (`intermediate_files/research/describe/index/`)
+    and the batch manifests (`.../describe/batch-<k>.json`) are written only by
+    the pipeline; the describer writes `research/describe-<k>.out.json` and its
+    report."""
+
+    BASE = "/ws/reviews/x/intermediate_files/research/describe/"
+
+    @pytest.mark.parametrize("path", [
+        BASE + "index/" + "a" * 64 + ".json",
+        BASE + "index",
+        BASE + "batch-1.json",
+        BASE + "batch-12.json",
+        "reviews/x/intermediate_files/research/describe/index/x.json",       # relative
+        r"C:\ws\reviews\x\intermediate_files\research\describe\index\a.json",  # Windows
+        r"C:\ws\reviews\x\intermediate_files\research\describe\batch-2.json",
+        "/ws/reviews/x/intermediate_files/research/./describe/../describe/index/a.json",
+        "/WS/X/INTERMEDIATE_FILES/Research/DESCRIBE/Index/a.json",           # case
+        "/WS/X/Intermediate_Files/Research/Describe/Batch-3.JSON",
+    ])
+    def test_denied(self, path):
+        out = _run(_write(path))
+        assert _is_deny(out), path
+        assert "describe" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
+    def test_denied_for_every_file_tool(self, tool):
+        out = _run({"tool_name": tool,
+                    "tool_input": {"file_path": self.BASE + "index/a.json"}})
+        assert _is_deny(out)
+
+    @pytest.mark.parametrize("path", [
+        "/ws/reviews/x/intermediate_files/research/describe-1.out.json",    # the describer's
+        "/ws/reviews/x/intermediate_files/pipeline/reports/describe-1.json",
+        BASE + "notes.json",
+        BASE + "batch-1.json.bak",
+        "/ws/reviews/x/intermediate_files/describe/index/a.json",           # not under research/
+        "/ws/reviews/x/research/describe/index/a.json",                     # no intermediate_files
+        "/ws/notes/describe-index.md",
+    ])
+    def test_allowed(self, path):
+        assert _run(_write(path)) == {}, path
+
+    def test_a_content_mention_is_allowed(self):
+        assert _run(_write("/ws/notes.md",
+                           content="see intermediate_files/research/describe/index/x.json")) == {}
+
+    def test_schema_change_hiding_an_index_write_denies(self):
+        assert _is_deny(_run({"tool_name": "Write", "params": {
+            "path": "/ws/intermediate_files/research/describe/index/a.json"}}))
+        assert _is_deny(_run({"tool_name": "Write", "params": {
+            "path": "C:\\ws\\intermediate_files\\research\\describe\\batch-1.json"}}))

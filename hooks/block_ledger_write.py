@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: block tool-writes to the enrichment/cleaning ledgers and to
-the pipeline's own records (see "The pipeline's records" below).
+"""PreToolUse hook: block tool-writes to the enrichment/cleaning ledgers, to
+the pipeline's own records (see "The pipeline's records" below) and to
+Describe's store (see "Describe's store").
 
 The ledgers drive the evidence tier: a cleaning-ledger record is what
 attests `EVIDENCE-EXISTENCE`, and an enrichment-ledger record
@@ -65,6 +66,14 @@ into `/` and `.` and `..` segments are resolved, case-insensitively. It has the
 same scope as the ledger rule: file tools only, `Bash` bypasses it, and a
 relative path that omits `intermediate_files/pipeline/` is not matched.
 
+**Describe's store.** The same gate denies native file-tool writes to
+`intermediate_files/research/describe/index/` (the content-addressed index of
+accepted descriptions: an entry there is a description the pipeline counts as
+done) and to the batch manifests `intermediate_files/research/describe/batch-<k>.json`
+(the evidence each describer reads, bound by hash). The describer writes
+`research/describe-<k>.out.json` and its report, which stay allowed. The match
+is on segments, as for the records, with the same scope.
+
 Reads tool input JSON from stdin (Claude Code hook protocol); exits 0 with
 hookSpecificOutput JSON on stdout.
 
@@ -78,8 +87,8 @@ parse failure).
 
 That deny-on-unparseable is proportionate only because of a WIRING DEPENDENCY,
 not an invariant of this file: `hooks.json` reaches this gate exclusively
-through `fast_gate.sh` with the `_ledger-` needle or the `pipeline` needle, so
-a payload that gets here at all already mentioned a ledger or the pipeline. If a future wiring change ever points a
+through `fast_gate.sh` with the `_ledger-`, `pipeline` or `describe` needle, so
+a payload that gets here at all already mentioned a ledger, the pipeline or Describe. If a future wiring change ever points a
 matcher straight at this script, every unparseable payload on that matcher
 becomes a hard deny -- keep the needle prefilter, or revisit this branch. A well-formed payload with no usable `file_path` is not a
 failure -- it is a non-candidate -- and is allowed; but if the raw stdin still
@@ -106,6 +115,22 @@ _RECORDS_ANYWHERE_RE = re.compile(
     r"intermediate_files(?:\\\\|\\|/)+pipeline(?:\\\\|\\|/)+"
     r"(?:records|state\.json|journal\.jsonl|barrier_writes\.json)",
     re.IGNORECASE,
+)
+
+# Raw-stdin backstop for Describe's store (separators may be JSON-escaped).
+_DESCRIBE_ANYWHERE_RE = re.compile(
+    r"intermediate_files(?:\\\\|\\|/)+research(?:\\\\|\\|/)+describe(?:\\\\|\\|/)+"
+    r"(?:index|batch-[^\"'\\/\s]*\.json)",
+    re.IGNORECASE,
+)
+
+_DESCRIBE_REASON = (
+    "PhilLit: refusing to write {name} through a file tool. Describe's index "
+    "(intermediate_files/research/describe/index/) and its batch manifests "
+    "(intermediate_files/research/describe/batch-<k>.json) are written only by "
+    "the review pipeline: an index entry is a description the pipeline counts "
+    "as done, and a manifest is the evidence a describer reads. The describer "
+    "writes only its output file and its report."
 )
 
 _RECORDS_REASON = (
@@ -192,6 +217,29 @@ def is_pipeline_record_path(file_path) -> bool:
     return False
 
 
+def is_describe_store_path(file_path) -> bool:
+    """True when file_path is Describe's index or one of its batch manifests.
+
+    That is `intermediate_files/research/describe/index` and anything below
+    it, and a file `intermediate_files/research/describe/batch-<k>.json`.
+    Normalized as in `is_pipeline_record_path` (separators, `.`/`..`, case).
+    The describer's own `research/describe-<k>.out.json` is not matched.
+    """
+    if not isinstance(file_path, str) or not file_path.strip():
+        return False
+    normalized = posixpath.normpath(file_path.replace("\\", "/"))
+    parts = [p for p in normalized.lower().split("/") if p]
+    for i in range(len(parts) - 3):
+        if parts[i:i + 3] != ["intermediate_files", "research", "describe"]:
+            continue
+        rest = parts[i + 3:]
+        if rest[0] == "index":
+            return True
+        if len(rest) == 1 and rest[0].startswith("batch-") and rest[0].endswith(".json"):
+            return True
+    return False
+
+
 def main() -> None:
     raw = sys.stdin.read()
     try:
@@ -213,7 +261,8 @@ def main() -> None:
         # before allowing. A genuine file write always carries a file_path and
         # never reaches this branch, so a document merely *mentioning* a
         # ledger filename is unaffected.
-        if _LEDGER_ANYWHERE_RE.search(raw) or _RECORDS_ANYWHERE_RE.search(raw):
+        if (_LEDGER_ANYWHERE_RE.search(raw) or _RECORDS_ANYWHERE_RE.search(raw)
+                or _DESCRIBE_ANYWHERE_RE.search(raw)):
             _deny(_UNEVALUABLE_REASON)
         else:
             json.dump({}, sys.stdout)
@@ -225,6 +274,10 @@ def main() -> None:
         ))
     elif is_pipeline_record_path(file_path):
         _deny(_RECORDS_REASON.format(
+            name=posixpath.basename(str(file_path).replace("\\", "/").rstrip("/"))
+        ))
+    elif is_describe_store_path(file_path):
+        _deny(_DESCRIBE_REASON.format(
             name=posixpath.basename(str(file_path).replace("\\", "/").rstrip("/"))
         ))
     else:

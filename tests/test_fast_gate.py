@@ -185,13 +185,26 @@ def _real_ledger_gate(tmp_path):
                   "HOME": str(tmp_path)}
 
 
-def _pipeline_needles():
-    """The needle hooks.json wires for the records gate, read from the file so
-    the two cannot drift apart."""
+def _gate_needles():
+    """The needles hooks.json wires for block_ledger_write.py, read from the
+    file so the two cannot drift apart."""
     hooks = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     return {re.search(r'fast_gate\.sh" (\S+) hooks/block_ledger_write\.py', h["command"]).group(1)
             for entry in hooks["hooks"]["PreToolUse"] for h in entry["hooks"]
-            if "block_ledger_write.py" in h["command"]} - {"_ledger-"}
+            if "block_ledger_write.py" in h["command"]}
+
+
+def _pipeline_needles():
+    """The needle for the records gate: the one that the records folder's
+    path contains."""
+    return {n for n in _gate_needles() - {"_ledger-"}
+            if n.lower() in "intermediate_files/pipeline/records"}
+
+
+def _needles_reaching(path: str) -> set:
+    """The wired needles a path's own text contains (case-insensitively, as
+    fast_gate.sh matches)."""
+    return {n for n in _gate_needles() if n.lower() in path.lower()}
 
 
 def test_pipeline_needle_reaches_the_real_gate_end_to_end(tmp_path):
@@ -238,6 +251,33 @@ def test_pipeline_needle_matches_case_insensitively_and_with_windows_paths(tmp_p
                       stdin=json.dumps({"tool_input": {"file_path": path}}))
         assert result.returncode == 0, result.stderr
         assert "ARGS=run --locked" in result.stdout, path
+
+
+def test_describe_store_paths_reach_the_real_gate_end_to_end(tmp_path):
+    # Every path the gate protects under research/describe/ carries a wired
+    # needle (Windows and mixed-case spellings too), and the gate behind it
+    # denies the store and allows the describer's own output file.
+    root, env = _real_ledger_gate(tmp_path)
+
+    def call(path, content=""):
+        payload = json.dumps({"tool_name": "Write",
+                              "tool_input": {"file_path": path, "content": content}})
+        needles = _needles_reaching(payload)
+        assert needles, path
+        outs = set()
+        for needle in needles:
+            out = _run(root, [needle, "hooks/block_ledger_write.py"], env, stdin=payload)
+            assert out.returncode == 0, out.stderr
+            outs.add(out.stdout.strip())
+        assert len(outs) == 1, outs
+        return outs.pop()
+
+    base = "/ws/reviews/x/intermediate_files/research/describe/"
+    for path in (base + "index/" + "a" * 64 + ".json", base + "batch-1.json",
+                 "C:\\ws\\x\\intermediate_files\\research\\describe\\index\\a.json",
+                 "/WS/X/Intermediate_Files/RESEARCH/Describe/Batch-2.json"):
+        assert '"permissionDecision": "deny"' in call(path), path
+    assert call("/ws/reviews/x/intermediate_files/research/describe-1.out.json") == "{}"
 
 
 def test_propagates_uv_failure_for_fail_open_fallback(tmp_path):

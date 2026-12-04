@@ -101,7 +101,7 @@ With `Bash` in the allow list, safety comes from four layers:
 1. **Deny rules**: `sudo`, `dd`, `mkfs` are blocked unconditionally, as are file-tool writes to the evidence-tier ledgers
 2. **Ask rules**: `rm`, `rmdir` still require approval
 3. **Scoped writes**: file-editing tools are only auto-approved in `reviews/` and in the local work folder `~/.local/state/phillit/reviews/` (via `Edit(reviews/**)` and `Edit(~/.local/state/phillit/reviews/**)`)
-4. **Hook gates**: the PreToolUse/PostToolUse gates in the table below, which ship with the plugin and so apply even where no permission rules were merged — `.bib` validation and write-protection for the ledgers and the pipeline's records
+4. **Hook gates**: the PreToolUse/PostToolUse gates in the table below, which ship with the plugin and so apply even where no permission rules were merged — `.bib` validation and write-protection for the ledgers, the pipeline's records and Describe's store
 
 Note what none of these reach: `Bash` is deliberately unenumerated, so anything a shell command does is outside all four layers. That is a considered trade (see "Why `Bash`" above), not an oversight, and it is why the ledger controls are described as incidence reduction rather than as a boundary.
 
@@ -116,8 +116,9 @@ Beyond permissions, `hooks/hooks.json` configures hooks that run automatically (
 | PreToolUse (`Bash`) | Before any Bash tool call | `block_background_bash.py` (via `fast_gate.sh`, needle `run_in_background`, then `phillit-run`) | Block `run_in_background` in subagents |
 | PreToolUse (`Write`) | Before any Write tool call | `block_ledger_write.py` (via `fast_gate.sh`, needle `_ledger-`, then `phillit-run`) | Refuse tool-writes to `enrichment_ledger-*.json` / `cleaning_ledger-*.json` — the evidence-tier attestation authority |
 | PreToolUse (`Write`) | Before any Write tool call | `block_ledger_write.py` (same script; `fast_gate.sh` needle `pipeline`) | Refuse tool-writes to the pipeline's `records/`, `state.json` and `journal.jsonl` under `intermediate_files/pipeline/` — a record is what marks a unit as finished. Agents write only `reports/`, `plan.json` and `outline.json` there, which stay allowed |
-| PreToolUse (`Edit`) | Before any Edit tool call | `block_ledger_write.py` (same wiring) | Same two guards (each with its own `hooks.json` entry and needle) for the Edit-tool spelling; blocking needs PreToolUse, so this cannot live in the PostToolUse `Edit` row below |
-| PreToolUse (`NotebookEdit`) | Before any NotebookEdit tool call | `block_ledger_write.py` (same wiring) | Same two guards for the third file-editing tool — the deny rules are written `Edit(...)`, which Claude Code applies to the whole Write/Edit/NotebookEdit family, but a hook matcher names one tool and so needs its own row |
+| PreToolUse (`Write`) | Before any Write tool call | `block_ledger_write.py` (same script; `fast_gate.sh` needle `describe`) | Refuse tool-writes to Describe's index `intermediate_files/research/describe/index/` and its batch manifests `intermediate_files/research/describe/batch-<k>.json` — an index entry is a description the pipeline counts as done. The describer writes only `research/describe-<k>.out.json` and its report, which stay allowed |
+| PreToolUse (`Edit`) | Before any Edit tool call | `block_ledger_write.py` (same wiring) | Same three guards (each with its own `hooks.json` entry and needle) for the Edit-tool spelling; blocking needs PreToolUse, so this cannot live in the PostToolUse `Edit` row below |
+| PreToolUse (`NotebookEdit`) | Before any NotebookEdit tool call | `block_ledger_write.py` (same wiring) | Same three guards for the third file-editing tool — the deny rules are written `Edit(...)`, which Claude Code applies to the whole Write/Edit/NotebookEdit family, but a hook matcher names one tool and so needs its own row |
 | PostToolUse (`Edit`) | After any Edit tool call | `validate_bib_write.py` (via `fast_gate.sh`, needle `.bib`, then `phillit-run`) | Validate `.bib` files after edits (block with reasons) |
 
 ## Agent-Specific Configuration
