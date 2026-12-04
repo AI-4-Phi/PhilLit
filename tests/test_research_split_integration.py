@@ -724,9 +724,13 @@ def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
     assert parsed["key_remaps"] == [(key_b, key_a)]
     assert key_b not in merged and merged[key_a]["note"] == note_a
     assert all(note_b != f.get("note") for f in merged.values())
-    # The Outline boundary (ruling R7b): the planner is not shown the loser's
-    # key. Its survivor is held by one bib only, so the link is dropped.
-    assert st.outline_links(ctx)["works"] == []
+    # The Outline boundary (rulings R7b, R8d): the planner is not shown the
+    # loser's key. Build's survivor key_a is held by both domains (domain 2
+    # under the loser's key), so it is the link.
+    (item,) = st.outline_links(ctx)["works"]
+    assert (item["key"], item["domains"]) == (key_a, [1, 2])
+    assert item["files"] == [{"domain": 1, "key": key_a}, {"domain": 1, "key": key_b},
+                             {"domain": 2, "key": key_b}]
 
 
 def test_noller_pair_reaches_build_as_two_entries(tmp_path, monkeypatch):

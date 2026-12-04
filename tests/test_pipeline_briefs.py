@@ -622,6 +622,14 @@ def test_shared_works_block():
         "literature-domain-2.bib.\n"
         "- `zed2001b`: Zed (2001), Second {Title}. In literature-domain-1.bib, "
         "literature-domain-3.bib.")
+    # A file that holds the work under another key says so; missing display
+    # values fall back.
+    text2 = pb.shared_works_block({"works": [
+        {"key": "s", "title": "", "first_author": "", "year": "", "domains": [1, 2, 3],
+         "files": [{"domain": 1, "key": "s"}, {"domain": 2, "key": "l"},
+                   {"domain": 2, "key": "m"}, {"domain": 3, "key": "s"}]}]})
+    assert text2 == ("- `s`: unknown author (n.d.), untitled. In literature-domain-1.bib, "
+                     "literature-domain-2.bib (as `l`, `m`), literature-domain-3.bib.")
     # Key order, not input order: the brief's bytes stay put.
     links["works"].reverse()
     assert pb.shared_works_block(links) == text

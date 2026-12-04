@@ -739,12 +739,17 @@ def _links_file(w, *items):
         for k, d in items]})
 
 
+def _item(got, key):
+    return next(w for w in got["works"] if w["key"] == key)
+
+
 def test_outline_links_drop_a_build_remap_and_a_refusal(workdir):
     ctx = _ctx(workdir)
-    # Remap: `luckb` loses its DOI in both bibs and Build's title pass joins
-    # it to `lucka` (a link too). `solo` is remapped onto `target`, which is
-    # in one bib only (no link). `same` names two works (a refusal). `ghost`
-    # is in no bib.
+    # `lucka`/`luckb` lose their DOIs and Build's title pass joins them; the
+    # survivor `lucka` is held by both domains. `solo` is remapped onto
+    # `target`, held in domain 2 only before, and becomes a link. `same`
+    # names two works (a refusal): dropped, and so is the key it was split
+    # into. `ghost` is in no bib, so it cannot appear.
     jones = ("Jones, Bob", "2010")
     bib1 = _bib_text(("lucka", "Luck and Agency", *jones, "10.1/a"),
                      ("luckb", "Luck and Agency", *jones, None),
@@ -759,29 +764,54 @@ def test_outline_links_drop_a_build_remap_and_a_refusal(workdir):
                      ("target", "Solo Title", "Ro, Cy", "2005", "10.1/t",
                       {"abstract": "An abstract that makes it the survivor."}))
     _dry_bibs(workdir, bib1, bib2)
-    _links_file(workdir, ("lucka", [1, 2]), ("luckb", [1, 2]), ("same", [1, 2]),
-                ("keep", [1, 2]), ("solo", [1, 2]), ("ghost", [1, 2]))
+    _links_file(workdir, ("lucka", [1, 2]), ("same", [1, 2]), ("ghost", [1, 2]))
     got = st.outline_links(ctx)
-    assert [w["key"] for w in got["works"]] == ["keep", "lucka"]
+    assert [w["key"] for w in got["works"]] == ["keep", "lucka", "target"]
     assert got["version"] == 1
+    assert _item(got, "lucka")["domains"] == [1, 2]
+    assert _item(got, "target")["domains"] == [1, 2]
+    assert _item(got, "target")["files"] == [{"domain": 1, "key": "solo"},
+                                             {"domain": 2, "key": "solo"},
+                                             {"domain": 2, "key": "target"}]
+    assert _item(got, "keep") == {"key": "keep", "title": "Kept Alone", "first_author": "Ng",
+                                  "year": "2002", "domains": [1, 2],
+                                  "files": [{"domain": 1, "key": "keep"},
+                                            {"domain": 2, "key": "keep"}]}
     # The file itself is untouched.
-    assert len(json.loads((workdir / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]) == 6
+    assert len(json.loads((workdir / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]) == 3
 
 
-def test_outline_links_replace_a_remapped_key_by_its_linked_survivor(workdir):
+def test_outline_links_follow_the_survivor_not_the_old_links(workdir):
     ctx = _ctx(workdir)
     jones = ("Jones, Bob", "2010")
     _dry_bibs(workdir,
               _bib_text(("lucka", "Luck and Agency", *jones, "10.1/a"),
                         ("luckb", "Luck and Agency", *jones, None)),
               _bib_text(("luckb", "Luck and Agency", *jones, None)))
-    # luckb (in both bibs) is joined to lucka (in domain 1): lucka is no link,
-    # so luckb is dropped; with lucka a link as well the two collapse.
-    _links_file(workdir, ("luckb", [1, 2]))
-    assert st.outline_links(ctx)["works"] == []
-    _links_file(workdir, ("lucka", [1, 3]), ("luckb", [1, 2]))
+    # Whatever links.json said (here: the loser alone, or nothing), the
+    # survivor is held by both domains, one of them under the loser's key.
+    for old in (("luckb", [1, 2]),), ():
+        _links_file(workdir, *old)
+        (item,) = st.outline_links(ctx)["works"]
+        assert item["key"] == "lucka" and item["domains"] == [1, 2]
+        assert item["files"] == [{"domain": 1, "key": "lucka"}, {"domain": 1, "key": "luckb"},
+                                 {"domain": 2, "key": "luckb"}]
+    assert "literature-domain-2.bib (as `luckb`)" in pb.shared_works_block(
+        st.outline_links(ctx))
+
+
+def test_outline_links_two_single_domain_keys_merge_into_a_new_link(workdir):
+    ctx = _ctx(workdir)
+    _links_file(workdir)
+    _dry_bibs(workdir, _bib_text(("ka", "Same Work", "Jones, Bob", "2010", None)),
+              _bib_text(("kb", "Same Work", "Jones, Bob", "2010", None,
+                         {"abstract": "The survivor has an abstract."})))
     (item,) = st.outline_links(ctx)["works"]
-    assert item["key"] == "lucka" and item["domains"] == [1, 2, 3]
+    assert item["key"] == "kb" and item["domains"] == [1, 2]
+    assert item["files"] == [{"domain": 1, "key": "ka"}, {"domain": 2, "key": "kb"}]
+    assert (item["title"], item["first_author"], item["year"]) == ("Same Work", "Jones", "2010")
+    assert pb.shared_works_block({"works": [item]}).endswith(
+        "In literature-domain-1.bib (as `ka`), literature-domain-2.bib.")
 
 
 def test_outline_links_without_a_links_file_raises(workdir):

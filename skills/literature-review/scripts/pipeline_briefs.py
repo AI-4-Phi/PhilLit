@@ -172,13 +172,22 @@ def shared_works_block(links: dict) -> str:
     """The works two or more domains' bibliographies hold, for the outline
     planner: one line per work in key order (the brief changes with its
     bytes, so the order is fixed): citekey, first author, year, title and the
-    bibliography files that hold it. A sentence when there are none."""
+    bibliography files that hold it. A file that holds the work under another
+    key (``outline_links``' ``files``) says which: ``literature-domain-2.bib
+    (as `L`)``. A sentence when there are none."""
     works = [w for w in (links or {}).get("works") or [] if isinstance(w, dict)]
     if not works:
         return "No work is held by more than one domain's bibliography."
     lines = []
     for w in sorted(works, key=lambda w: (str(w.get("key")).lower(), str(w.get("key")))):
-        files = ", ".join(f"literature-domain-{n}.bib" for n in sorted(w.get("domains") or []))
+        as_keys: dict[int, list[str]] = {}
+        for f in w.get("files") or []:
+            if isinstance(f, dict) and f.get("key") != w["key"]:
+                as_keys.setdefault(f.get("domain"), []).append(f"`{f.get('key')}`")
+        files = ", ".join(
+            f"literature-domain-{n}.bib"
+            + (f" (as {', '.join(sorted(as_keys[n]))})" if n in as_keys else "")
+            for n in sorted(w.get("domains") or []))
         lines.append(f"- `{w['key']}`: {w.get('first_author') or 'unknown author'} "
                      f"({w.get('year') or 'n.d.'}), {w.get('title') or 'untitled'}. "
                      f"In {files}.")

@@ -828,7 +828,10 @@ def links_current(ctx: Ctx, n_domains: int, *,
     today's. ``current``: see ``_bib_blockers``."""
     if _bib_blockers(ctx, n_domains, current) or not ctx.store.is_current("links"):
         return False
-    res = (ctx.store.read_record("links") or {}).get("result") or {}
+    try:
+        res = (ctx.store.read_record("links") or {}).get("result") or {}
+    except StoreError:
+        return False
     digests = generation_digests(ctx, range(1, n_domains + 1))
     return (digests is not None and res.get("step_status") == "ok"
             and res.get("bib_digest") == digests["bib_digest"]
@@ -870,15 +873,21 @@ def step_links(ctx: Ctx, n_domains: int, *,
         works = (_read_json_dict(w / rm.WORKS_REL) or {}).get("works")
         if not isinstance(works, list):
             return crashed(f"links failed: {rm.WORKS_REL} is not a works file")
-        records, finals, display = [], {}, {}
+        records, finals, display, bib_fields_of = [], {}, {}, {}
         for n in domains:
             rec = ctx.store.read_record(f"bib-{n}") or {}
             records.append(rec)
             finals[n] = sorted(set(rec["result"]["final_keys"].values()))
-            entries = {e["key"]: e["fields"] for e in read_bib_entries(w / rb.bib_rel(n))}
+            bib_fields_of[n] = {e["key"]: e["fields"]
+                                for e in read_bib_entries(w / rb.bib_rel(n))}
+        count: dict[str, int] = {}
+        for keys in finals.values():
+            for key in keys:
+                count[key] = count.get(key, 0) + 1
+        for n in domains:           # display values only for the keys held twice
             for key in finals[n]:
-                if key not in display:
-                    display[key] = rm.display_of(entries[key])
+                if count[key] > 1 and key not in display:
+                    display[key] = rm.display_of(bib_fields_of[n][key])
         obj = rm.links(works, finals, display)
         digests = generation_digests(ctx, domains)
         if digests is None:
@@ -897,21 +906,28 @@ def step_links(ctx: Ctx, n_domains: int, *,
 
 
 def outline_links(ctx: Ctx) -> dict:
-    """The links the Outline planner is shown: ``research/links.json``
-    reconciled with what Build will do to the domain bibs. Build's dedupe
-    (``dedupe_bib.dedupe_entries``) runs dry over the same files in the same
-    order and under the same source names as ``step_build``, with no evidence
-    report (the re-stamp comes after every merge, so it decides none), and:
+    """The links the Outline planner is shown: what Build will make of the
+    domain bibs (ruling R8d). Build's dedupe (``dedupe_bib.dedupe_entries``)
+    runs dry over the same files in the same order and under the same source
+    names as ``step_build``, with no evidence report (the re-stamp comes
+    after every merge, so it decides none). Each survivor S is listed when
+    two or more domains hold it: a holder is every domain whose
+    ``literature-domain-<n>.bib`` holds any key whose survivor is S. That
+    includes a survivor that joined two keys each held in one domain, and
+    leaves out a work Merge shared that Build leaves in one domain. So the
+    result reports Build's truth, not ``links.json``'s.
 
-    * a link whose key dedupe REFUSED to merge (it names two works) is
-      dropped, and so is one that is in no bib;
-    * a link dedupe REMAPS (a DOI or title merge; chains followed) is
-      replaced by its survivor: when the survivor is a link too the two
-      collapse into one entry (the domains of both), otherwise the link is
-      dropped.
+    An item is ``{"key": S, "title", "first_author", "year", "domains":
+    [n, ...], "files": [{"domain", "key"}, ...]}``: the display values come
+    from the merged survivor text, and ``files`` names, per file, the key
+    that file holds (it differs from S in a file that holds a remapped
+    key). A key that dedupe REFUSED to merge (it names two works) is dropped
+    whole, with the copy it was split from: the planner cannot cite it
+    without naming the wrong work. Chains of remaps are followed by dedupe's
+    own ``survivor_of``.
 
-    Raises ValueError when ``links.json`` is missing or malformed. Returns
-    the links object (same shape as the file), sorted by key."""
+    ``links.json`` must exist (the links step ran) and is otherwise not read.
+    Raises ValueError when it is missing or malformed. Sorted by key."""
     rm = _research_merge(ctx)
     w = ctx.workdir
     data = _read_json_dict(w / rm.LINKS_REL)
@@ -924,18 +940,27 @@ def outline_links(ctx: Ctx) -> dict:
         return None
 
     outcome = dedupe_bib.dedupe_entries(chunks, out=silent, err=silent)
-    present = {key for _source, key in outcome.survivor_of}
-    refused = {ident[1] for ident, _new in outcome.refused}
-    remaps = list(outcome.remaps.items())
-    by_key = {item["key"]: item for item in data["works"]}
-    kept = {k for k in by_key if k in present and k not in refused}
-    domains: dict[str, set] = {k: set(by_key[k]["domains"]) for k in kept}
-    for key in sorted(kept):
-        survivor = _final_key(key, remaps)
-        if survivor != key and survivor in kept:
-            domains[survivor].update(by_key[key]["domains"])
-    out = [{**by_key[k], "domains": sorted(domains[k])} for k in sorted(kept)
-           if _final_key(k, remaps) == k]
+    seen_key = {ident: key for key, ident in outcome.origin.items()}
+    # A refusal means one key names two works: citing it names the wrong one
+    # for some domain, so the whole key goes, and the key the second work
+    # was re-keyed to (which no bib file holds).
+    refused = {ident[1] for ident, _new in outcome.refused} | {
+        new for _ident, new in outcome.refused}
+    held: dict[tuple, set] = {}
+    for (source, key), survivor in outcome.survivor_of.items():
+        m = _DOMAIN_BIB_RE.match(source)
+        if m:
+            held.setdefault(survivor, set()).add((int(m.group(1)), key))
+    rm_display = rm.display_of
+    out = []
+    for survivor, files in held.items():
+        key = seen_key.get(survivor)
+        domains = sorted({n for n, _k in files})
+        if key is None or key in refused or len(domains) < 2:
+            continue
+        shown = rm_display(parse_entry_fields(outcome.seen[key]))
+        out.append({"key": key, **shown, "domains": domains,
+                    "files": [{"domain": n, "key": k} for n, k in sorted(files)]})
     out.sort(key=lambda item: (item["key"].lower(), item["key"]))
     return {"version": data.get("version", rm.LINKS_VERSION), "works": out}
 
