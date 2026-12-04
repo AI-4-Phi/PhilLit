@@ -4,7 +4,7 @@ title: 'Workflow milestone 2: split research into Find, Merge, Verify, Annotate'
 status: In Progress
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-12-04T09:38:33Z'
+updated_date: '2026-12-04T15:05:15Z'
 labels:
   - agents
   - test-run
@@ -33,4 +33,11 @@ Part 1 (Find, Verify, Annotate, bib per domain) is merged into main as 0.7.0. Ne
 2026-12-04: Part 2 plan drafted at docs/known-issues/pl43-research-split/plan-part2.md (local). Johannes ruled: colliding keys get the identity suffix; kept conflicts keep today's DOI rule; a failed describe batch blocks.
 
 2026-12-04: Johannes approved plan v2.1 (docs/known-issues/pl43-research-split/plan-part2.md, local), subagent-driven build on branch pl43-part2.
+
+Part 2 release hand-over for phillit-service (tell the service at the re-pin; the service's own board owns the port):
+- Build: `[DEDUPE-KEY-REFUSED]` stdout line, Build result field `key_refused`, Check finding source `key`, `evaluate_blocking(cited=...)`.
+- Worker: journal event `yield why="phase"`, an extra `next` call at Evidence and Check.
+- Research: steps `merge` and `links`; files `research/works.json`, `works-N.json`, `links.json`, `research/describe/` (batches, index), `describe-<k>.out.json`; the new agent `literature-describer` with unit label `Describe works: batch {k}`; annotations v2; action `protocol: 2`; `retire_pre_merge_units` migration; VERIFY_VERSION 19, BIB_VERSION 3, DESCRIBE_CONTRACT 2.
+- PL-70: sidecar `json/source_ids-domain-N.json`, enrichment flag `--source-ids`, ledger key `id_lookup`, evidence report key `id_route`, outcome `id_names_another_work`.
+- Hooks: block_ledger_write protects the describe index and manifests.
 <!-- SECTION:NOTES:END -->
