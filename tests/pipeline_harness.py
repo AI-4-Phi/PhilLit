@@ -378,7 +378,10 @@ class FakeSteps:
             outs += [f"literature-domain-{n}.bib",
                      f"{JSON_DIR}/cleaning_ledger-literature-domain-{n}.json"]
         write_json(w / st.EVIDENCE_REPORT_PATH, {"status": "complete"})
-        ctx.store.write_record("barrier", inputs={}, outputs=ps.manifest(w, outs),
+        # The id route's inputs, as the real step binds them (PL-70).
+        ctx.store.write_record("barrier",
+                               inputs=ps.manifest(w, st.barrier_id_inputs(ctx, a["n_domains"])),
+                               outputs=ps.manifest(w, outs),
                                result={"step_status": "ok", "blocking": []})
         return _ok()
 

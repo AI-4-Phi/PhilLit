@@ -211,7 +211,8 @@ def _heal_splice_is_well_formed(chunk: str) -> bool:
     return True
 
 
-def _heal_abstract(fields: dict, ledger_entry: dict, debug: bool = False):
+def _heal_abstract(fields: dict, ledger_entry: dict, debug: bool = False,
+                   ids: dict | None = None, id_only: bool = False):
     """Restore an attested abstract after a post-attestation mutation.
 
     A/B root cause 2 (2026-07-25, domain 5): a researcher re-emitted its
@@ -227,6 +228,12 @@ def _heal_abstract(fields: dict, ledger_entry: dict, debug: bool = False):
     stub below assumes resolve_abstract_for_entry reads only
     entry['fields'] (true today) -- if it ever reads key/raw, resolution
     degrades to a failed heal, never a crash.
+
+    `id_only` (PL-70; the caller's `_id_only`: a DOI-less entry with a
+    verified id, or whose abstract came by id): the heal fetches by `ids`
+    alone, live and identity-checked (`eb.abstract_by_id_live`), and with
+    no `ids` (the id route disabled) it does not heal. Never the title
+    chain: the id route exists to avoid it.
     """
     if not isinstance(ledger_entry, dict):
         return None
@@ -236,7 +243,17 @@ def _heal_abstract(fields: dict, ledger_entry: dict, debug: bool = False):
         return None
     entry = {"key": "", "fields": fields, "raw": ""}
     try:
-        if source == "ndpr":
+        if id_only:
+            if not ids:
+                return None
+            fetched = eb.abstract_by_id_live(
+                fields, ids,
+                os.environ.get("S2_API_KEY", ""),
+                os.environ.get("OPENALEX_EMAIL", ""),
+                os.environ.get("CORE_API_KEY", ""),
+                debug,
+            )
+        elif source == "ndpr":
             fetched, _ = eb.resolve_ndpr_abstract(
                 fields.get("title", ""), eb.get_ndpr_surname(entry), debug)
         else:
@@ -454,7 +471,8 @@ class _CorroborationBudget:
             self.consecutive_errors += 1
             if self.consecutive_errors >= self.max_consecutive_errors:
                 self.stopped = True
-        elif outcome in (eb.CORROBORATED, eb.MISMATCH, eb.SOURCE_EMPTY):
+        elif outcome in (eb.CORROBORATED, eb.MISMATCH, eb.SOURCE_EMPTY,
+                         eb.ID_NAMES_ANOTHER_WORK):
             self.consecutive_errors = 0
 
 
@@ -482,8 +500,15 @@ def _heal_bucket(source: str, outcome: str, reason: str | None = None) -> dict:
     return bucket
 
 
-def _claimed_source_unprobeable(fields: dict, claimed: str) -> bool:
+def _claimed_source_unprobeable(fields: dict, claimed: str,
+                                ids: dict | None = None) -> bool:
     """Can the claimed abstract source be asked about THIS entry, here?
+
+    With `ids` (PL-70: a DOI-less entry's verified id; see `_id_route`)
+    the only question is whether that id can be asked: the claim must be
+    the id's source (enrichment writes exactly that), and a CORE id needs
+    a key (`get_abstract.probe_by_id` sends no keyless request). Without
+    `ids`, the shapes below.
 
     Every shape where the answer is a flat no, each read off
     `_probe_candidate`'s own preconditions rather than guessed at:
@@ -534,6 +559,9 @@ def _claimed_source_unprobeable(fields: dict, claimed: str) -> bool:
     zero-network SOURCE_EMPTY resets the consecutive-transport streak,
     hiding a live outage) outweighs a rare fallback corroboration.
     """
+    if ids is not None:
+        return (claimed != ids.get("source")
+                or (claimed == "core" and not os.environ.get("CORE_API_KEY", "")))
     if claimed == "core":
         return (not os.environ.get("CORE_API_KEY", "")
                 or not (eb.get_doi({"fields": fields})
@@ -561,7 +589,8 @@ def _corroboration_fields(fields: dict, att) -> dict:
 
 
 def _corroborate_candidate(fields: dict, budget: "_CorroborationBudget",
-                           debug: bool = False) -> dict:
+                           debug: bool = False, ids: dict | None = None,
+                           id_only: bool = False) -> dict:
     """One candidate's corroboration bucket, as the report records it.
 
     Ledger equality only makes an entry a CANDIDATE: the ledger
@@ -588,15 +617,26 @@ def _corroborate_candidate(fields: dict, budget: "_CorroborationBudget",
     skipped for a reason of its own is labelled with that reason rather
     than with the budget's. The usability screen runs on a CORROBORATED
     answer only (see ABSTRACT_UNUSABLE for why not before the fetch).
+
+    `id_only` (PL-70, `_id_only`): the entry is corroborated by its
+    verified database id `ids` and nothing else -- with the id route
+    disabled for it (`ids` None) it is PROBE_UNAVAILABLE with a `reason`,
+    never a title search. The bucket then names the id (`by_id`).
     """
     claimed = (fields.get("abstract_source") or "").strip().lower()
+    extra = {}
+    if id_only:
+        if ids is None:
+            return {"outcome": PROBE_UNAVAILABLE, "source": claimed,
+                    "claimed": claimed, "reason": "id route disabled"}
+        extra = {"by_id": f"{ids['source']}:{ids['id']}"}
     if (claimed not in se.ATTESTED_ABSTRACT_SOURCES
-            or _claimed_source_unprobeable(fields, claimed)):
+            or _claimed_source_unprobeable(fields, claimed, ids if id_only else None)):
         return {"outcome": PROBE_UNAVAILABLE, "source": claimed,
-                "claimed": claimed}
+                "claimed": claimed, **extra}
     if not budget.allows_probe():
         return {"outcome": CORROBORATION_DEADLINE, "source": claimed,
-                "claimed": claimed}
+                "claimed": claimed, **extra}
     try:
         outcome, matched = eb.corroborate_abstract(
             fields,
@@ -606,18 +646,87 @@ def _corroborate_candidate(fields: dict, budget: "_CorroborationBudget",
             debug,
             health=budget.sources,
             stop_at=budget.deadline(),
+            **({"ids": ids} if id_only else {}),
         )
     except Exception:
         budget.record(PROBE_ERROR)
-        return {"outcome": PROBE_ERROR, "source": claimed, "claimed": claimed}
+        return {"outcome": PROBE_ERROR, "source": claimed, "claimed": claimed, **extra}
     budget.record(outcome)
     if outcome == eb.CORROBORATED:
         reason = au.unusable_reason(fields.get("abstract") or "", fields)
         if reason is not None:
             return {"outcome": ABSTRACT_UNUSABLE, "reason": reason,
-                    "source": matched or claimed, "claimed": claimed}
+                    "source": matched or claimed, "claimed": claimed, **extra}
     return {"outcome": outcome, "source": matched or claimed,
-            "claimed": claimed}
+            "claimed": claimed, **extra}
+
+
+def _id_route(review_dir: Path, domains: dict) -> tuple[dict, dict]:
+    """The verified database ids the id route may use (PL-70), per domain:
+    `({i: {citekey: {"source", "id"}}}, report)`.
+
+    The expected ids are recomputed from Merge's `works.json`
+    (`research_bib.expected_ids`, by the works' keys, which the bib step
+    writes verbatim); domain i's sidecar (`research_bib.source_ids_rel`,
+    read by `bib_build.read_source_ids`) must list a key with exactly that
+    id for it to be used. A sidecar that disagrees on a key (stale: written
+    under another works.json), a key works.json has no single id for (two
+    works fold to it), an unreadable or malformed works.json or sidecar:
+    the id route is off for those keys, and `report` says why. Never
+    raises. Neither file present (a review before PL-70) gives no ids and
+    a quiet report: today's checks, nothing degraded."""
+    ids: dict = {i: {} for i in domains}
+    report: dict = {"works": "missing"}
+    try:
+        import bib_build
+        import research_bib as rbib
+        from research_merge import WORKS_REL
+    except Exception as e:  # noqa: BLE001 - an import that fails is no id route
+        report["works"] = f"unavailable: {type(e).__name__}"
+        return ids, report
+    expected = None
+    works_path = review_dir / WORKS_REL
+    if works_path.exists():
+        try:
+            expected = rbib.expected_ids(json.loads(works_path.read_text(encoding="utf-8")))
+            report["works"] = "ok"
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            report["works"] = f"malformed: {type(e).__name__}"
+    for i, d in domains.items():
+        dom: dict = {"sidecar": "missing", "ids": 0, "disabled": {}}
+        path = review_dir / rbib.source_ids_rel(i)
+        side = {}
+        if path.exists():
+            try:
+                side = bib_build.read_source_ids(path)
+                dom["sidecar"] = "present"
+            except ValueError as e:
+                dom["sidecar"] = "malformed"
+                dom["reason"] = str(e)
+        for key, rec in sorted(side.items()):
+            if expected is None:
+                dom["disabled"][key] = "works.json is missing or unreadable"
+            elif key not in expected:
+                dom["disabled"][key] = "works.json has no single id for this key"
+            elif expected[key] != rec:
+                dom["disabled"][key] = "the sidecar disagrees with works.json"
+            else:
+                ids[i][key] = rec
+        dom["ids"] = len(ids[i])
+        report[d["bib_name"]] = dom
+    return ids, report
+
+
+def _id_only(fields: dict, ledger_entry, ids: dict | None) -> bool:
+    """Is this entry checked by its verified id and nothing else? Yes when
+    it has no DOI of its own (`eb.get_doi`, enrichment's `source_id_for`
+    rule) and either the id route offers it an id or its abstract came by
+    id (the enrichment ledger's `id_lookup`). The ledger only ever narrows
+    the routes here, never supplies the id."""
+    if eb.get_doi({"fields": fields}):
+        return False
+    return ids is not None or (isinstance(ledger_entry, dict)
+                               and isinstance(ledger_entry.get("id_lookup"), dict))
 
 
 def _corroboration_summary(report: dict) -> dict:
@@ -633,7 +742,8 @@ def _corroboration_summary(report: dict) -> dict:
     must not have to guess which keys a given run will print.
     """
     counts = {k: 0 for k in (eb.CORROBORATED, eb.MISMATCH, eb.SOURCE_EMPTY,
-                             eb.TRANSPORT_FAILED, PROBE_UNAVAILABLE,
+                             eb.TRANSPORT_FAILED, eb.ID_NAMES_ANOTHER_WORK,
+                             PROBE_UNAVAILABLE,
                              ABSTRACT_UNUSABLE, PROBE_ERROR,
                              CORROBORATION_DEADLINE)}
     counts["other"] = 0
@@ -1279,6 +1389,9 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
         # reaches EVIDENCE-ABSTRACT has a `corroborated` bucket here; every
         # other outcome is a visible, re-derivable demotion.
         "abstract_corroboration": {},
+        # PL-70: which DOI-less entries may be checked by their verified
+        # database id, and why any listed id is not used (`_id_route`).
+        "id_route": {},
     }
     degraded = False
     degraded_by = []   # why, in the run summary (a bare "degraded" hid it)
@@ -1375,6 +1488,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
     # per-domain budget would multiply by the domain count and bound nothing.
     corroboration_budget = _CorroborationBudget(
         run_start=run_start, stop_at=_before(stop, UNTIL_TAIL_SECONDS))
+    route_ids, report["id_route"] = _id_route(review_dir, domains)
     for i, d in domains.items():
         chunks = [rc.strip_context_fields(_strip_derived_fields(c))
                   if se.entry_header(c) else c
@@ -1412,11 +1526,19 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
                 cleaning_abstained=cl.get("cleaning_abstained"),
             )
             e_rec = e_entries.get(key)
+            # PL-70: the bib's own DOI decides the route, as in enrichment
+            # (never the corroboration view, which may drop a DOI that
+            # names another work: that entry keeps today's DOI rule).
+            ids = (None if eb.get_doi({"fields": fields})
+                   else route_ids.get(i, {}).get(key))
+            by_id = ({"ids": ids, "id_only": True}
+                     if _id_only(fields, e_rec, ids) else {})
             # Ledger equality is CANDIDACY, not attestation.
             candidate = se.attest_abstract(fields, e_rec)
             if candidate:
                 bucket = _corroborate_candidate(
-                    _corroboration_fields(fields, att), corroboration_budget, debug=debug)
+                    _corroboration_fields(fields, att), corroboration_budget, debug=debug,
+                    **by_id)
                 report["abstract_corroboration"].setdefault(
                     d["bib_name"], {})[key] = bucket
                 if bucket["outcome"] == eb.CORROBORATED:
@@ -1444,7 +1566,7 @@ def run_barrier(review_dir: Path, n_domains: int, debug: bool = False,
                         d["bib_name"], []).append(key)
                     restored = None
                 else:
-                    restored = _heal_abstract(fields, e_rec, debug=debug)
+                    restored = _heal_abstract(fields, e_rec, debug=debug, **by_id)
                 src = ((e_rec.get("abstract_source") or "").strip().lower())
                 # A heal restores the LEDGER's text, which no screen has
                 # seen yet. Unusable verified text is still restored -- it is

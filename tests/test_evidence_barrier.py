@@ -3601,7 +3601,7 @@ def test_the_printed_summary_counts_corroboration_outcomes(tmp_path, monkeypatch
     assert r.returncode == 0, r.stderr
     summary = json.loads(r.stdout)["abstract_corroboration"]
     assert summary == {"candidates": 1, "corroborated": 0, "mismatch": 0,
-                       "source_empty": 0, "transport_failed": 0,
+                       "source_empty": 0, "transport_failed": 0, "id_names_another_work": 0,
                        "probe_unavailable": 1, "unusable": 0, "probe_error": 0,
                        "corroboration_deadline": 0, "other": 0}
     report = _report(rd)
@@ -3637,7 +3637,7 @@ def test_heal_buckets_are_excluded_from_the_summary_counts(tmp_path, monkeypatch
         "pasq2019"]["via"] == "heal"
     assert eb_mod._corroboration_summary(report) == {
         "candidates": 0, "corroborated": 0, "mismatch": 0, "source_empty": 0,
-        "transport_failed": 0, "probe_unavailable": 0, "unusable": 0, "probe_error": 0,
+        "transport_failed": 0, "id_names_another_work": 0, "probe_unavailable": 0, "unusable": 0, "probe_error": 0,
         "corroboration_deadline": 0, "other": 0}
 
 
@@ -5592,3 +5592,266 @@ def test_a_doi_naming_another_work_opens_no_tier_by_that_doi(tmp_path, monkeypat
                                 cleaning_entries={"chen2026supporting": record})
     assert eb_mod.execute(tmp_path, 1) == 0
     assert calls and "doi" not in calls[0]["fields"]
+
+
+# --- PL-70: a DOI-less entry's abstract is corroborated by its verified id --
+# The expected ids come from Merge's works.json; the bib step's sidecar must
+# agree per key. The probe by id is live and identity-checked, and an entry
+# whose abstract came by id is never checked or healed by title.
+
+ID_TEXT = ("Trust is a three-place relation between a truster, a trustee and "
+           "a domain of action, and its grounds are not reducible to reliance." + _PROSE)
+ID_KEY = "muller2019trust"
+ID_REC = {"source": "s2", "id": "abc"}
+
+
+def _id_meta(title="On the Nature of Trust", year=2019):
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import bib_build
+    return bib_build.normalize("s2", {"title": title, "authors": [{"name": "Anna Müller"}],
+                                      "year": year})
+
+
+def _id_domain(review_dir, *, works="default", sidecar="default", abstract=ID_TEXT,
+               ledger_text=None, source="s2", doi=None, id_lookup=True):
+    """One DOI-less entry whose abstract enrichment found by id; works.json
+    and the domain's sidecar both name ID_REC unless told otherwise."""
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import stamp_evidence as se
+    bib = ('@article{' + ID_KEY + ',\n'
+           '  author = {Müller, Anna},\n'
+           '  title = {On the Nature of Trust},\n'
+           '  journal = {Ethics},\n'
+           + (f'  doi = {{{doi}}},\n' if doi else '')
+           + '  year = {2019},\n'
+           + (f'  abstract = {{{abstract}}},\n' if abstract else '')
+           + f'  abstract_source = {{{source}}},\n'
+           '  keywords = {trust, High}\n'
+           '}')
+    rec = {"abstract_source": source,
+           "abstract_sha256": se.abstract_hash(ledger_text or abstract or ID_TEXT)}
+    if id_lookup:
+        rec["id_lookup"] = dict(ID_REC, outcome="ok")
+    _domain(review_dir, 1, bib, cleaning=_cleaning(1, {}),
+            enrichment=_enrichment(1, {ID_KEY: rec}))
+    if works == "default":
+        works = {"version": 1, "merge_version": 1,
+                 "works": [{"key": ID_KEY, "source_id": dict(ID_REC)}]}
+    if works is not None:
+        p = review_dir / "intermediate_files" / "research" / "works.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(works if isinstance(works, str) else json.dumps(works), encoding="utf-8")
+    if sidecar == "default":
+        sidecar = {"version": 1, "entries": {ID_KEY: dict(ID_REC)}}
+    if sidecar is not None:
+        p = review_dir / "intermediate_files" / "json" / "source_ids-domain-1.json"
+        p.write_text(sidecar if isinstance(sidecar, str) else json.dumps(sidecar),
+                     encoding="utf-8")
+
+
+class _IdProbes:
+    """get_abstract.probe_by_id faked; every title or DOI route is a failure."""
+
+    def __init__(self, monkeypatch, eb_mod, answers):
+        import get_abstract as ga
+        self.calls = []
+        self.violations = []        # a heal swallows the exception: record it too
+        self.answers = list(answers)
+
+        def probe(source, id_, ctx, *, keys):
+            self.calls.append((source, id_))
+            return self.answers[min(len(self.calls), len(self.answers)) - 1]
+
+        def never(*a, **k):
+            self.violations.append(a)
+            raise AssertionError("a title or DOI route ran for an id entry")
+        monkeypatch.setattr(ga, "probe_by_id", probe)
+        for name in ("probe_s2", "probe_openalex", "probe_core"):
+            monkeypatch.setattr(ga, name, never)
+        monkeypatch.setattr(eb_mod.eb, "resolve_abstract_for_entry", never)
+        monkeypatch.setattr(eb_mod.eb, "resolve_ndpr_abstract", never)
+        monkeypatch.setattr(eb_mod.rc, "fetch_articles", lambda union, debug=False: ({}, []))
+
+
+def _id_bucket(tmp_path):
+    report = _report(tmp_path)
+    bib = "literature-domain-1.bib"
+    return (report["abstract_corroboration"][bib][ID_KEY], report["stamps"][bib][ID_KEY],
+            report)
+
+
+def test_a_doi_less_entry_reaches_the_abstract_tier_by_its_id(tmp_path, monkeypatch):
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path)
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta())])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, stamp, report = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "corroborated" and bucket["source"] == "s2"
+    assert stamp == "EVIDENCE-ABSTRACT"
+    assert probes.calls == [("s2", "abc")]
+    assert report["id_route"]["literature-domain-1.bib"]["ids"] == 1
+
+
+def test_wrong_edition_grants_nothing(tmp_path, monkeypatch):
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path)
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta(year=2011))])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, stamp, report = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "id_names_another_work"
+    assert stamp != "EVIDENCE-ABSTRACT" and probes.calls == [("s2", "abc")]
+    assert eb_mod._corroboration_summary(report)["id_names_another_work"] == 1
+
+
+def test_subtitle_variant_other_year_grants_nothing(tmp_path, monkeypatch):
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path)
+    _IdProbes(monkeypatch, eb_mod, [
+        ("ok", ID_TEXT, _id_meta(title="On the Nature of Trust: Second Thoughts",
+                                 year=2023))])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, stamp, _ = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "id_names_another_work" and stamp != "EVIDENCE-ABSTRACT"
+
+
+def test_stale_sidecar_before_barrier_disables_ids(tmp_path, monkeypatch):
+    """The sidecar a bib step wrote under an earlier works.json names
+    another id: the id route is off for that key, logged, and the entry
+    gets no title check in its place."""
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path, sidecar={"version": 1,
+                                  "entries": {ID_KEY: {"source": "s2", "id": "old"}}})
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta())])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, stamp, report = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "probe_unavailable" and stamp != "EVIDENCE-ABSTRACT"
+    assert probes.calls == []
+    assert ID_KEY in report["id_route"]["literature-domain-1.bib"]["disabled"]
+
+
+def test_reused_key_disables_ids(tmp_path, monkeypatch):
+    """Two works under one key (folded): which id is the entry's own cannot
+    be told, so neither is used, whatever the sidecar says."""
+    eb_mod = _barrier(monkeypatch)
+    works = {"version": 1, "works": [
+        {"key": ID_KEY, "source_id": dict(ID_REC)},
+        {"key": ID_KEY.upper(), "source_id": {"source": "openalex", "id": "W9"}}]}
+    _id_domain(tmp_path, works=works)
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta())])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, stamp, report = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "probe_unavailable" and probes.calls == []
+    assert ID_KEY in report["id_route"]["literature-domain-1.bib"]["disabled"]
+
+
+def test_warm_cache_then_outage_grants_nothing(tmp_path, monkeypatch):
+    """Enrichment's by-id lookup is cached; the barrier never reads it. With
+    the entry's own text warm in the cache and the source down now, the
+    entry earns nothing (pending, not disproven)."""
+    import get_abstract as ga
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path)
+    monkeypatch.setattr(ga, "probe_by_id", lambda s, i, c, *, keys: ("ok", ID_TEXT, _id_meta()))
+    assert ga.resolve_abstract_by_id("s2", "abc", s2_api_key="s2-key", openalex_email=None,
+                                     core_api_key=None)[1] == ID_TEXT
+    probes = _IdProbes(monkeypatch, eb_mod, [("transport", None, None)])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, stamp, _ = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "transport_failed" and stamp != "EVIDENCE-ABSTRACT"
+    assert probes.calls == [("s2", "abc"), ("s2", "abc")]       # live, one retry
+
+
+@pytest.mark.parametrize("which,content", [
+    ("sidecar", "{not json"),
+    ("sidecar", json.dumps({"version": 9, "entries": {ID_KEY: ID_REC}})),
+    ("sidecar", json.dumps({"version": 1, "entries": {ID_KEY: {"source": "crossref",
+                                                               "id": "x"}}})),
+    ("sidecar", b"\xff\xfe\x00bad"),
+    ("works", "{not json"),
+    ("works", json.dumps({"version": 1, "works": "nope"})),
+])
+def test_malformed_and_unreadable_ids_file_grant_nothing(tmp_path, monkeypatch, which, content):
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path)
+    rel = ("intermediate_files/json/source_ids-domain-1.json" if which == "sidecar"
+           else "intermediate_files/research/works.json")
+    if isinstance(content, bytes):
+        (tmp_path / rel).write_bytes(content)
+    else:
+        (tmp_path / rel).write_text(content, encoding="utf-8")
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta())])
+    assert eb_mod.execute(tmp_path, 1) == 0                       # never crashes
+    bucket, stamp, report = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "probe_unavailable" and stamp != "EVIDENCE-ABSTRACT"
+    assert probes.calls == []
+    route = report["id_route"]
+    assert route["works"] != "ok" or route["literature-domain-1.bib"]["sidecar"] == "malformed"
+
+
+def test_an_unreadable_sidecar_path_grants_nothing(tmp_path, monkeypatch):
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path, sidecar=None)
+    (tmp_path / "intermediate_files" / "json" / "source_ids-domain-1.json").mkdir()
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta())])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, _stamp, report = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "probe_unavailable" and probes.calls == []
+    assert report["id_route"]["literature-domain-1.bib"]["sidecar"] == "malformed"
+
+
+def test_entry_with_doi_ignores_ids(tmp_path, monkeypatch):
+    """A DOI keeps its route: the corroborator is called exactly as before,
+    with no ids, although works.json and the sidecar list the key."""
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path, doi="10.1/trust", id_lookup=False)
+    calls = []
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, stamp, _ = _id_bucket(tmp_path)
+    assert bucket["outcome"] == "corroborated" and stamp == "EVIDENCE-ABSTRACT"
+    assert len(calls) == 1 and calls[0]["fields"]["doi"] == "10.1/trust"
+
+
+def test_without_works_or_sidecar_nothing_changes(tmp_path, monkeypatch):
+    """A review with neither file (before PL-70) keeps today's checks: a
+    DOI-less claimed-s2 abstract stays unprobeable, and nothing degrades."""
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path, works=None, sidecar=None, id_lookup=False)
+    calls = []
+    _stub_corroborator(monkeypatch, eb_mod, ("corroborated", "s2"), calls)
+    assert eb_mod.execute(tmp_path, 1) == 0
+    bucket, _stamp, report = _id_bucket(tmp_path)
+    assert bucket == {"outcome": "probe_unavailable", "source": "s2", "claimed": "s2"}
+    assert calls == [] and report["status"] == "complete"
+
+
+def test_an_id_entry_heals_only_by_its_id(tmp_path, monkeypatch):
+    """C1: a mutated abstract that came by id is restored from a live,
+    identity-checked probe of that id, never by the title chain."""
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path, abstract="A mutated text." + _PROSE, ledger_text=ID_TEXT)
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta())])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    report = _report(tmp_path)
+    assert report["healed"]["literature-domain-1.bib"][ID_KEY]["outcome"] == "restored"
+    assert probes.calls == [("s2", "abc")] and probes.violations == []
+    assert ID_TEXT in (tmp_path / "literature-domain-1.bib").read_text(encoding="utf-8")
+
+
+def test_an_id_entry_is_not_healed_from_another_work_or_without_its_id(tmp_path, monkeypatch):
+    eb_mod = _barrier(monkeypatch)
+    _id_domain(tmp_path, abstract="A mutated text." + _PROSE, ledger_text=ID_TEXT)
+    probes = _IdProbes(monkeypatch, eb_mod, [("ok", ID_TEXT, _id_meta(year=2011))])
+    assert eb_mod.execute(tmp_path, 1) == 0
+    assert _report(tmp_path)["healed"]["literature-domain-1.bib"][ID_KEY]["outcome"] \
+        == "unhealed"
+    assert probes.calls == [("s2", "abc")] and probes.violations == []
+    # The id route disabled (no sidecar): no heal at all, and no title chain.
+    _id_domain(tmp_path, abstract="A mutated text." + _PROSE, ledger_text=ID_TEXT,
+               sidecar=None)
+    (tmp_path / "intermediate_files" / "json" / "source_ids-domain-1.json").unlink()
+    probes.calls.clear()
+    assert eb_mod.execute(tmp_path, 1) == 0
+    assert _report(tmp_path)["healed"]["literature-domain-1.bib"][ID_KEY]["outcome"] \
+        == "unhealed"
+    assert probes.calls == [] and probes.violations == []

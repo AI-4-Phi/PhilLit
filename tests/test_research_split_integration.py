@@ -18,6 +18,7 @@ for _p in (str(SCRIPTS), str(RESEARCH), str(ROOT / "hooks")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import bib_build  # noqa: E402
 import enrich_bibliography as eb  # noqa: E402
 import evidence_barrier  # noqa: E402
 import fetch_web  # noqa: E402
@@ -26,6 +27,9 @@ import pipeline_store as ps  # noqa: E402
 import research_verify as rv  # noqa: E402
 
 from test_research_verify import Fake, cr, s2  # noqa: E402
+
+# The real resolver, for the id route a Runner hands through (PL-70).
+_REAL_RESOLVE = eb.resolve_abstract_for_entry
 
 R = "intermediate_files/research"
 J = "intermediate_files/json"
@@ -121,7 +125,10 @@ class Runner:
 
     def __call__(self, step, argv):
         if step.startswith("enrich-"):
-            stats = eb.enrich_bibliography(Path(argv[1]), None, "", "", "")
+            ids = None
+            if "--source-ids" in argv:
+                ids = bib_build.read_source_ids(argv[argv.index("--source-ids") + 1])
+            stats = eb.enrich_bibliography(Path(argv[1]), None, "", "", "", source_ids=ids)
             return 0, "\nEnrichment complete:\n" + "\n".join(eb.summary_lines(stats)) + "\n", ""
         proc = subprocess.run([sys.executable, *[str(a) for a in argv]],
                               cwd=str(self.workspace), capture_output=True, text=True)
@@ -756,3 +763,95 @@ def test_noller_pair_reaches_build_as_two_entries(tmp_path, monkeypatch):
     merged, parsed, out = _build_dedupe(ctx)
     assert sorted(merged) == keys
     assert parsed["key_remaps"] == [] and "DEDUPE-KEY-REFUSED" not in out
+
+
+# ------------------------------------------------- PL-70: the id route, end to end
+
+
+def test_the_bib_step_writes_each_kept_work_s_own_id_and_passes_it(review):
+    """Merge's source_id reaches the sidecar under the final key; the
+    sidecar is a bib-N output and enrichment is given it."""
+    ctx, _verified = review
+    w = ctx.workdir
+    works = json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
+    by_id = {(x["source_id"] or {}).get("id"): x["key"] for x in works}
+    side = bib_build.read_source_ids(w / rb.source_ids_rel(2))
+    assert side == {by_id["P1"]: {"source": "s2", "id": "P1"},
+                    by_id["P2"]: {"source": "s2", "id": "P2"}}
+    assert rb.source_ids_rel(2) in ctx.store.read_record("bib-2")["outputs"]
+    assert ctx.store.is_current("bib-2")
+
+
+class IdRunner(SharedRunner):
+    """SharedRunner whose resolver hands an id lookup to the real one."""
+
+    def _resolve(self, entry, *a, **k):
+        if k.get("source_id"):
+            return _REAL_RESOLVE(entry, *a, **k)
+        return super()._resolve(entry, *a, **k)
+
+
+def test_kept_conflict_from_verify_to_abstract_tier_by_id(tmp_path, monkeypatch):
+    """A DOI-less S2 record that CrossRef contradicts (another year) is a
+    kept conflict with no DOI. Merge records its S2 id, the bib step writes
+    it to the sidecar, enrichment finds the abstract by that id only, and
+    the barrier's live, identity-checked probe of the same id earns
+    EVIDENCE-ABSTRACT."""
+    import get_abstract as ga
+    title = "Luck, Control and the Will"
+    rec = s2("P3", title, 2001, authors=("Anna Smith",), doi=None, abstract=ABSTRACT)
+    ws = tmp_path / "ws"
+    w = ws / "reviews" / "topic"
+    (w / J).mkdir(parents=True)
+    wj(w, f"{P}/plan.json", {"domains": [
+        {"n": 1, "name": "Free will", "focus": "f", "key_questions": []}]})
+    wj(w, f"{J}/s2_1_main.json", {"status": "success", "source": "semantic_scholar",
+                                  "query": "q", "results": [rec], "count": 1, "errors": []})
+    wj(w, f"{R}/candidates-1.json", {"version": 1, "domain": 1, "candidates": [
+        {"file": f"{J}/s2_1_main.json", "record": "P3", "stage": "s2", "why": "x"}]})
+    wj(w, f"{R}/slugs-1.json", {"sep_entries": [], "iep_entries": []})
+    wj(w, f"{P}/reports/find-1.json", {
+        "candidates_path": f"{R}/candidates-1.json", "sources": 1, "source_issues": [],
+        "gaps": [], "listed_per_search": {f"{J}/s2_1_main.json": 1},
+        "search_date": "2026-11-30", "search_sources": ["Semantic Scholar"]})
+    fake = Fake(s2={"P3": rec}, cr_search={title: cr(title, 2010, family="Smith",
+                                                      given="Anna", doi="10.1/cr")})
+    assert rv.verify_domain(w, 1, until=None, lookups=fake)["status"] == "ok"
+    verified = json.loads((w / rv.verified_rel(1)).read_text(encoding="utf-8"))
+    (vrec,) = verified["records"]
+    assert vrec["outcome"] == "conflict" and "doi" not in vrec["fields"]
+
+    probes = []
+
+    def probe(source, id_, ctx_, *, keys):
+        probes.append((source, id_))
+        return "ok", ABSTRACT, bib_build.normalize("s2", rec)
+
+    monkeypatch.setattr(ga, "probe_by_id", probe)
+    for name in ("probe_s2", "probe_openalex", "probe_core"):
+        monkeypatch.setattr(ga, name, lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("a DOI or title probe ran")))
+    monkeypatch.setenv("S2_API_KEY", "s2-key")
+    monkeypatch.setenv("CORE_API_KEY", "core-key")
+    ctx = st.Ctx(workdir=w, workspace=ws, name="topic", store=ps.Store(w), scripts=SCRIPTS,
+                 run=IdRunner(ws, monkeypatch, abstracts={}))
+    _annotate(ctx, 1)
+    assert st.step_bib(ctx, 1)["status"] == "ok"
+    (key,) = ctx.store.read_record("bib-1")["result"]["final_keys"].values()
+    assert bib_build.read_source_ids(w / rb.source_ids_rel(1)) == {
+        key: {"source": "s2", "id": "P3"}}
+    ledger = json.loads((w / rb.enrichment_ledger_rel(1)).read_text(encoding="utf-8"))
+    assert ledger["entries"][key]["id_lookup"] == {"source": "s2", "id": "P3", "outcome": "ok"}
+    entry = _entry(w, 1, key)
+    assert "doi" not in entry and entry["abstract_source"] == "s2"
+
+    monkeypatch.setattr(evidence_barrier.rc, "fetch_articles",
+                        lambda slugs, debug=False, **k: ({}, []))
+    probes.clear()
+    assert evidence_barrier.execute(w, 1) == 0
+    report = json.loads((w / J / "evidence_report.json").read_text(encoding="utf-8"))
+    bib = "literature-domain-1.bib"
+    assert report["abstract_corroboration"][bib][key]["outcome"] == "corroborated"
+    assert report["abstract_corroboration"][bib][key]["by_id"] == "s2:P3"
+    assert report["stamps"][bib][key] == "EVIDENCE-ABSTRACT"
+    assert probes == [("s2", "P3")]

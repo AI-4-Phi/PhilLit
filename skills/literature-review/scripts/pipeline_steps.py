@@ -631,7 +631,14 @@ def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str],
     if errs:
         raise rb.BibStepError("the built bib fails validation: " + "; ".join(errs))
 
-    rc, out, err = ctx.run(f"enrich-{n}", [str(ctx.scripts / "enrich_bibliography.py"), str(bib)])
+    # PL-70: each kept work's own database id (Merge's works.json, the
+    # pick's), for enrichment's id route; the barrier checks it again.
+    rm = _research_merge(ctx)
+    expected = rb.expected_ids(json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8")))
+    source_ids = w / rb.source_ids_rel(n)
+    rb.bib_build.write_source_ids(source_ids, {k: expected[k] for k in finals if k in expected})
+    rc, out, err = ctx.run(f"enrich-{n}", [str(ctx.scripts / "enrich_bibliography.py"), str(bib),
+                                          "--source-ids", str(source_ids)])
     enrich = pipeline_parse.parse_enrich(rc, out, err)
     if enrich["status"] != "ok":
         raise rb.BibStepError(f"enrich_bibliography.py: {enrich.get('reason')}")
@@ -704,7 +711,7 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
                     for e in read_bib_entries(bib)}
     basis_changed = rb.basis_changes(built.kept, ledger.get("entries") or {}, has_abstract)
     outputs = [rb.bib_rel(n), rb.enrichment_ledger_rel(n), rb.cleaning_ledger_rel(n),
-               rb.slug_file_rel(n), *made]
+               rb.slug_file_rel(n), rb.source_ids_rel(n), *made]
     result = {"step_status": "ok", "blocking": [], "bib_version": BIB_VERSION,
               "entries": len(built.final_keys),
               "final_keys": built.final_keys, "aliases": built.aliases, "drops": built.drops,
@@ -1208,17 +1215,28 @@ def _report_extract(report: dict | None) -> dict:
     return out
 
 
+def barrier_id_inputs(ctx: Ctx, n_domains: int) -> list[str]:
+    """The files the barrier's id route reads (PL-70): ``works.json`` and
+    each domain's source-ids sidecar. The pipeline's barrier fact compares
+    these recorded hashes too (``pipeline._barrier_fact``)."""
+    rb, rm = _research_bib(ctx), _research_merge(ctx)
+    return [rm.WORKS_REL, *[rb.source_ids_rel(i) for i in range(1, n_domains + 1)]]
+
+
 def step_barrier(ctx: Ctx, n_domains: int, until: float | None = None) -> StepResult:
     """``evidence_barrier.py W --domains N``. A nonzero exit blocks, with the
     summary's ``error`` line verbatim; exit 0 with output the parser does not
     accept is a crash, which blocks too; ``degraded`` passes with
-    ``degraded_by``."""
+    ``degraded_by``. Its inputs include ``works.json`` and every domain's
+    source-ids sidecar (``barrier_id_inputs``): the barrier's id route reads
+    both, and a change to either after it ran runs it again."""
     unit = "barrier"
     ctx.store.journal("begin", unit=unit)
     n = range(1, n_domains + 1)
     read_only = [
         *[f"intermediate_files/json/enrichment_ledger-literature-domain-{i}.json" for i in n],
         *[f"intermediate_files/json/encyclopedia_entries-domain-{i}.json" for i in n],
+        *barrier_id_inputs(ctx, n_domains),
         *_rel_glob(ctx.workdir, "intermediate_files/web_captures", ("*.json",)),
         *_rel_glob(ctx.workdir, FULLTEXT_DIR, ("*.pdf", "*.json")),
     ]

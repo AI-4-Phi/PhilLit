@@ -1659,6 +1659,14 @@ def _barrier_fact(ctx, rec: dict | None, domains) -> tuple[str, str | None]:
         rel = f"literature-domain-{n}.bib"
         if outputs.get(rel) != sha256_file(ctx.workdir / rel):
             return "none", None    # a domain bib changed after the barrier: run it again
+    # The id route's inputs (PL-70): works.json or a source-ids sidecar
+    # changed after the barrier. A record from before they were bound does
+    # not list them and is not run again for them: its bibs predate the
+    # sidecars, and a rebuilt bib reruns the barrier anyway.
+    inputs = rec.get("inputs") if isinstance(rec.get("inputs"), dict) else {}
+    for rel in pipeline_steps.barrier_id_inputs(ctx, len(domains)):
+        if rel in inputs and inputs[rel] != sha256_file(ctx.workdir / rel):
+            return "none", None
     return "ok", None
 
 

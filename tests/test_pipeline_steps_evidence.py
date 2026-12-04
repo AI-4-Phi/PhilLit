@@ -297,6 +297,54 @@ def test_barrier_complete_without_report_file_still_passes(workdir):
     assert rec["result"]["report_extract"] == {}
 
 
+def test_ids_file_changed_after_barrier_reruns_it(workdir):
+    """PL-70: works.json and every source-ids sidecar are barrier inputs,
+    and the pipeline's barrier fact runs the barrier again when either
+    changes after it ran (a domain bib change alone was the old trigger)."""
+    import pipeline as pl
+    _copy_bibs(workdir)
+    j = workdir / "intermediate_files" / "json"
+    j.mkdir(parents=True, exist_ok=True)
+    side = j / "source_ids-domain-1.json"
+    side.write_text('{"version": 1, "entries": {}}\n', encoding="utf-8")
+    works = workdir / "intermediate_files" / "research" / "works.json"
+    works.parent.mkdir(parents=True, exist_ok=True)
+    works.write_text('{"version": 1, "works": []}\n', encoding="utf-8")
+    run = FakeRun({"barrier": (0, _fixture("barrier_complete.out.txt"), "")})
+    ctx = _ctx(workdir, run)
+    assert st.step_barrier(ctx, 1)["status"] == "ok"
+    rec = ps.Store(workdir).read_record("barrier")
+    for rel in ("intermediate_files/json/source_ids-domain-1.json",
+                "intermediate_files/research/works.json"):
+        assert rel in rec["inputs"]
+    assert pl._barrier_fact(ctx, rec, (1,)) == ("ok", None)
+    side.write_text('{"version": 1, "entries": {"k": {"source": "s2", "id": "x"}}}\n',
+                    encoding="utf-8")
+    assert pl._barrier_fact(ctx, rec, (1,)) == ("none", None)
+    side.write_text('{"version": 1, "entries": {}}\n', encoding="utf-8")
+    assert pl._barrier_fact(ctx, rec, (1,)) == ("ok", None)
+    works.write_text('{"version": 1, "works": [{"key": "k"}]}\n', encoding="utf-8")
+    assert pl._barrier_fact(ctx, rec, (1,)) == ("none", None)
+
+
+def test_a_barrier_record_from_before_the_id_route_is_not_run_again_for_it(workdir):
+    """A record that never bound the id files (a review mid-flight at the
+    upgrade) stays current: no surprise rerun of a finished barrier."""
+    import pipeline as pl
+    _copy_bibs(workdir)
+    run = FakeRun({"barrier": (0, _fixture("barrier_complete.out.txt"), "")})
+    ctx = _ctx(workdir, run)
+    assert st.step_barrier(ctx, 1)["status"] == "ok"
+    rec = ps.Store(workdir).read_record("barrier")
+    rec["inputs"] = {k: v for k, v in rec["inputs"].items()
+                     if "source_ids" not in k and "works.json" not in k}
+    assert pl._barrier_fact(ctx, rec, (1,)) == ("ok", None)
+    side = workdir / "intermediate_files" / "json" / "source_ids-domain-1.json"
+    side.parent.mkdir(parents=True, exist_ok=True)
+    side.write_text('{"version": 1, "entries": {}}\n', encoding="utf-8")
+    assert pl._barrier_fact(ctx, rec, (1,)) == ("ok", None)
+
+
 # ------------------------------------------------------------ match_named_work
 
 

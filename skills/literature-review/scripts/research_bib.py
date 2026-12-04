@@ -119,6 +119,12 @@ def cleaning_ledger_rel(n: int) -> str:
     return f"{JSON_DIR}/cleaning_ledger-literature-domain-{n}.json"
 
 
+def source_ids_rel(n: int) -> str:
+    """The source-ids sidecar `bib-<n>` writes (`bib_build.write_source_ids`)
+    and passes to enrichment's `--source-ids`; the barrier reads it too."""
+    return f"{JSON_DIR}/source_ids-domain-{n}.json"
+
+
 def capture_out_rel(key: str) -> str:
     return f"intermediate_files/{CAPTURE_DIR}/{key}.json"
 
@@ -747,6 +753,36 @@ def _works_errors(works_obj) -> list[str]:
                         and isinstance(m.get("local"), str) for m in w["members"])):
             errs.append(f"works[{i}] is not a work record")
     return errs
+
+
+def expected_ids(works_obj) -> dict[str, dict]:
+    """Each work's own database id from Merge's `works.json`, by the work's
+    `key` (the final citekey `build_shared_bib` writes verbatim):
+    `{key: {"source", "id"}}` (PL-70). The one source of truth for the id
+    route: the bib step writes its sidecar from it, and the barrier uses a
+    sidecar's id only where it equals this. A work without a usable
+    `source_id` has none; a key two works share (compared case-folded, as
+    BibTeX keys are) has none, since which id is the entry's cannot be told.
+    Raises ValueError when `works_obj` is not a works file."""
+    works = works_obj.get("works") if isinstance(works_obj, dict) else None
+    if not isinstance(works, list):
+        raise ValueError("not a works file")
+    seen: dict[str, int] = {}
+    for w in works:
+        if isinstance(w, dict) and isinstance(w.get("key"), str):
+            fold = w["key"].casefold()
+            seen[fold] = seen.get(fold, 0) + 1
+    out: dict[str, dict] = {}
+    for w in works:
+        if not (isinstance(w, dict) and isinstance(w.get("key"), str) and w["key"]):
+            continue
+        sid = w.get("source_id")
+        if seen[w["key"].casefold()] != 1 or not isinstance(sid, dict):
+            continue
+        if sid.get("source") in bib_build.SOURCE_ID_SOURCES \
+                and isinstance(sid.get("id"), str) and sid["id"].strip():
+            out[w["key"]] = {"source": sid["source"], "id": sid["id"].strip()}
+    return out
 
 
 def _capture_rel(work: dict) -> str:

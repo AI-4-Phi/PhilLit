@@ -462,6 +462,10 @@ CORROBORATED = "corroborated"
 MISMATCH = "mismatch"
 SOURCE_EMPTY = "source_empty"
 TRANSPORT_FAILED = "transport_failed"
+# The id route only (PL-70): the record the entry's own database id serves
+# is not the entry (`bib_build.record_is_entry` not True). Final for the
+# entry: no text is compared and no other source is asked.
+ID_NAMES_ANOTHER_WORK = "id_names_another_work"
 
 # Probe ORDER for the API sources -- local knowledge (cheapest and most
 # reliable first), so it stays here. WHICH source names are recognized at
@@ -484,6 +488,7 @@ def corroborate_abstract(
     debug: bool = False,
     health: Optional["SourceHealth"] = None,
     stop_at: Optional[float] = None,
+    ids: Optional[dict] = None,
 ) -> tuple[str, Optional[str]]:
     """Does a live fetch still return THIS entry's abstract text?
 
@@ -502,9 +507,19 @@ def corroborate_abstract(
     source gets one retry on a transport failure, on top of the probe's
     own backoff, so one flaky connection cannot read as evidence.
 
-    Identity comes ONLY from the entry's own fields (doi/title/author/
-    year): there is no caller-supplied URL or identifier surface, so a
-    forged bib cannot point corroboration at a document of its choosing.
+    Identity comes from the entry's own fields (doi/title/author/year),
+    and for an entry WITHOUT a DOI also from `ids` ({source, id}, PL-70):
+    the work's own database id, which the caller takes from Merge's
+    `works.json` where the bib step's source-ids sidecar agrees, never from
+    the bib or a ledger, so a forged bib cannot point corroboration at a
+    document of its choosing. With `ids` the entry is checked by that id
+    only (`_corroborate_by_id`): one LIVE probe of the id's source
+    (`get_abstract.probe_by_id`, never the abstract cache), the record found
+    must be the entry (`bib_build.record_is_entry`; anything but True is
+    ID_NAMES_ANOTHER_WORK, final), and no other source or route is asked,
+    so nothing is ever credited past a failed id. An entry with a DOI
+    ignores `ids` (the DOI keeps its route, as in enrichment's
+    `source_id_for`).
 
     `health`, when given, is the sweep's SourceHealth (PL-55): a source it
     has stopped is not asked, and counts as a transport non-answer for
@@ -538,6 +553,11 @@ def corroborate_abstract(
     title = (fields.get('title') or '').strip()
     author = get_author_last_name(view)
     year = get_year(view)
+
+    if ids is not None and not doi:
+        return _corroborate_by_id(
+            fields, existing, ids, s2_api_key, openalex_email, core_api_key,
+            debug=debug, health=health, stop_at=stop_at)
 
     claimed = (fields.get('abstract_source') or '').strip().lower()
     candidates = [s for s in _API_SOURCES if s != claimed]
@@ -593,11 +613,109 @@ def corroborate_abstract(
     return SOURCE_EMPTY, None
 
 
+def _corroborate_by_id(fields: dict, existing: str, ids: dict,
+                       s2_api_key: Optional[str], openalex_email: Optional[str],
+                       core_api_key: Optional[str], *, debug: bool = False,
+                       health: Optional["SourceHealth"] = None,
+                       stop_at: Optional[float] = None) -> tuple[str, Optional[str]]:
+    """`corroborate_abstract` for a DOI-less entry with its own database id.
+
+    One source, the id's, probed LIVE (`get_abstract.probe_by_id`; the
+    abstract cache is discovery, never attestation), with the sweep's
+    health, deadline and one retry on transport. Identity is checked before
+    any text: a record that is not the entry (`bib_build.record_is_entry`
+    False or None, also on an empty record) is ID_NAMES_ANOTHER_WORK, since
+    another edition can carry the same abstract. Then the text: agreeing is
+    CORROBORATED, differing MISMATCH; an empty record or an id the source no
+    longer has (not found) SOURCE_EMPTY; no answer TRANSPORT_FAILED. A CORE
+    id without a key is TRANSPORT_FAILED with no request (nobody was asked).
+    """
+    import bib_build
+    import get_abstract
+
+    source = ids.get("source")
+    id_ = ids.get("id")
+    if source not in _API_SOURCES or not isinstance(id_, str) or not id_.strip():
+        return SOURCE_EMPTY, None
+    if source == 'core' and not core_api_key:
+        return TRANSPORT_FAILED, None
+    if health is not None and health.is_stopped(source):
+        return TRANSPORT_FAILED, None
+    if stop_at is not None and time.monotonic() >= stop_at:
+        return TRANSPORT_FAILED, None
+    ctx = get_abstract.build_source_context(s2_api_key)
+    keys = {"s2_api_key": s2_api_key, "openalex_email": openalex_email,
+            "core_api_key": core_api_key}
+    started = time.monotonic()
+    tries = 1 if health is not None and health.streak(source) else 2
+    for _attempt in range(tries):
+        try:
+            status, text, meta = get_abstract.probe_by_id(source, id_, ctx, keys=keys)
+        except Exception as e:  # noqa: BLE001 - a probe that fails is a non-answer
+            log_progress(f"  corroboration by id {source} failed: {type(e).__name__}")
+            status, text, meta = get_abstract.PROBE_TRANSPORT, None, None
+        if status != get_abstract.PROBE_TRANSPORT:
+            break
+    if health is not None:
+        health.record(source, status, time.monotonic() - started)
+    if status == get_abstract.PROBE_TRANSPORT:
+        return TRANSPORT_FAILED, None
+    if status in (get_abstract.PROBE_OK, get_abstract.PROBE_EMPTY) and (
+            meta is not None or status == get_abstract.PROBE_OK):
+        if not isinstance(meta, dict) or bib_build.record_is_entry(
+                meta, {"fields": fields}) is not True:
+            if debug:
+                log_progress(f"  corroboration: {source}:{id_} is not this entry")
+            return ID_NAMES_ANOTHER_WORK, None
+    if status == get_abstract.PROBE_OK:
+        if abstract_texts_agree(text or '', existing):
+            return CORROBORATED, source
+        if debug:
+            log_progress(f"  corroboration: {source}:{id_} served different text")
+        return MISMATCH, None
+    return SOURCE_EMPTY, None
+
+
+def abstract_by_id_live(fields: dict, ids: dict, s2_api_key: Optional[str],
+                        openalex_email: Optional[str], core_api_key: Optional[str],
+                        debug: bool = False) -> Optional[str]:
+    """The abstract the entry's own database id serves NOW, if that record
+    is the entry (`bib_build.record_is_entry` True), else None. Live
+    (`get_abstract.probe_by_id`, one retry on transport), never the cache.
+    The barrier's heal for an entry whose abstract came by id (PL-70); the
+    caller gates the text by hash. Never raises."""
+    import bib_build
+    import get_abstract
+
+    source, id_ = ids.get("source"), ids.get("id")
+    if source not in _API_SOURCES or not isinstance(id_, str) or not id_.strip():
+        return None
+    try:
+        ctx = get_abstract.build_source_context(s2_api_key)
+        keys = {"s2_api_key": s2_api_key, "openalex_email": openalex_email,
+                "core_api_key": core_api_key}
+        for _attempt in range(2):
+            status, text, meta = get_abstract.probe_by_id(source, id_, ctx, keys=keys)
+            if status != get_abstract.PROBE_TRANSPORT:
+                break
+    except Exception as e:  # noqa: BLE001 - a failed fetch is no heal
+        log_progress(f"  heal by id {source} failed: {type(e).__name__}")
+        return None
+    if status != get_abstract.PROBE_OK or not text or not isinstance(meta, dict):
+        return None
+    if bib_build.record_is_entry(meta, {"fields": fields}) is not True:
+        if debug:
+            log_progress(f"  heal by id: {source}:{id_} is not this entry")
+        return None
+    return text
+
+
 def _probe_askable(source: str, *, doi: Optional[str], title: str,
                    author: Optional[str], core_api_key: Optional[str]) -> bool:
     """Would `_probe_candidate` send a request for this source? The one
     owner of the probes' preconditions: no Semantic Scholar or OpenAlex
-    probe without a DOI (a bib entry carries no other id for them), no CORE
+    probe without a DOI (the bib carries no other id for them; a DOI-less
+    entry's verified database id goes through `_corroborate_by_id`), no CORE
     probe without a key or without a DOI or title, no NDPR probe without a
     title and a surname. A False here is PROBE_EMPTY with no request, which
     says nothing about whether the source is up -- so SourceHealth never

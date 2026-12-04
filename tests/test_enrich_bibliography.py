@@ -2427,3 +2427,122 @@ class TestSourceIdsFlag:
         code, seen = self._main(monkeypatch, tmp_path, "--source-ids", str(path))
         assert code == 2 and seen == {}
         assert "source ids" in capsys.readouterr().err
+
+
+# =============================================================================
+# Corroboration by database id (PL-70, Task 12): for an entry without a DOI,
+# the barrier's live check asks the work's own verified id, LIVE (never the
+# abstract cache), checks the record is the entry, and tries no other route.
+# =============================================================================
+
+_ID_FIELDS = {"author": "Müller, Anna", "title": "On the Nature of Trust",
+              "journal": "Ethics", "year": "2019", "abstract": _TRUST_TEXT,
+              "abstract_source": "s2"}
+
+
+def _corroborate_by_id(monkeypatch, answers, fields=None, ids=None, **kw):
+    """corroborate_abstract with ids; every DOI/title probe must stay unused."""
+    import get_abstract
+    probes, others = [], []
+
+    def probe(source, id_, ctx, *, keys):
+        probes.append((source, id_))
+        ans = answers[len(probes) - 1] if len(probes) <= len(answers) else answers[-1]
+        if isinstance(ans, Exception):
+            raise ans
+        return ans
+
+    monkeypatch.setattr(get_abstract, "probe_by_id", probe)
+    for name in ("probe_s2", "probe_openalex", "probe_core"):
+        monkeypatch.setattr(get_abstract, name,
+                            lambda *a, _n=name, **k: (others.append(_n), ("ok", _TRUST_TEXT))[1])
+    monkeypatch.setattr(eb, "resolve_ndpr_abstract",
+                        lambda *a, **k: (others.append("ndpr"), (_TRUST_TEXT, "ndpr"))[1])
+    out = eb.corroborate_abstract(dict(fields or _ID_FIELDS), "s2-key", "m@example.org",
+                                  "core-key", ids=ids or {"source": "s2", "id": "abc"}, **kw)
+    return out, probes, others
+
+
+class TestCorroborateById:
+
+    def test_the_entry_s_own_record_corroborates(self, monkeypatch):
+        out, probes, others = _corroborate_by_id(monkeypatch, [("ok", _TRUST_TEXT, _meta())])
+        assert out == ("corroborated", "s2")
+        assert probes == [("s2", "abc")] and others == []
+
+    def test_wrong_edition_grants_nothing(self, monkeypatch):
+        # Same title, same author, the same abstract text: another year that
+        # no reissue rule relates. The identity check refuses before any text
+        # is compared, and no other source is tried.
+        out, probes, others = _corroborate_by_id(
+            monkeypatch, [("ok", _TRUST_TEXT, _meta(year=2011))])
+        assert out == (eb.ID_NAMES_ANOTHER_WORK, None)
+        assert probes == [("s2", "abc")] and others == []
+
+    def test_subtitle_variant_other_year_grants_nothing(self, monkeypatch):
+        out, _probes, others = _corroborate_by_id(
+            monkeypatch, [("ok", _TRUST_TEXT,
+                           _meta(title="On the Nature of Trust: A Reply", year=2021))])
+        assert out == (eb.ID_NAMES_ANOTHER_WORK, None) and others == []
+
+    def test_an_abstaining_identity_check_grants_nothing(self, monkeypatch):
+        out, _probes, _others = _corroborate_by_id(
+            monkeypatch, [("ok", _TRUST_TEXT, _meta(year=None))])
+        assert out == (eb.ID_NAMES_ANOTHER_WORK, None)
+
+    def test_buckets_stay_distinct_and_none_grants(self, monkeypatch):
+        cases = [
+            ([("ok", "Another text entirely, about something else." * 3, _meta())], "mismatch"),
+            ([("empty", None, _meta())], "source_empty"),
+            ([("not_found", None, None)], "source_empty"),
+            ([("transport", None, None)], "transport_failed"),
+            ([RuntimeError("shape")], "transport_failed"),
+            ([("empty", None, _meta(title="Another Book"))], eb.ID_NAMES_ANOTHER_WORK),
+        ]
+        for answers, outcome in cases:
+            out, _probes, others = _corroborate_by_id(monkeypatch, answers)
+            assert out == (outcome, None), (answers, out)
+            assert others == []
+
+    def test_one_retry_on_transport(self, monkeypatch):
+        out, probes, _ = _corroborate_by_id(
+            monkeypatch, [("transport", None, None), ("ok", _TRUST_TEXT, _meta())])
+        assert out == ("corroborated", "s2") and len(probes) == 2
+
+    def test_a_fallback_is_never_credited_to_the_failed_source(self, monkeypatch):
+        # The id's source is down. CORE would serve the same text by title,
+        # but the id route asks nothing else: no grant, credited to nobody.
+        fields = dict(_ID_FIELDS, abstract_source="core")
+        out, probes, others = _corroborate_by_id(
+            monkeypatch, [("transport", None, None)], fields=fields,
+            ids={"source": "core", "id": "77"})
+        assert out == ("transport_failed", None)
+        assert probes == [("core", "77"), ("core", "77")] and others == []
+
+    def test_health_and_stop_at_apply(self, monkeypatch):
+        import time
+        health = eb.SourceHealth()
+        out, probes, _ = _corroborate_by_id(monkeypatch, [("ok", _TRUST_TEXT, _meta())],
+                                            health=health)
+        assert out[0] == "corroborated" and health.report()["s2"]["answers"] == 1
+        out, probes, _ = _corroborate_by_id(monkeypatch, [("ok", _TRUST_TEXT, _meta())],
+                                            stop_at=time.monotonic() - 1)
+        assert out == ("transport_failed", None) and probes == []
+
+    def test_entry_with_doi_ignores_ids(self, monkeypatch):
+        fields = dict(_ID_FIELDS, doi="10.1/trust")
+        out, probes, others = _corroborate_by_id(
+            monkeypatch, [("ok", _TRUST_TEXT, _meta())], fields=fields)
+        assert probes == []                       # the DOI keeps its route
+        assert out == ("corroborated", "s2") and others[0] == "probe_s2"
+
+    def test_the_probe_is_live_never_the_cache(self, monkeypatch):
+        import get_abstract
+        # Warm the by-id cache with the entry's own text ...
+        monkeypatch.setattr(get_abstract, "probe_by_id",
+                            lambda s, i, c, *, keys: ("ok", _TRUST_TEXT, _meta()))
+        assert get_abstract.resolve_abstract_by_id(
+            "s2", "abc", s2_api_key=None, openalex_email=None, core_api_key=None)[0] == "ok"
+        # ... then the source goes down: nothing is granted from the cache.
+        out, probes, _ = _corroborate_by_id(monkeypatch, [("transport", None, None)])
+        assert out == ("transport_failed", None) and len(probes) == 2
