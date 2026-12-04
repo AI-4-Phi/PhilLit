@@ -1679,17 +1679,20 @@ def step_check(ctx: Ctx, n: int, waivers: list[dict],
 def _cited_keys(review: Path, merged: Path) -> set | None:
     """The keys the review cites against the merged bib, as References
     matches them (``pipeline_summary.cited_keys``), read from the bytes this
-    check reads; None when either file cannot be read or the bib does not
-    parse (the caller then counts every key as cited)."""
+    check reads; None on ANY read, decode, parse or matcher failure (the
+    caller then counts every key as cited)."""
     import pipeline_summary  # noqa: PLC0415 (it imports this module lazily)
     try:
         text = review.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     bib = pipeline_summary.load_bib(merged)
     if bib is None:
         return None
-    return pipeline_summary.cited_keys(text, bib)
+    try:
+        return pipeline_summary.cited_keys(text, bib)
+    except Exception:  # noqa: BLE001 (any matcher failure: every key counts as cited)
+        return None
 
 
 def _close_check(ctx: Ctx, n: int, inputs: dict, result: dict, blocking: list[dict],

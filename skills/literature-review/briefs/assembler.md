@@ -18,6 +18,8 @@ Heading errors from the heading normalizer: correct the heading in the review.
 
 `[COLLISION] ambiguous: ...` (two works share an author surname and year, and the prose does not say which it cites). Read the sentences that cite that author and year, and the titles and authors of the entries the line names. If the prose cites only one of them, make that citation unambiguous: give the full author list, the year letter, or "et al." for three or more authors. If the prose really cites every work the line names, leave it. Report each collision you could not resolve in `left`.
 
+`key ... named two works ...` (Build kept apart two works that shared one key). Read each passage that cites that author and year and name the work it means by its title; list the finding under `fixed`, or under `left` with your reason.
+
 `[LETTER] cited ... but not ...` (a lettered work is cited whose siblings were left out). Change no letter in the prose or the bibliography: the next run would undo a prose change and keep the wrong work. Leave it and report it in `left`.
 
 Entries marked as one work by `same_work_group`: leave them as they are and do not merge them. The grouping is advisory, and a reprint carries its own DOI.

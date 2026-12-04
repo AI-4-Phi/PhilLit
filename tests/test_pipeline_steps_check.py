@@ -922,3 +922,20 @@ class TestRefusedKey:
         ctx.store.write_record("build", inputs={}, outputs={}, result=build_refused())
         st.step_check(ctx, 1, [], [])
         assert [f for f in findings(workdir)["blocking"] if f["source"] == "key"]
+
+    def test_check_fails_closed_on_a_non_utf8_review(self, workdir):
+        (workdir / f"literature-{NAME}.bib").write_text(REFUSED_BIB, encoding="utf-8")
+        (workdir / f"literature-review-{NAME}.md").write_bytes(b"# Review\n\nOther \xff (2001).\n")
+        assert st._cited_keys(workdir / f"literature-review-{NAME}.md",
+                              workdir / f"literature-{NAME}.bib") is None
+        blocking, _ = evaluate(build=build_refused(), cited=None)
+        assert blocking == [REFUSED_FINDING]
+
+    def test_a_matcher_failure_fails_closed(self, workdir, monkeypatch):
+        import pipeline_summary
+        (workdir / f"literature-{NAME}.bib").write_text(REFUSED_BIB, encoding="utf-8")
+        def boom(*_a):
+            raise RuntimeError("matcher broke")
+        monkeypatch.setattr(pipeline_summary, "cited_keys", boom)
+        assert st._cited_keys(workdir / f"literature-review-{NAME}.md",
+                              workdir / f"literature-{NAME}.bib") is None

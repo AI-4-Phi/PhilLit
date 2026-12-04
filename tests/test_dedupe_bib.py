@@ -3037,9 +3037,9 @@ def test_occupied_replacement_key_lengthens():
 
 
 def test_same_title_two_editions_still_merge():
-    """Documented: a narrow backstop. Two editions with one title (different
-    years under one key cannot happen; here one key, one title) still merge,
-    as before."""
+    """Documented: a narrow backstop. Two entries under one key with one
+    title still merge, even when they carry two different DOIs (two
+    editions)."""
     from dedupe_bib import dedupe_entries
     a = _noller("noller2026extended", "Extended Judgment", doi="10.1/first")
     b = _noller("noller2026extended", "Extended Judgment", doi="10.1/second")

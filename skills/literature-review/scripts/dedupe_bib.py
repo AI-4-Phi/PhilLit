@@ -681,6 +681,7 @@ def same_key_two_works(a_text: str, b_text: str) -> bool:
     return not (title_key(ta) == title_key(tb) or titles_differ_by_subtitle(ta, tb))
 
 
+# The one `@type{key,` header pattern (the core's split and `_rekey`).
 _HEADER_RE = re.compile(r'@(\w+)\{([^,]+),')
 # The re-key's suffix lengths: the identity suffix, then the residual one.
 _SPLIT_DIGITS = (6, 12)
@@ -973,7 +974,7 @@ def dedupe_entries(
                 continue
 
             # Extract citation key
-            match = re.match(r'@(\w+)\{([^,]+),', entry)
+            match = _HEADER_RE.match(entry)
             if not match:
                 err(f"WARNING: {source}: dropped a chunk with no "
                     f"`@type{{key,` header: {entry.strip()[:80]!r}")
