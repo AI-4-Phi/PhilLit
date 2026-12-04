@@ -864,7 +864,7 @@ def add_field_to_entry(entry_text: str, field_name: str, field_value: str) -> st
 
     Values are inserted as-is inside braces. BibTeX brace-delimited values
     don't need escaping — braces inside the value are only problematic if
-    unbalanced, which API-sourced content won't have. Escaping would corrupt
+    unbalanced, which the abstract path screens out (`_balanced`). Escaping would corrupt
     LaTeX markup (e.g. \\textit{...}) in abstracts.
     """
     # An existing field is located by the shared scanner (bib_fields): braced
@@ -1022,6 +1022,12 @@ def enrich_entry(
         entry, s2_api_key, openalex_email, core_api_key, debug,
         source_id, id_lookups, accept=_usable_for(entry))
 
+    if abstract and not _balanced(abstract):
+        # The id path skips `accept`; a lone brace would make the bib unparsable
+        # and the whole file is then refused (measured: S2's "(IFDecorator}").
+        log_progress(f"  Abstract from {source} has unbalanced braces: not used")
+        abstract, source = None, None
+
     if abstract:
         # Add abstract and source fields
         entry_text = add_field_to_entry(entry_text, 'abstract', abstract)
@@ -1045,7 +1051,21 @@ def _usable_for(entry: dict):
     """The usability screen as an `accept` test for this entry: enrichment
     is stubborn and keeps looking past a stub, a keyword list or a page
     scrape. The barrier's screen stays the final gate."""
-    return lambda text: unusable_reason(text, entry['fields']) is None
+    return lambda text: _balanced(text) and unusable_reason(text, entry['fields']) is None
+
+
+def _balanced(text: str) -> bool:
+    """No brace closes before it opens and every brace closes: a value BibTeX
+    can hold between braces."""
+    depth = 0
+    for ch in text or "":
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
 
 
 def replace_unusable_abstract(

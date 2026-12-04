@@ -2548,3 +2548,26 @@ class TestCorroborateById:
         # ... then the source goes down: nothing is granted from the cache.
         out, probes, _ = _corroborate_by_id(monkeypatch, [("transport", None, None)])
         assert out == ("transport_failed", None) and len(probes) == 2
+
+
+def test_an_abstract_with_unbalanced_braces_is_not_inserted(tmp_path, monkeypatch):
+    """A lone brace (measured: S2's "(IFDecorator}") made the enriched bib
+    unparsable, so the whole file was refused and the review blocked. The
+    text is not used: the entry is marked INCOMPLETE and the bib is written."""
+    import enrich_bibliography
+
+    bib = tmp_path / "literature-domain-1.bib"
+    bib.write_text('@article{k1,\n  author = {Guo, Xu},\n  title = {IFDecorator},\n'
+                   '  year = {2025}\n}\n', encoding='utf-8')
+    seen = []
+
+    def resolver(*a, **k):
+        seen.append(k.get('accept'))
+        return ('We present the Instruction Following Decorator (IFDecorator}, '
+                'a framework that wraps training in a robust and efficient pipeline.', 's2')
+    monkeypatch.setattr(enrich_bibliography, 'resolve_abstract_for_entry', resolver)
+    stats = enrich_bibliography.enrich_bibliography(bib, None, '', '', '')
+    out = bib.read_text(encoding='utf-8')
+    assert 'IFDecorator}' not in out.split('title', 1)[1].split('\n', 1)[1]
+    assert 'INCOMPLETE' in out and stats['enriched'] == 0
+    assert seen and seen[0]('a lone { brace and enough words to pass ' * 5) is False
