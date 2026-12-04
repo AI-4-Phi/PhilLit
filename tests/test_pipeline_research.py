@@ -327,8 +327,31 @@ def test_output_without_report_fails_the_attempt(rv):
     assert _plan(ctx) == pl.DescribePlan(reissue=(1,))
 
 
+def test_miscounted_report_is_accepted_and_journaled(rv):
+    """The agent's counts are its own arithmetic: a report whose counts
+    disagree with its output is accepted on the output's per-work checks,
+    and the disagreement is journaled with both counts."""
+    w, _ws, _run, ctx = rv
+    _annotated_review(ctx)
+    action = _issue_describe(ctx)
+    describer(w, "describe-1", action["attempts"]["describe-1"])
+    rpath = w / PIPE / "reports" / "describe-1.json"
+    rep = json.loads(rpath.read_text(encoding="utf-8"))
+    rep["described"] -= 1
+    rpath.write_text(json.dumps(rep), encoding="utf-8")
+    assert _complete(ctx, action) == {"describe-1": True}
+    notes = [e for e in journal(w) if e.get("event") == "describe_count_mismatch"]
+    assert len(notes) == 1 and notes[0]["unit"] == "describe-1"
+    assert notes[0]["reported"] == [rep["described"], rep["abstained"]]
+    assert notes[0]["counted"] == [rep["described"] + 1, rep["abstained"]]
+    rec = ps.Store(w).read_record("describe-1")
+    assert rec["result"]["counted"] == notes[0]["counted"]
+    assert len(indexed(w)) == sum(notes[0]["counted"])
+    assert _plan(ctx) == pl.DescribePlan()
+
+
 def test_invalid_report_restart_second_attempt(rv):
-    """A report whose counts disagree with its output fails attempt 1; the
+    """A report that names another output path fails attempt 1; the
     second attempt reads the same manifest, carries the retry note and is
     accepted."""
     w, _ws, _run, ctx = rv
@@ -337,10 +360,10 @@ def test_invalid_report_restart_second_attempt(rv):
     describer(w, "describe-1", action["attempts"]["describe-1"])
     rpath = w / PIPE / "reports" / "describe-1.json"
     rep = json.loads(rpath.read_text(encoding="utf-8"))
-    rep["described"] += 1
+    rep["output_path"] = str(w / "elsewhere.json")
     rpath.write_text(json.dumps(rep), encoding="utf-8")
     assert _complete(ctx, action) == {"describe-1": False}
-    assert "the output" in rejections(w)[-1][1]
+    assert "output_path" in rejections(w)[-1][1]
     manifest = (w / rd.manifest_rel(1)).read_bytes()
     action = _issue_describe(ctx)
     assert action["attempts"] == {"describe-1": "describe-1-2"}

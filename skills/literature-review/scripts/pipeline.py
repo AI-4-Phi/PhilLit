@@ -1435,8 +1435,9 @@ def complete_unit(ctx, unit: str, attempt: str | None, *, state: dict | None = N
 def _complete_describe(ctx, unit: str, spec: UnitSpec, k: int, attempt: str, state: dict,
                        reject) -> bool:
     """Batch k's attempt: the report (schema, this attempt, the output path,
-    the manifest hash saved at issue), the output file's counts against the
-    report's, then ``research_describe.accept`` (it re-hashes the manifest on
+    the manifest hash saved at issue), the output file's counts (a report
+    whose own counts differ is journaled, not failed), then
+    ``research_describe.accept`` (it re-hashes the manifest on
     disk and indexes every valid description), then the record. Every
     outcome charges the batch (``charge_attempt``): a failure before
     ``accept``, a missing report or output included, is a whole-report
@@ -1473,8 +1474,13 @@ def _complete_describe(ctx, unit: str, spec: UnitSpec, k: int, attempt: str, sta
     flags = [d.get("abstained") for d in desc["works"] if isinstance(d, dict)]
     counts = (sum(1 for f in flags if f is False), sum(1 for f in flags if f is True))
     if counts != (data["described"], data["abstained"]):
-        return fail(f"the report counts {data['described']} described and "
-                    f"{data['abstained']} abstained, the output {counts[0]} and {counts[1]}")
+        # The agent's counts are its own arithmetic (measured: wrong by one or
+        # two in 5 of 19 batches, one batch on every retry, with a complete
+        # output). Accuracy rests on the per-work checks in ``accept``, so a
+        # miscount is journaled, never a failure.
+        ctx.store.journal("describe_count_mismatch", unit=unit, attempt=attempt,
+                          reported=[data["described"], data["abstained"]],
+                          counted=list(counts))
     acceptance = rd.accept(ctx.workdir, desc, k, attempt, manifest_sha256=saved)
     _charge_describe(state, k, None, acceptance)
     if acceptance.errors:
@@ -1484,7 +1490,7 @@ def _complete_describe(ctx, unit: str, spec: UnitSpec, k: int, attempt: str, sta
     inputs = list(dict.fromkeys([*spec.inputs(k), *spec.bound_inputs(ctx.workdir, k)]))
     ctx.store.write_record(unit, inputs=manifest(ctx.workdir, inputs), outputs=owned,
                            result={"attempt": attempt, "role": spec.role, "step_status": "ok",
-                                   "manifest_sha256": saved,
+                                   "manifest_sha256": saved, "counted": list(counts),
                                    "accepted": len(acceptance.accepted),
                                    "failed": sorted(acceptance.failed)})
     ctx.store.journal("unit_complete", unit=unit, attempt=attempt, status="ok",
