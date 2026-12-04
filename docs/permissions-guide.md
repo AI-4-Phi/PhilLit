@@ -128,7 +128,7 @@ Agents specify `model`, `effort` and `tools` in their frontmatter (see `agents/`
 |-------|-------|-------|
 | `literature-review-planner` | `opus`, medium | Read, Write |
 | `literature-finder` | `sonnet`, medium | Bash, Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, ToolSearch and the two verbatim fetch tools (`web_evidence.VERBATIM_FETCHERS`; skipped when a user lacks them) |
-| `literature-annotator` | `sonnet`, medium | Read, Write, Glob, Grep |
+| `literature-annotator` | `sonnet`, medium | Read, Write, Edit, Glob, Grep |
 | `literature-describer` | `sonnet`, medium | Read, Write, Glob, Grep |
 | `synthesis-planner` | `opus`, medium | Glob, Grep, Read, Write |
 | `synthesis-writer` | `sonnet`, high | Glob, Grep, Read, Write |

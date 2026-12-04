@@ -37,8 +37,8 @@ state machine and the CLI): ``state["attempts"]`` ``{unit: int}``,
 ``research/verified-<n>.json`` ``drops`` (``{pointers, outcome, detail}``)
 and its ``records`` with outcome ``conflict`` (``key``, ``raw``, ``detail``),
 ``research/annotations-<n>.json`` ``works`` (``decision``, ``reason``),
-``research/works.json`` (Merge: ``works`` with ``members``, ``content_id``,
-``disagreements``), the ``bib-<n>`` records' ``final_keys``, ``aliases`` and
+``research/works.json`` (Merge: ``works`` with ``members``, ``outcome``,
+``detail``, ``raw``, ``content_id``, ``disagreements``), the ``bib-<n>`` records' ``final_keys``, ``aliases`` and
 ``drops``, the ``build`` record's ``key_remaps`` and ``key_refused``, the
 ``merge`` record's ``error``, the describe index
 (``research_describe.described``), ``state["describe_batches"]`` and
@@ -614,7 +614,7 @@ def _row_text(row: dict) -> str:
     d = row["disposition"]
     if d == "verify_drop":
         return f"{'; '.join(row['pointers']) or 'no pointer'}: {row['reason']}{detail}"
-    if d in ("domain_drop", "bib_drop"):
+    if d in ("domain_drop", "bib_drop", "untraced"):
         return f"{row['key']}{where}: {row['reason']}{detail}"
     if d == "merged":
         text = f"{row['key']}{where}: merged into kept work {row['work']}"
@@ -639,29 +639,28 @@ def _not_kept(rows: list[dict], bib: dict | None) -> dict:
              if isinstance(x, dict)]
     return {"verify": pick("verify_drop"), "annotate": pick("domain_drop"),
             "bib": pick("bib_drop"), "build": pick("build_remap"),
-            "merged": pick("merged"), "basis_changed": basis}
+            "merged": pick("merged"), "untraced": pick("untraced"),
+            "basis_changed": basis}
 
 
-def _not_confirmed(ctx, n: int, bib: dict | None) -> list[dict]:
-    """Domain n's works Verify kept although CrossRef did not confirm them
-    (records with outcome ``conflict`` in ``verified-<n>.json``): {key,
-    source, detail}. With a bib record, only the works in the bib, by their
-    final key (``final_keys``); without one, every such work by Verify's
-    key. Residual: Build's key remaps (a dedupe merge) are not applied."""
-    verified = _read_json(locate(ctx, f"{RESEARCH_DIR}/verified-{n}.json"))
+def _not_confirmed(n: int, bib: dict | None, res: dict) -> list[dict]:
+    """Domain n's works Merge kept although CrossRef did not confirm them
+    (``outcome`` ``conflict`` in ``works.json``, the pick's own outcome):
+    {key, source, detail}. With a bib record, the works in the bib (every
+    final key of ``final_keys`` and ``aliases``); without one, the works n
+    kept in its annotations."""
     finals = (bib or {}).get("final_keys")
+    if isinstance(finals, dict):
+        aliases = bib.get("aliases") if isinstance(bib.get("aliases"), dict) else {}
+        held = {*finals.values(), *aliases.values()}
+    else:
+        held = {w["key"] for w in res["works"] or [] if n in _keeping(w, res)}
     out = []
-    for r in (verified.get("records") if isinstance(verified, dict) else None) or []:
-        if not isinstance(r, dict) or r.get("outcome") != "conflict":
-            continue
-        key = r.get("key")
-        if isinstance(finals, dict):
-            if key not in finals:
-                continue
-            key = finals[key]
-        raw = r.get("raw") if isinstance(r.get("raw"), dict) else {}
-        out.append({"key": key, "source": ", ".join(sorted(raw)) or None,
-                    "detail": r.get("detail")})
+    for w in res["works"] or []:
+        if w["key"] in held and w.get("outcome") == "conflict":
+            raw = w.get("raw") if isinstance(w.get("raw"), dict) else {}
+            out.append({"key": w["key"], "source": ", ".join(sorted(raw)) or None,
+                        "detail": w.get("detail")})
     return out
 
 
@@ -751,7 +750,8 @@ def _not_described(ctx, state: dict, res: dict) -> dict:
         tries = id_attempts.get(cid, 0)
         spent = isinstance(batch, dict) and (batch.get("attempts") or 0) >= rd.MAX_ATTEMPTS
         if tries >= rd.MAX_ATTEMPTS or spent:
-            out["failed_batch"].append({**item, "batch": k, "attempts": tries})
+            out["failed_batch"].append({**item, "batch": k, "attempts": max(
+                tries, (batch or {}).get("attempts") or 0)})
     return out
 
 
@@ -796,7 +796,7 @@ def _domain(ctx, d: dict, res: dict, remaps: dict, refused: list) -> dict:
              "sources": bib.get("entries") if accepted else None,
              "source_issues": issues if rep else [], "notable_gaps": None,
              "dispositions": rows, "not_kept": _not_kept(rows, bib),
-             "not_confirmed": _not_confirmed(ctx, n, bib)}
+             "not_confirmed": _not_confirmed(n, bib, res)}
     if accepted and not entry["source_issues"]:
         entry["notable_gaps"] = _notable_gaps(ctx, n)
     return entry
@@ -916,6 +916,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "not_kept": {k: sum(len(d["not_kept"][k]) for d in domains)
                      for k in ("verify", "annotate", "bib", "build")},
         "merged": sum(len(d["not_kept"]["merged"]) for d in domains),
+        "untraced": sum(len(d["not_kept"]["untraced"]) for d in domains),
         "merge_errors": len(report["merge_errors"]),
         "shared_works": len(report["shared_works"]),
         "merge_disagreements": len(report["merge_disagreements"]),
@@ -1133,6 +1134,10 @@ def _md_not_kept(data: dict) -> list[str]:
         if nk["merged"]:
             parts.append(f"Domain {d['name']}, {_MERGED_WORDS}:")
             parts.extend(_fence(x) for x in nk["merged"])
+        if nk["untraced"]:
+            parts.append(f"Domain {d['name']}, candidates no record accounts for (a broken "
+                         "record: report it):")
+            parts.extend(_fence(x) for x in nk["untraced"])
         if nk["basis_changed"]:
             parts.append(f"Domain {d['name']}, kept works whose note was not written from "
                          "the attested abstract:")
@@ -1158,7 +1163,8 @@ def _md_shared(data: dict) -> list[str]:
     for w in data["shared_works"]:
         found = _domain_list(f"{d['name'] or names.get(d['n'])}" for d in w["domains"])
         kept = _domain_list(names.get(n, n) for n in w["kept_by"])
-        text = f"{w['key']} ({w['work']}): found by {found}; kept by {kept}."
+        parts.append(_fence(f"{w['key']} ({w['work']})"))
+        text = f"Found by {found}; kept by {kept}."
         if w["dropped_by"]:
             text += " Dropped by " + _domain_list(names.get(x["n"], x["n"])
                                                   for x in w["dropped_by"]) + ", with the reason:"
@@ -1200,8 +1206,8 @@ def _md_not_described(data: dict) -> list[str]:
             for x in items:
                 tail = f"; batch {x['batch']}, {x['attempts']} failed attempt(s)" \
                     if key == "failed_batch" else ""
-                rows.append(f"- {x['key']} ({x['work']}), kept by {_domain_list(x['domains'])}{tail}")
-            parts.append("\n".join(rows))
+                rows.append(f"{x['key']} ({x['work']}), kept by {_domain_list(x['domains'])}{tail}")
+            parts.append(_fence("\n".join(rows)))
     return parts
 
 
@@ -1210,9 +1216,10 @@ def _md_build_joined(data: dict) -> list[str]:
     for x in data["build_joined"]:
         def one(key, label):
             return f"{key} ({label})" if label else key
-        parts.append(f"Build joined {one(x['removed'], x['removed_work'])} into "
-                     f"{one(x['survivor'], x['survivor_work'])}; Merge had kept them apart. "
-                     "The survivor's note wins.")
+        parts.append("Build joined these two works; Merge had kept them apart. The survivor's "
+                     "note wins:")
+        parts.append(_fence(f"{one(x['removed'], x['removed_work'])} -> "
+                            f"{one(x['survivor'], x['survivor_work'])}"))
     return parts
 
 
@@ -1528,6 +1535,9 @@ def render_digest(data: dict, summary_rel: str) -> str:
     if c["merged"]:
         lines.append(f"{_n(c['merged'], 'candidate')} merged into a kept work "
                      "(see Candidates not kept).")
+    if c["untraced"]:
+        lines.append(f"{_n(c['untraced'], 'candidate')} with no traceable disposition, which "
+                     "means a record is broken (see Candidates not kept).")
     if c["shared_works"]:
         lines.append(f"{_n(c['shared_works'], 'work')} found by more than one domain "
                      "(see Shared works).")

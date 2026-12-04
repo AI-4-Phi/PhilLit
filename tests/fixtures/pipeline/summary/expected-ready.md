@@ -84,7 +84,11 @@ Full-text pass: rejected: identity_mismatch 1; 1 stored PDFs matched no entry.
 
 ## Shared works
 
-smith2019deep (Smith 2019, "Deep Trust"): found by Epistemic trust, Machine testimony; kept by Epistemic trust. Dropped by Machine testimony, with the reason:
+```
+smith2019deep (Smith 2019, "Deep Trust")
+```
+
+Found by Epistemic trust, Machine testimony; kept by Epistemic trust. Dropped by Machine testimony, with the reason:
 
 ```
 Domain Machine testimony: off the domain's question
@@ -169,19 +173,27 @@ smith2 (intermediate_files/json/s2_2_main.json record 1): off the domain's quest
 
 No abstract text was available, so the note says the argument is not described:
 
-- muller2020trust (Müller 2020, "Trust"), kept by Machine testimony
+```
+muller2020trust (Müller 2020, "Trust"), kept by Machine testimony
+```
 
 The page has no usable verbatim text, so the note says the argument is not described and the entry has no fills or span:
 
-- gone2021post (Roe 2021, "Gone"), kept by Epistemic trust
+```
+gone2021post (Roe 2021, "Gone"), kept by Epistemic trust
+```
 
 The describer abstained, because the text does not state the argument:
 
-- lange2026deference (Lange 2026, "Epistemic Deference"), kept by Epistemic trust
+```
+lange2026deference (Lange 2026, "Epistemic Deference"), kept by Epistemic trust
+```
 
 The describer gave no valid description (the review was blocked):
 
-- wang2022failed (Wang 2022, "A Failed Batch"), kept by Machine testimony; batch 1, 2 failed attempt(s)
+```
+wang2022failed (Wang 2022, "A Failed Batch"), kept by Machine testimony; batch 1, 2 failed attempt(s)
+```
 
 ## Sections
 
@@ -213,7 +225,11 @@ Tier override (user request): lange2026deference, lange2026epistemic (EVIDENCE-E
 
 ## Build joined works Merge kept apart
 
-Build joined lange2026deference (Lange 2026, "Epistemic Deference") into lange2026epistemic (Lange 2026, "Epistemic Deference to Machines"); Merge had kept them apart. The survivor's note wins.
+Build joined these two works; Merge had kept them apart. The survivor's note wins:
+
+```
+lange2026deference (Lange 2026, "Epistemic Deference") -> lange2026epistemic (Lange 2026, "Epistemic Deference to Machines")
+```
 
 ## Key refusals
 

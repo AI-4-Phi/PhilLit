@@ -564,8 +564,9 @@ def test_shared_works_name_who_found_kept_and_dropped_each(tmp_path):
     assert [d["name"] for d in w["domains"]] == ["Epistemic trust", "Machine testimony"]
     assert w["dropped_by"] == [{"n": 2, "reason": "off the domain's question"}]
     section = md.split("## Shared works", 1)[1].split("\n## ", 1)[0]
-    assert 'smith2019deep (Smith 2019, "Deep Trust"): found by Epistemic trust, Machine testimony; ' \
-           "kept by Epistemic trust. Dropped by Machine testimony, with the reason:" in section
+    assert '```\nsmith2019deep (Smith 2019, "Deep Trust")\n```\n\nFound by Epistemic trust, ' \
+           "Machine testimony; kept by Epistemic trust. Dropped by Machine testimony, with " \
+           "the reason:" in section
     assert "```\nDomain Machine testimony: off the domain's question\n```" in section
     assert ("1 work found by more than one domain (see Shared works)."
             in sm.render_digest(data, "x"))
@@ -604,7 +605,7 @@ def test_not_described_splits_into_four_reasons(tmp_path):
     assert nd["failed_batch"][0]["batch"] == 1 and nd["failed_batch"][0]["attempts"] == 2
     section = md.split("## Not described", 1)[1].split("\n## ", 1)[0]
     for key in ("muller2020trust", "gone2021post", "lange2026deference", "wang2022failed"):
-        assert f"- {key} (" in section
+        assert f"\n{key} (" in section
     assert "smith2019deep" not in section and "lange2026epistemic" not in section
     assert ("Argument not described for 4 kept works: 1 no abstract text, 1 page without "
             "verbatim text, 1 abstained by the describer, 1 failed batch (see Not described)."
@@ -620,6 +621,33 @@ def test_a_batch_still_in_progress_is_not_a_failure(tmp_path):
                                                      "manifest_sha256": "c" * 64}}})
     data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
     assert data["not_described"]["failed_batch"] == []
+
+
+def test_a_failed_batch_never_shows_zero_attempts(tmp_path):
+    """The batch's own attempts count when no id was charged (a batch whose
+    reports failed as a whole)."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.save_state({"describe_batches": {"1": {"ids": [cid("wang")], "attempts": 2,
+                                                     "manifest_sha256": "c" * 64}}})
+    data, md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert data["not_described"]["failed_batch"][0]["attempts"] == 2
+    assert "batch 1, 2 failed attempt(s)" in md
+
+
+def test_untraced_candidates_are_named_only_when_there_are_some(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["counts"]["untraced"] == 0 and "no traceable disposition" not in sm.render_digest(data, "x")
+    ctx.store.write_record("bib-1", inputs={}, outputs={}, result={
+        "step_status": "ok", "entries": 1, "final_keys": {}, "aliases": {}, "drops": [],
+        "basis_changed": []})
+    data, md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert data["counts"]["untraced"] == 4
+    assert ("4 candidates with no traceable disposition, which means a record is broken "
+            "(see Candidates not kept).") in sm.render_digest(data, "x")
+    assert "candidates no record accounts for" in md
 
 
 def test_a_work_nobody_kept_needs_no_description(tmp_path):
@@ -642,9 +670,9 @@ def test_build_joined_works_name_both_keys_and_works(tmp_path):
         "removed": "lange2026deference", "survivor": "lange2026epistemic",
         "removed_work": 'Lange 2026, "Epistemic Deference"',
         "survivor_work": 'Lange 2026, "Epistemic Deference to Machines"'}]
-    assert ('Build joined lange2026deference (Lange 2026, "Epistemic Deference") into '
-            'lange2026epistemic (Lange 2026, "Epistemic Deference to Machines"); Merge had '
-            "kept them apart." in md)
+    assert ("Build joined these two works; Merge had kept them apart. The survivor's note "
+            'wins:\n\n```\nlange2026deference (Lange 2026, "Epistemic Deference") -> '
+            'lange2026epistemic (Lange 2026, "Epistemic Deference to Machines")\n```') in md
     assert ("1 pair of works Build joined that Merge kept apart "
             "(see Build joined works Merge kept apart)." in sm.render_digest(data, "x"))
 
@@ -1070,20 +1098,40 @@ def test_a_probe_error_stop_is_not_called_a_time_bound():
 
 
 def _kept_conflicts(ctx):
-    """Domain 1's Verify kept two works CrossRef does not confirm; the
-    annotator dropped one, so only the other is in the bib."""
+    """Merge's works for domain 1: two CrossRef conflicts (the annotator
+    dropped one, so only the other is in the bib), a conflict reached only
+    through an alias (its pick is the second member), and a matched work one
+    of whose Verify records is a conflict (the pick's outcome decides)."""
+    def w(key, members, outcome, pick=None, raw=None, detail=None):
+        x = work(key, members, outcome=outcome)
+        x["raw"] = raw or {"s2": "x"}
+        x["detail"] = detail
+        if pick:
+            x["pick"] = {"domain": 1, "local": pick}
+        return x
+    write_json(ctx, f"{RES}/works.json", {"version": 1, "merge_version": 1, "works": [
+        w("chen2026supportinga", [(1, "chen1")], "conflict",
+          detail="title: s2 'Supporting or Replacing' vs crossref 'AI-based cognitive "
+                 "offloading'; first author: s2 Chen vs crossref Jiang"),
+        w("deng2024trust", [(1, "deng1")], "conflict", raw={"s2": "y"}, detail="first author"),
+        w("park2025alias", [(1, "park1"), (1, "park1b")], "conflict", pick="park1b",
+          raw={"openalex": "p"}, detail="title: openalex vs crossref"),
+        w("smith2019deep", [(1, "smith1"), (1, "smith1b")], "matched", detail="identity agrees")]})
     write_json(ctx, f"{RES}/verified-1.json", {"version": 1, "domain": 1, "drops": [], "records": [
-        {"key": "chen2026supporting", "outcome": "conflict", "raw": {"s2": "x"},
-         "detail": "title: s2 'Supporting or Replacing' vs crossref 'AI-based cognitive "
-                   "offloading'; first author: s2 Chen vs crossref Jiang"},
-        {"key": "deng2024trust", "outcome": "conflict", "raw": {"s2": "y"},
-         "detail": "first author: s2 Deng vs crossref 邓"},
-        {"key": "smith2019deep", "outcome": "matched", "raw": {"s2": "z", "crossref": "w"},
-         "detail": "identity agrees"}]})
+        {"key": "chen1", "outcome": "conflict", "pointers": []},
+        {"key": "deng1", "outcome": "conflict", "pointers": []},
+        {"key": "park1", "outcome": "matched", "pointers": []},
+        {"key": "park1b", "outcome": "conflict", "pointers": []},
+        {"key": "smith1", "outcome": "matched", "pointers": []},
+        {"key": "smith1b", "outcome": "conflict", "pointers": []}]})
+    write_json(ctx, f"{RES}/annotations-1.json", {"version": 2, "domain": 1, "works": [
+        {"key": k, "decision": "keep" if k != "deng1" else "drop", "reason": "r"}
+        for k in ("chen1", "deng1", "park1", "park1b", "smith1", "smith1b")]})
     ctx.store.write_record("bib-1", inputs={}, outputs={}, result={
-        "step_status": "ok", "entries": 2, "drops": [], "basis_changed": [],
-        "final_keys": {"chen2026supporting": "chen2026supportinga",
-                       "smith2019deep": "smith2019deep"}})
+        "step_status": "ok", "entries": 3, "drops": [], "basis_changed": [],
+        "final_keys": {"chen1": "chen2026supportinga", "park1": "park2025alias",
+                       "smith1": "smith2019deep"},
+        "aliases": {"park1b": "park2025alias", "smith1b": "smith2019deep"}})
 
 
 def test_works_not_confirmed_by_crossref_are_listed_and_counted(tmp_path):
@@ -1094,15 +1142,48 @@ def test_works_not_confirmed_by_crossref_are_listed_and_counted(tmp_path):
     assert data["domains"][0]["not_confirmed"] == [
         {"key": "chen2026supportinga", "source": "s2",
          "detail": "title: s2 'Supporting or Replacing' vs crossref 'AI-based cognitive "
-                   "offloading'; first author: s2 Chen vs crossref Jiang"}]
+                   "offloading'; first author: s2 Chen vs crossref Jiang"},
+        {"key": "park2025alias", "source": "openalex", "detail": "title: openalex vs crossref"}]
     assert data["domains"][1]["not_confirmed"] == []
-    assert data["counts"]["not_confirmed"] == 1
+    assert data["counts"]["not_confirmed"] == 2
     assert "## Not confirmed by CrossRef" in md
     section = md.split("## Not confirmed by CrossRef", 1)[1].split("\n## ", 1)[0]
     assert "chen2026supportinga (s2): title: s2 'Supporting or Replacing'" in section
     assert "deng2024trust" not in section and "smith2019deep" not in section
     digest = sm.render_digest(data, "run-summary.md")
-    assert "1 kept work not confirmed by CrossRef (see Not confirmed by CrossRef)." in digest
+    assert "2 kept works not confirmed by CrossRef (see Not confirmed by CrossRef)." in digest
+
+
+def test_a_conflict_record_that_is_not_the_pick_is_not_listed(tmp_path):
+    """smith1b's own Verify record is a conflict, but the work's outcome (the
+    pick's) is matched: the slice and the bib show the pick's."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    _kept_conflicts(ctx)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert "smith2019deep" not in [x["key"] for x in data["domains"][0]["not_confirmed"]]
+
+
+def test_a_conflict_pick_reached_through_an_alias_is_listed(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    _kept_conflicts(ctx)
+    bib = ctx.store.read_record("bib-1")["result"]
+    bib["final_keys"].pop("park1")      # only the alias leads to the work
+    ctx.store.write_record("bib-1", inputs={}, outputs={}, result=bib)
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    keys = [x["key"] for x in data["domains"][0]["not_confirmed"]]
+    assert keys.count("park2025alias") == 1
+
+
+def test_without_a_bib_record_the_works_the_domain_kept_are_checked(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    _kept_conflicts(ctx)
+    ctx.store.drop_record("bib-1")
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    assert [x["key"] for x in data["domains"][0]["not_confirmed"]] == [
+        "chen2026supportinga", "park2025alias"]     # deng1 was dropped by the annotator
 
 
 def test_no_kept_conflict_no_section(tmp_path):
