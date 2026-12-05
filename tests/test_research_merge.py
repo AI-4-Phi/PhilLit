@@ -443,10 +443,12 @@ def test_merge_version_is_3():
 
 def test_an_api_record_url_is_no_page_identity():
     """Chapters of one book can share their publisher's URL: only web
-    records are grouped by page. One title, one year, two authors: only the
-    page could join them."""
-    a = rec("smith2020one", "Chapter One", extra={"url": "https://press.org/book"})
-    b = rec("jones2020two", "Chapter One", "2020", "Jones, Ann", n=2,
+    records are grouped by page. One title, one year, and two organisations
+    as authors (the named-author veto skips them; the title pass keys them
+    apart): only the page could join them."""
+    a = rec("acme2020one", "Chapter One", "2020", "{Acme Institute}",
+            extra={"url": "https://press.org/book"})
+    b = rec("other2020two", "Chapter One", "2020", "{Other Institute}", n=2,
             extra={"url": "https://press.org/book"})
     assert len(merged({1: vf(1, a), 2: vf(2, b)})[0]["works"]) == 2
 
