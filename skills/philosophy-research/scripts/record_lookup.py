@@ -26,6 +26,9 @@ Contract, the same for every function:
 "Not found" and "could not ask" must never be confused: Verify turns the first
 into a finding and the second into "unverified, try again".
 
+`fresh_negatives()` makes a cached not-found a miss for the length of its
+block (a user re-checking after a fix); outside it nothing changes.
+
 Circuit breaker: inside `circuit_breaker()` (Verify enters it once per step
 call), a source that raised LookupUnavailable is not asked again; a later
 cache MISS for it raises LookupUnavailable at once, without a request or a
@@ -88,6 +91,8 @@ class LookupRejected(Exception):
 
 # source -> detail of the outage, while a circuit_breaker() is open.
 _BREAKER: Optional[dict] = None
+# True inside fresh_negatives(): a cached not-found is asked again.
+_FRESH = False
 
 
 @contextlib.contextmanager
@@ -102,6 +107,21 @@ def circuit_breaker():
         yield _BREAKER
     finally:
         _BREAKER = outer
+
+
+@contextlib.contextmanager
+def fresh_negatives():
+    """For the length of the block, a cached not-found (None, an empty list or a rejected
+    request) counts as a cache miss, so the source is asked again; a cached
+    record still serves, and the new answer replaces the stored one. For a
+    user re-checking a citation after fixing it. Off by default."""
+    global _FRESH
+    outer = _FRESH
+    _FRESH = True
+    try:
+        yield
+    finally:
+        _FRESH = outer
 
 
 class _Backoff(ExponentialBackoff):
@@ -173,9 +193,9 @@ def _cached(name: str, source: str, args: dict, fetch: Callable[[], Any]) -> Any
     except Exception:  # noqa: BLE001 - a broken cache must never block a lookup
         hit = None
     # The envelope lets a cached None (not-found) differ from a cache miss.
-    if isinstance(hit, dict) and "value" in hit:
+    if isinstance(hit, dict) and "value" in hit and not (_FRESH and hit["value"] in (None, [])):
         return hit["value"]
-    if isinstance(hit, dict) and isinstance(hit.get("rejected"), str):
+    if isinstance(hit, dict) and isinstance(hit.get("rejected"), str) and not _FRESH:
         raise LookupRejected(source, hit["rejected"])
     if _BREAKER is not None and source in _BREAKER:
         raise LookupUnavailable(source, f"{_BREAKER[source]} (unavailable earlier in this call)")

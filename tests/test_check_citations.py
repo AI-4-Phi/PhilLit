@@ -1,0 +1,680 @@
+"""Tests for check_citations.py (PL-45: confirm a citation, check a .bib file).
+
+Every lookup is faked (a `Fake` passed as `lookups`), except the outage
+tests, which stub verify_paper's functions so record_lookup's own
+classification and circuit breaker run."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+RESEARCH = ROOT / "skills" / "philosophy-research" / "scripts"
+if str(RESEARCH) not in sys.path:
+    sys.path.insert(0, str(RESEARCH))
+
+import check_citations as cc  # noqa: E402
+import record_lookup  # noqa: E402
+import verify_paper  # noqa: E402
+from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
+
+
+# ------------------------------------------------------------- record shapes
+
+
+def cr(title, year, authors=(("Smith", "Jane"),), doi="10.1/x", container="Mind",
+       publisher="OUP", kind="article", year_basis="published-print", editors=()):
+    return {"verified": True, "doi": doi, "title": title,
+            "authors": [{"family": f, "given": g} for f, g in authors],
+            "editors": [{"family": f, "given": g} for f, g in editors],
+            "year": year, "year_basis": year_basis, "container_title": container,
+            "series": "", "volume": "1", "issue": "2", "page": "3-4",
+            "publisher": publisher, "type": "journal-article",
+            "suggested_bibtex_type": kind}
+
+
+def oa(title, year, authors=("Jane Smith",), doi=None, venue=None, publisher="OUP"):
+    return {"openalex_id": "W1", "doi": doi, "title": title,
+            "authors": [{"name": a} for a in authors], "publication_year": year,
+            "source": ({"name": venue, "type": "journal", "publisher": publisher}
+                       if venue else {"name": None, "type": "book", "publisher": publisher}),
+            "biblio": None}
+
+
+def s2(title, year, authors=("Jane Smith",), doi=None, venue="Mind"):
+    return {"paperId": "p1", "title": title, "year": year,
+            "authors": [{"name": a} for a in authors], "doi": doi,
+            "venue": venue, "journal": {"name": venue} if venue else None,
+            "publicationTypes": ["JournalArticle"]}
+
+
+class Fake:
+    """Answers from tables. `down` names functions that raise
+    LookupUnavailable; `reject` ones that raise LookupRejected."""
+
+    def __init__(self, *, by_doi=None, search=None, s2=None, openalex=None, down=(),
+                 reject=()):
+        self.by_doi = by_doi or {}
+        self.search = search or {}
+        self.s2 = s2 or {}
+        self.openalex = openalex or {}
+        self.down = set(down)
+        self.reject = set(reject)
+        self.calls = []
+
+    def _gate(self, name, source):
+        if name in self.down:
+            raise LookupUnavailable(source, "down")
+        if name in self.reject:
+            raise LookupRejected(source, "rejected request (400)")
+
+    def crossref_by_doi(self, doi):
+        self.calls.append(("crossref_by_doi", doi))
+        self._gate("crossref_by_doi", "crossref")
+        return self.by_doi.get(doi.lower())
+
+    def crossref_search(self, title, author=None, year=None):
+        self.calls.append(("crossref_search", title, author, year))
+        self._gate("crossref_search", "crossref")
+        if (title, year) in self.search:
+            return self.search[(title, year)]
+        return self.search.get(title)
+
+    def s2_title_search(self, title, year=None):
+        self.calls.append(("s2_title_search", title, year))
+        self._gate("s2_title_search", "s2")
+        return list(self.s2.get(title, []))
+
+    def openalex_title_search(self, title, year=None):
+        self.calls.append(("openalex_title_search", title, year))
+        self._gate("openalex_title_search", "openalex")
+        return list(self.openalex.get(title, []))
+
+
+def cite(title, author=None, year=None, doi=None, venue=None, **kw):
+    return cc.cited_from_input({"title": title, "author": author, "year": year,
+                                "doi": doi, "venue": venue, **kw})
+
+
+def check(c, fake, fallback=True):
+    return cc.check_one(c, lookups=fake, fallback=fallback)
+
+
+def field(result, name):
+    return next((d for d in result["differs"] if d["field"] == name), None)
+
+
+TITLE = "Moral Luck and the Problem of Blame"
+
+
+# ------------------------------------------------------------------ DOI path
+
+
+def test_a_real_doi_of_another_work_is_doi_other_work():
+    # Over half the cited title's words occur in the record's title: the
+    # overlap test verify_paper --verify-metadata used would have passed it.
+    other = cr("Moral Luck and the Problem of Free Will", "2001",
+               authors=(("Jones", "Ann"),), doi="10.1/other")
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/other"), Fake(by_doi={"10.1/other": other}))
+    assert r["verdict"] == "doi_other_work"
+    assert r["record"]["title"] == "Moral Luck and the Problem of Free Will"
+
+
+def test_doi_other_work_reports_the_found_works_doi_as_a_correction():
+    other = cr("Something Else Entirely", "2001", authors=(("Jones", "Ann"),), doi="10.1/other")
+    right = cr(TITLE, "2001", doi="10.1/right")
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/other"),
+              Fake(by_doi={"10.1/other": other}, search={TITLE: right}))
+    assert r["verdict"] == "doi_other_work"
+    assert r["doi_correction"] == "10.1/right"
+
+
+@pytest.mark.parametrize("year", ["2000", "2002", "1991", "2011"])
+def test_a_real_doi_with_a_wrong_year_is_a_correction(year):
+    rec = cr(TITLE, "2001")
+    r = check(cite(TITLE, "Smith", year, doi="10.1/x"), Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "corrections"
+    d = field(r, "year")
+    assert d == {"field": "year", "cited": year, "record": "2001", "source": "crossref",
+                 **({"note": d["note"]} if "note" in d else {})}
+    one_apart = abs(int(year) - 2001) == 1
+    assert ("online-first" in d.get("note", "")) == one_apart
+
+
+def test_a_real_doi_with_a_wrong_venue_is_a_correction():
+    rec = cr(TITLE, "2001", container="Mind")
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x", venue="Noûs"),
+              Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "corrections"
+    assert field(r, "venue")["record"] == "Mind"
+
+
+def test_a_real_doi_with_a_wrong_coauthor_is_a_correction():
+    rec = cr(TITLE, "2001", authors=(("Smith", "Jane"), ("Doe", "John")))
+    c = cite(TITLE, year="2001", doi="10.1/x", authors=["Smith, Jane", "Roe, Richard"])
+    r = check(c, Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "corrections"
+    assert field(r, "authors") is not None
+    assert field(r, "first_author") is None
+
+
+def test_a_real_doi_and_title_with_a_wrong_first_author_is_a_correction():
+    # The DOI and the exact title both name the work: the first author is
+    # the citation's error, not evidence of another work.
+    rec = cr(TITLE, "2001", authors=(("Smith", "Jane"),))
+    r = check(cite(TITLE, "Brown", "2001", doi="10.1/x"), Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "corrections"
+    assert field(r, "first_author")["record"].startswith("Smith")
+
+
+def test_a_subtitle_only_title_with_another_first_author_is_doi_other_work():
+    # A reply titled as its target plus a subtitle, by someone else.
+    rec = cr(TITLE + ": A Reply", "2003", authors=(("Jones", "Ann"),))
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x"), Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "doi_other_work"
+
+
+def test_a_doi_record_that_cannot_establish_identity_falls_back_to_the_title_search():
+    no_author = cr(TITLE, "2001", authors=())
+    hit = cr(TITLE, "2001")
+    fake = Fake(by_doi={"10.1/x": no_author}, search={TITLE: hit})
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x"), fake)
+    assert r["verdict"] == "confirmed"
+    assert any(c[0] == "crossref_search" for c in fake.calls)
+
+
+def test_confirmed_lists_the_unchecked_fields():
+    rec = cr(TITLE, "2001", container="")
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x", venue="Mind"),
+              Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "confirmed"
+    assert "venue" in r["unchecked"]
+    assert "authors" in r["unchecked"]       # only the first author was given
+
+
+def test_a_year_from_crossrefs_created_date_is_unchecked():
+    rec = cr(TITLE, "2019", year_basis="created")
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x"), Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "confirmed"
+    assert "year" in r["unchecked"]
+
+
+def test_an_unregistered_doi_is_noted_and_the_title_search_decides():
+    hit = cr(TITLE, "2001", doi="10.1/real")
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/fake"), Fake(search={TITLE: hit}))
+    assert r["verdict"] == "corrections"
+    assert field(r, "doi") == {"field": "doi", "cited": "10.1/fake", "record": "10.1/real",
+                               "source": "crossref"}
+    assert any("not registered" in n for n in r["notes"])
+
+
+# --------------------------------------------------------------- title path
+
+
+def test_the_title_search_never_filters_on_the_cited_year():
+    hit = cr(TITLE, "2001", doi=None)
+    fake = Fake(search={TITLE: hit})
+    r = check(cite(TITLE, "Smith", "1975"), fake)
+    assert r["verdict"] == "corrections"
+    assert field(r, "year")["record"] == "2001"
+    assert [c for c in fake.calls if c[0] == "crossref_search"][0] == (
+        "crossref_search", TITLE, "Smith", None)
+    assert all(c[2] is None for c in fake.calls if c[0] != "crossref_search")
+
+
+@pytest.mark.parametrize("cited, record", [("Li", "Williams"), ("Lee", "Kleene"),
+                                           ("Smith", "Smithson")])
+def test_a_surname_inside_another_surname_is_no_identity(cited, record):
+    hit = cr(TITLE, "2001", authors=((record, "A"),))
+    r = check(cite(TITLE, cited, "2001"), Fake(search={TITLE: hit}))
+    assert r["verdict"] == "inconclusive"
+    assert r["verdict"] not in ("confirmed", "corrections")
+
+
+def test_a_book_absent_from_crossref_present_in_openalex():
+    title = "The Sources of Normativity"
+    book = oa(title, 1996, authors=("Christine M. Korsgaard",), publisher="Cambridge University Press")
+    c = cite(title, "Korsgaard", "1996")
+    assert check(c, Fake(openalex={title: [book]}), fallback=True)["verdict"] == "confirmed"
+    fake = Fake(openalex={title: [book]})
+    r = check(c, fake, fallback=False)
+    assert r["verdict"] == "not_found"
+    assert "not in CrossRef" in r["detail"]
+    assert [x[0] for x in fake.calls] == ["crossref_search"]
+
+
+def test_not_found_names_the_sources_that_answered_and_never_says_nonexistent():
+    r = check(cite(TITLE, "Smith", "2001"), Fake())
+    assert r["verdict"] == "not_found"
+    assert "CrossRef" in r["detail"] and "OpenAlex" in r["detail"]
+    assert "exist" not in r["detail"]
+
+
+def test_competing_works_are_inconclusive():
+    a = s2(TITLE, 1990, doi="10.1/a")
+    b = oa(TITLE, 2010, doi="10.1/b", venue="Mind")
+    r = check(cite(TITLE, "Smith"), Fake(s2={TITLE: [a]}, openalex={TITLE: [b]}))
+    assert r["verdict"] == "inconclusive"
+
+
+def test_the_cited_year_breaks_a_tie_between_identity_hits():
+    a = s2(TITLE, 2000, doi=None)
+    b = oa(TITLE, 2001, doi=None, venue="Mind")
+    r = check(cite(TITLE, "Smith", "2001"), Fake(s2={TITLE: [a]}, openalex={TITLE: [b]}))
+    assert r["verdict"] == "confirmed"
+    assert r["source"] == "openalex"
+
+
+def test_a_missing_first_author_is_inconclusive():
+    r = check(cite(TITLE, None, "2001"), Fake(search={TITLE: cr(TITLE, "2001")}))
+    assert r["verdict"] == "inconclusive"
+
+
+# ---------------------------------------------------------------- outages
+
+
+def test_an_unavailable_source_with_no_identity_is_could_not_check():
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x"),
+              Fake(down={"crossref_by_doi", "crossref_search"}), fallback=False)
+    assert r["verdict"] == "could_not_check"
+    assert "crossref" in r["unavailable"]
+
+
+def test_one_source_down_and_nothing_found_is_could_not_check_not_not_found():
+    r = check(cite(TITLE, "Smith", "2001"), Fake(down={"s2_title_search"}))
+    assert r["verdict"] == "could_not_check"
+    assert r["unavailable"] == ["s2"]
+
+
+def test_a_rejected_request_is_a_not_found_at_that_source():
+    r = check(cite(TITLE, "Smith", "2001"), Fake(reject={"crossref_search"}), fallback=False)
+    assert r["verdict"] == "not_found"
+
+
+def _stub_crossref(monkeypatch, by_doi, search):
+    calls = []
+
+    def fake_by_doi(doi, *a, **k):
+        calls.append(("doi", doi))
+        return by_doi(doi)
+
+    def fake_search(title, *a, **k):
+        calls.append(("search", title))
+        return search(title)
+
+    monkeypatch.setattr(verify_paper, "verify_by_doi", fake_by_doi)
+    monkeypatch.setattr(verify_paper, "search_by_metadata", fake_search)
+    return calls
+
+
+def test_a_malformed_response_inside_record_lookup_is_could_not_check(monkeypatch):
+    def boom(_):
+        raise KeyError("message")        # a LookupError subclass: not a not-found
+    calls = _stub_crossref(monkeypatch, boom, boom)
+    with record_lookup.circuit_breaker():
+        r = cc.check_one(cite(TITLE, "Smith", "2001", doi="10.1/x"),
+                         lookups=record_lookup, fallback=False)
+    assert r["verdict"] == "could_not_check"
+    # The breaker stops asking CrossRef after the first failure.
+    assert calls == [("doi", "10.1/x")]
+
+
+def test_an_outage_mid_file_leaves_earlier_results_and_later_could_not_check(monkeypatch, tmp_path):
+    state = {"n": 0}
+
+    def by_doi(doi):
+        state["n"] += 1
+        if state["n"] > 1:
+            raise RuntimeError("CrossRef API error: 503")
+        return cr(TITLE, "2001", doi=doi)
+
+    calls = _stub_crossref(monkeypatch, by_doi, lambda t: (_ for _ in ()).throw(
+        RuntimeError("CrossRef API error: 503")))
+    bib = tmp_path / "refs.bib"
+    bib.write_text(
+        "@article{a,\n  author = {Smith, Jane},\n  title = {" + TITLE + "},\n"
+        "  journal = {Mind},\n  year = {2001},\n  doi = {10.1/a}\n}\n\n"
+        "@article{b,\n  author = {Smith, Jane},\n  title = {Other},\n  year = {2002},\n"
+        "  doi = {10.1/b}\n}\n\n"
+        "@article{c,\n  author = {Smith, Jane},\n  title = {Third},\n  year = {2003},\n"
+        "  doi = {10.1/c}\n}\n", encoding="utf-8")
+    out, code = cc.check_bib(bib, lookups=record_lookup)
+    assert code == 0
+    verdicts = {r["key"]: r["verdict"] for r in out["results"]}
+    assert verdicts == {"a": "confirmed", "b": "could_not_check", "c": "could_not_check"}
+    # c was never asked: the breaker was open.
+    assert ("doi", "10.1/c") not in calls
+
+
+# ---------------------------------------------------------------- bib mode
+
+
+def write_bib(tmp_path, text, name="refs.bib"):
+    p = tmp_path / name
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+BIB = r"""@string{mind = "Mind"}
+
+@comment{exported by a reference manager}
+
+@article{goedel,
+  author = {G{\"o}del, Kurt and Mendon{\c{c}}a, Ana},
+  title = {{B}ayesian {E}pistemology Revisited},
+  journal = mind,
+  year = 2001,
+  doi = {https://doi.org/10.1/G}
+}
+
+@article{latex2,
+  author = "{\v{C}}apek, Karel",
+  title = "On R{\"o}botics",
+  journaltitle = {Mind},
+  date = {2001-03}
+}
+
+@misc{webpage,
+  author = {Smith, Jane},
+  title = {A Blog Post},
+  url = {https://example.org/post},
+  year = {2020}
+}
+
+@misc{preprint,
+  author = {Smith, Jane},
+  title = {A Preprint With a DOI},
+  doi = {10.1/pre},
+  year = {2020}
+}
+
+@online{site,
+  title = {Some Site},
+  url = {https://example.org}
+}
+
+@article{arx,
+  author = {Smith, Jane},
+  title = {An arXiv Paper},
+  eprint = {2101.00001},
+  archiveprefix = {arXiv},
+  year = {2021}
+}
+
+@incollection{child,
+  author = {Smith, Jane},
+  crossref = {parent}
+}
+
+@book{notitle,
+  author = {Smith, Jane},
+  year = {2001}
+}
+"""
+
+
+def _bib_fake():
+    return Fake(
+        by_doi={"10.1/g": cr("Bayesian Epistemology Revisited", "2001",
+                             authors=(("Gödel", "Kurt"), ("Mendonça", "Ana")),
+                             doi="10.1/G", container="Mind"),
+                "10.1/pre": cr("A Preprint With a DOI", "2020", doi="10.1/pre",
+                               kind="misc", container="")},
+        search={"On Röbotics": cr("On Röbotics", "2001", authors=(("Čapek", "Karel"),),
+                                  doi="10.1/c", container="Mind")})
+
+
+def test_bib_parses_latex_biblatex_and_every_value_form(tmp_path):
+    out, code = cc.check_bib(write_bib(tmp_path, BIB), lookups=_bib_fake())
+    assert code == 0
+    res = {r["key"]: r for r in out["results"]}
+    assert "mind" not in res and "comment" not in res       # @string / @comment are not entries
+    assert res["goedel"]["verdict"] == "confirmed"
+    assert "venue" in res["goedel"]["unchecked"]           # a macro is never read as text
+    assert res["latex2"]["verdict"] == "confirmed"         # journaltitle and date read
+    assert res["preprint"]["verdict"] == "confirmed"       # @misc with a DOI is audited
+    for key in ("webpage", "site", "arx", "child", "notitle"):
+        assert res[key]["verdict"] == "skipped", key
+    assert "arXiv" in res["arx"]["detail"]
+    assert "crossref" in res["child"]["detail"]
+
+
+def test_bib_runs_no_pipeline_hygiene_check(tmp_path):
+    out, code = cc.check_bib(write_bib(tmp_path, BIB), lookups=_bib_fake())
+    joined = " ".join(out["parse_errors"])
+    assert "BibLaTeX" not in joined and "escape" not in joined.lower()
+    assert "required" not in joined.lower()
+
+
+def test_duplicate_keys_are_reported_and_each_audited(tmp_path):
+    text = ("@article{a,\n  author = {Smith, Jane},\n  title = {" + TITLE + "},\n"
+            "  year = {2001}\n}\n\n"
+            "@article{a,\n  author = {Smith, Jane},\n  title = {" + TITLE + "},\n"
+            "  year = {1999}\n}\n")
+    out, code = cc.check_bib(write_bib(tmp_path, text),
+                             lookups=Fake(search={TITLE: cr(TITLE, "2001")}))
+    assert code == 0
+    assert out["duplicate_keys"] == ["a"]
+    assert [r["verdict"] for r in out["results"]] == ["confirmed", "corrections"]
+
+
+def test_bib_not_found_says_not_in_crossref(tmp_path):
+    text = "@book{k,\n  author = {Korsgaard, Christine},\n  title = {X Y Z},\n  year = {1996}\n}\n"
+    out, _ = cc.check_bib(write_bib(tmp_path, text), lookups=Fake())
+    assert out["results"][0]["verdict"] == "not_found"
+    assert "not in CrossRef" in out["results"][0]["detail"]
+
+
+def test_max_seconds_marks_the_rest_unchecked_time(tmp_path):
+    text = "".join(
+        f"@article{{k{i},\n  author = {{Smith, Jane}},\n  title = {{T{i}}},\n  year = {{2001}}\n}}\n\n"
+        for i in range(3))
+    ticks = iter([0, 0, 10, 10, 10, 10, 10, 10])
+    out, code = cc.check_bib(write_bib(tmp_path, text), lookups=Fake(), max_seconds=5,
+                             clock=lambda: next(ticks))
+    assert code == 0
+    assert [r["verdict"] for r in out["results"]] == ["not_found", "unchecked_time",
+                                                      "unchecked_time"]
+    assert out["unchecked_time"] == ["k1", "k2"]
+
+
+def test_an_unparseable_file_exits_1_and_an_unreadable_one_2(tmp_path):
+    out, code = cc.check_bib(write_bib(tmp_path, "this is not bibtex @@@ {"), lookups=Fake())
+    assert code == 1
+    bad = tmp_path / "bad.bib"
+    bad.write_bytes(b"@article{a, title = {\xff\xfe}}\n")
+    out, code = cc.check_bib(bad, lookups=Fake())
+    assert code == 2
+    out, code = cc.check_bib(tmp_path / "missing.bib", lookups=Fake())
+    assert code == 2
+
+
+def test_a_pybtex_error_is_reported_and_the_rest_is_still_checked(tmp_path):
+    text = ("@article{a,\n  author = {Smith, Jane},\n  title = {" + TITLE + "},\n"
+            "  journal = undefinedmacro,\n  year = {2001}\n}\n")
+    out, code = cc.check_bib(write_bib(tmp_path, text),
+                             lookups=Fake(search={TITLE: cr(TITLE, "2001")}))
+    assert code == 0
+    assert out["parse_errors"]
+    assert out["results"][0]["verdict"] == "confirmed"
+
+
+# --------------------------------------------------------------------- CLI
+
+
+def test_output_equal_to_the_input_is_refused(tmp_path, monkeypatch, capsys):
+    bib = write_bib(tmp_path, BIB)
+    monkeypatch.setattr(cc, "LOOKUPS", _bib_fake())
+    with pytest.raises(SystemExit) as exc:
+        cc.main(["bib", str(bib), "--output", str(tmp_path / "." / "refs.bib")])
+    assert exc.value.code == 2
+    assert bib.read_text(encoding="utf-8") == BIB
+
+
+def test_output_is_written_and_stdout_is_a_summary(tmp_path, monkeypatch, capsys):
+    bib = write_bib(tmp_path, BIB)
+    monkeypatch.setattr(cc, "LOOKUPS", _bib_fake())
+    out = tmp_path / "report.json"
+    with pytest.raises(SystemExit) as exc:
+        cc.main(["bib", str(bib), "--output", str(out)])
+    assert exc.value.code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["mode"] == "bib" and data["results"]
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["output"] == str(out) and summary["counts"]["skipped"] == 5
+
+
+def test_cite_cli_with_flags_and_json(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cc, "LOOKUPS", Fake(search={TITLE: cr(TITLE, "2001")}))
+    with pytest.raises(SystemExit) as exc:
+        cc.main(["cite", "--title", TITLE, "--author", "Smith", "--year", "2001"])
+    assert exc.value.code == 0
+    assert json.loads(capsys.readouterr().out)["results"][0]["verdict"] == "confirmed"
+    items = tmp_path / "items.json"
+    items.write_text(json.dumps([{"title": TITLE, "author": "Smith", "year": "2001"},
+                                 {"title": "Nothing Like It", "author": "Doe"}]),
+                     encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        cc.main(["cite", "--json", str(items)])
+    assert exc.value.code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["verdict"] for r in out["results"]] == ["confirmed", "not_found"]
+
+
+def test_no_cache_asks_a_cached_not_found_again(monkeypatch):
+    calls = []
+
+    def search(title, *a, **k):
+        calls.append(title)
+        raise LookupError("No matching papers found")
+
+    monkeypatch.setattr(verify_paper, "search_by_metadata", search)
+    assert record_lookup.crossref_search("A Title", "Smith") is None
+    assert record_lookup.crossref_search("A Title", "Smith") is None
+    assert calls == ["A Title"]
+    with record_lookup.fresh_negatives():
+        assert record_lookup.crossref_search("A Title", "Smith") is None
+    assert calls == ["A Title", "A Title"]
+
+
+# ------------------------------------------------- found in the live run
+
+
+def test_a_reprint_that_outranks_the_cited_article_is_not_its_correction():
+    # Live: Frankfurt's 1969 article, cited as 1970, came back as its 2017
+    # reprint in a Routledge volume. A second search in the cited year's
+    # window finds the article itself.
+    title = "Alternate Possibilities and Moral Responsibility"
+    reprint = cr(title, "2017", authors=(("Frankfurt", "Harry G."),), doi="10.4324/r",
+                 kind="incollection", container="Moral Responsibility")
+    article = cr(title, "1969", authors=(("Frankfurt", "Harry G."),), doi="10.2307/a",
+                 container="The Journal of Philosophy")
+    c = cc.cited_from_entry({"entry_type": "article", "key": "k", "raw": "", "fields": {
+        "author": "Frankfurt, Harry G.", "title": title,
+        "journal": "The Journal of Philosophy", "year": "1970"}})
+    fake = Fake(search={(title, None): reprint, (title, "1970"): article})
+    r = check(c, fake, fallback=False)
+    assert r["verdict"] == "corrections"
+    assert r["record"]["doi"] == "10.2307/a"
+    assert [d["field"] for d in r["differs"]] == ["year"]
+    assert any("other versions" in n and "10.4324/r" in n for n in r["notes"])
+    # Only the reprint: another kind of publication, years apart.
+    r = check(c, Fake(search={title: reprint}), fallback=False)
+    assert r["verdict"] == "inconclusive"
+    assert "reprint" in r["detail"]
+
+
+def test_a_publisher_spelled_otherwise_is_unchecked_not_a_correction():
+    # Live: CrossRef names OUP "Oxford University PressOxford".
+    title = "Reasons and Persons"
+    rec = cr(title, "1984", authors=(("Parfit", "Derek"),), doi="10.1093/r", kind="book",
+             container="", publisher="Oxford University PressOxford")
+    c = cc.cited_from_entry({"entry_type": "book", "key": "k", "raw": "", "fields": {
+        "author": "Parfit, Derek", "title": title, "publisher": "Oxford University Press",
+        "year": "1984"}})
+    r = check(c, Fake(search={title: rec}), fallback=False)
+    assert r["verdict"] == "confirmed"
+    assert "venue" in r["unchecked"]
+    assert any("PressOxford" in n for n in r["notes"])
+
+
+def test_a_later_printing_of_a_book_is_noted():
+    title = "Reasons and Persons"
+    rec = cr(title, "1986", authors=(("Parfit", "Derek"),), doi="10.1093/r", kind="book",
+             container="", publisher="Oxford University Press")
+    c = cc.cited_from_entry({"entry_type": "book", "key": "k", "raw": "", "fields": {
+        "author": "Parfit, Derek", "title": title, "year": "1984"}})
+    r = check(c, Fake(search={title: rec}), fallback=False)
+    assert r["verdict"] == "corrections"
+    assert "later printing" in field(r, "year")["note"]
+
+
+def test_a_one_word_title_with_another_first_author_under_a_doi_is_another_work():
+    rec = cr("Introduction", "2001", authors=(("Jones", "Ann"),))
+    r = check(cite("Introduction", "Smith", "2001", doi="10.1/x"), Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "doi_other_work"
+
+
+def test_the_same_author_with_an_overlapping_title_under_a_doi_is_another_work():
+    rec = cr("Moral Luck and the Problem of Free Will", "2001")      # Smith, Jane
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x"), Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "doi_other_work"
+
+
+def test_an_eprint_with_a_journal_is_audited_not_skipped(tmp_path):
+    text = ("@article{a,\n  author = {Smith, Jane},\n  title = {" + TITLE + "},\n"
+            "  journal = {Mind},\n  eprint = {2101.00001},\n  year = {2001}\n}\n")
+    out, _ = cc.check_bib(write_bib(tmp_path, text),
+                          lookups=Fake(search={TITLE: cr(TITLE, "2001")}))
+    assert out["results"][0]["verdict"] == "confirmed"
+
+
+def test_bib_fallback_asks_the_other_databases(tmp_path):
+    title = "The Sources of Normativity"
+    text = ("@book{k,\n  author = {Korsgaard, Christine M.},\n  title = {" + title + "},\n"
+            "  year = {1996}\n}\n")
+    fake = Fake(openalex={title: [oa(title, 1996, authors=("Christine M. Korsgaard",))]})
+    out, _ = cc.check_bib(write_bib(tmp_path, text), lookups=fake, fallback=True)
+    assert out["results"][0]["verdict"] == "confirmed"
+    assert out["results"][0]["source"] == "openalex"
+
+
+def test_cite_json_from_stdin(monkeypatch, capsys):
+    import io
+    monkeypatch.setattr(cc, "LOOKUPS", Fake(search={TITLE: cr(TITLE, "2001")}))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+        [{"title": TITLE, "author": "Smith", "year": "2001"}])))
+    with pytest.raises(SystemExit) as exc:
+        cc.main(["cite", "--json", "-"])
+    assert exc.value.code == 0
+    assert json.loads(capsys.readouterr().out)["results"][0]["verdict"] == "confirmed"
+
+
+def test_the_no_cache_flag_asks_a_cached_not_found_again(monkeypatch, capsys):
+    calls = []
+
+    def search(title, *a, **k):
+        calls.append(title)
+        raise LookupError("No matching papers found")
+
+    monkeypatch.setattr(verify_paper, "search_by_metadata", search)
+    monkeypatch.setattr(cc, "LOOKUPS", record_lookup)
+    # cite also asks S2 and OpenAlex: keep them off the network.
+    monkeypatch.setattr(record_lookup, "s2_title_search", lambda *a, **k: [])
+    monkeypatch.setattr(record_lookup, "openalex_title_search", lambda *a, **k: [])
+    args = ["cite", "--title", "A Title", "--author", "Smith"]
+    for argv in (args, args, args + ["--no-cache"]):
+        with pytest.raises(SystemExit):
+            cc.main(argv)
+    assert calls == ["A Title", "A Title"]
+
+
+def test_an_exact_title_is_picked_before_a_subtitle_only_one():
+    # Live: S2 lists Korsgaard's book as "The Sources of Normativity: Frontmatter".
+    title = "The Sources of Normativity"
+    front = s2(title + ": Frontmatter", 1996, authors=("Christine M. Korsgaard",), venue=None)
+    book = oa(title, 1996, authors=("Christine M. Korsgaard",))
+    r = check(cite(title, "Korsgaard", "1996"), Fake(s2={title: [front]}, openalex={title: [book]}))
+    assert r["verdict"] == "confirmed" and r["source"] == "openalex"
