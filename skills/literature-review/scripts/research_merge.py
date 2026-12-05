@@ -367,8 +367,9 @@ def work_url(group: list, members: dict, pick: str, load_capture: Loader | None)
     closed). Only a member's OWN address (its record's URL or its capture's
     `url`) is a candidate: a `final_url` alone is where fetches ended, and a
     login page two fetches redirect to is no work's address. A capture
-    Merge cannot read supports only its record's URL. Called only for a
-    group the page pass joined; a title-joined web work cites its pick's."""
+    Merge cannot read supports only its record's URL. Identity is settled
+    before: this picks a citation for a group dedupe already joined, by
+    page or by title."""
     def supports(syn: str) -> frozenset:
         n, rec = members[syn]
         cap = _capture(n, rec, load_capture)
@@ -486,14 +487,12 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
         web = None
         in_group = set(group)
         if rec.get("web"):
-            paged = any(p == "page" for p, w, _lo, _r in outcome.events if w[1] in in_group)
-            url = (work_url(group, members, pick_syn, load_capture) if paged
-                   else rec["web"].get("url"))
-            if url and state["fields"].get("url") != url:
-                # Every web record renders its url (`render`); a work whose
-                # fields lack it would cite an address its text never had.
-                if not state["fields"].get("url"):
-                    raise MergeError(n, rec["key"], "a web work's fields carry no url")
+            # Every web record renders its url (`render`); a work whose
+            # fields lack it would cite an address its text never had.
+            if not state["fields"].get("url"):
+                raise MergeError(n, rec["key"], "a web work's fields carry no url")
+            url = work_url(group, members, pick_syn, load_capture)
+            if url and state["fields"]["url"] != url:
                 state["fields"]["url"] = url
             web = {"url": url, "capture_path": _capture_path(n, rec),
                    "meta": rec["web"].get("meta"), "missing": list(rec.get("missing") or [])}

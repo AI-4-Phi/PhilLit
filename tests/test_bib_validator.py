@@ -1085,3 +1085,29 @@ def test_an_even_run_of_backslashes_does_not_escape_the_next(raw, want):
     assert decode_latex_escapes(raw) == want
     flagged = check_latex_escapes("", f"@misc{{k,\n  title = {{{raw}}}\n}}")
     assert bool(flagged) == (raw != want)
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("a\\\\\"o", "a\\\\\"o"),            # bare: \\ then "o is a line break and a quote mark
+    ("Stra\\\\\\ss{}e", "Stra\\\\ße"),   # \ss{} after a \\ line break
+])
+def test_bare_cases_around_a_backslash_run(raw, want):
+    from bib_validator import check_latex_escapes, decode_latex_escapes
+    assert decode_latex_escapes(raw) == want
+    assert check_latex_escapes("", f"@misc{{k,\n  title = {{{want}}}\n}}") == []
+
+
+@pytest.mark.parametrize("raw,decoded", [
+    ("\\\"o", "ö"),                        # at the start of the text
+    ("\\\\\"o", "\\\\\"o"),                # \\ then "o: no accent
+    ("\\\\\\\\\"o", "\\\\\\\\\"o"),        # odd run of three before the accent's \
+    ("\\{\\\"o}", "\\{\\\"o}"),
+    ("\\\\{\\\"o}", "\\\\ö"),
+    ("\\c{c}a", "ça"),
+    ("\\\\c{c}", "\\\\c{c}"),              # \\ then c{c}: no cedilla
+    ("\\\\\\c{c}", "\\\\ç"),
+    ("x\\\\ss", "x\\\\ss"),                # \\ then ss
+])
+def test_backslash_runs_at_the_start_and_in_other_families(raw, decoded):
+    from bib_validator import decode_latex_escapes
+    assert decode_latex_escapes(raw) == decoded

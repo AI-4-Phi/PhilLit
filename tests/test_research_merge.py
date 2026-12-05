@@ -429,6 +429,12 @@ def test_a_ring_of_redirects_is_not_one_page():
     works, _ = merged({1: vf(1, recs[0]), 2: vf(2, recs[1]), 3: vf(3, recs[2])},
                       load_capture=load)
     assert len(works["works"]) == 3
+    lines = []
+    rm._dedupe([(f"domain-{n}", rm.render(n, r)) for n, r in zip((1, 2, 3), recs)],
+               pages={(f"domain-{n}", rm.synthetic_key(n, r["key"])): rm.page_urls(n, r, load)
+                      for n, r in zip((1, 2, 3), recs)},
+               out=lines.append, err=lines.append)
+    assert any("no own address every page shares: joined none" in x for x in lines)
 
 
 def test_merge_version_is_3():
@@ -1059,3 +1065,72 @@ def test_a_bib_record_built_before_the_source_ids_sidecar_is_not_current(lr):
     lr.store.write_record("bib-1", inputs=rec["inputs"], outputs=rec["outputs"],
                           result={**rec["result"], "bib_version": 2})
     assert not st.bib_current(lr, 1)
+
+
+def test_two_named_first_authors_on_one_page_are_two_works():
+    """Two "Editor's Note" captures of one /latest URL by two people."""
+    url = "https://example.org/latest"
+    a = web("weba", url, "a.json", title="Editor's Note", authors=["Jane Smith"])
+    b = web("webb", url, "b.json", title="Editor's Note", authors=["Carl Jones"])
+    assert len(merged({1: vf(1, a), 2: vf(2, b)})[0]["works"]) == 2
+    # One person written two ways, or an organisation, does not veto.
+    c = web("webc", url, "c.json", title="Editor's Note", authors=["J. Smith"])
+    assert len(merged({1: vf(1, a), 2: vf(2, c)})[0]["works"]) == 1
+    d = web("webd", url, "d.json", title="Editor's Note", authors=["OpenAI"])
+    assert len(merged({1: vf(1, a), 2: vf(2, d)})[0]["works"]) == 1
+
+
+def test_a_title_joined_web_work_cites_a_shared_own_address():
+    """/b->/a, /a->/a, /c->/a: no page clique (b and c share only a final),
+    the title pass joins all three, and /a, an address one record was found
+    at, serves every capture: the work cites it, whoever the pick is."""
+    recs = [web(f"web{x}", f"https://example.org/{x}", f"{x}.json", title="An Essay",
+                authors=["Jane Smith"], date="2020") for x in "bac"]
+    load = _captures((1, "b.json", "https://example.org/b", "https://example.org/a"),
+                     (2, "a.json", "https://example.org/a", "https://example.org/a"),
+                     (3, "c.json", "https://example.org/c", "https://example.org/a"))
+    works, _ = merged({1: vf(1, recs[0]), 2: vf(2, recs[1]), 3: vf(3, recs[2])},
+                      load_capture=load)
+    w = only_work(works)
+    assert len(w["members"]) == 3
+    assert w["fields"]["url"] == "https://example.org/a" == w["web"]["url"]
+
+
+def test_a_web_work_without_a_url_field_fails_the_step():
+    a = web("weba", "https://example.org/a", "a.json", title="An Essay")
+    del a["fields"]["url"]
+    with pytest.raises(rm.MergeError, match="carry no url"):
+        merged({1: vf(1, a)})
+
+
+def test_an_unreadable_capture_supports_only_its_records_url():
+    a = web("weba", OAI, "a.json", title=OAI_TITLE)
+    b = web("webb", OAI, "b.json", title=OAI_TITLE)
+    load = _captures((2, "b.json", OAI, OAI))           # a.json unreadable
+    w = only_work(merged({1: vf(1, a), 2: vf(2, b)}, load_capture=load)[0])
+    assert w["web"]["url"] == OAI == w["fields"]["url"]
+    members = {"x1": (1, a), "x2": (2, web("webb", "https://example.org/b", "b.json"))}
+    load = _captures((2, "b.json", "https://example.org/b", OAI))
+    # a.json unreadable supports only its record's OAI; b's capture reached
+    # OAI too, so the work cites OAI, not the pick's own /b.
+    assert rm.work_url(["x1", "x2"], members, "x2", load) == OAI
+    # With b's capture elsewhere there is no common address: the pick's own.
+    load = _captures((2, "b.json", "https://example.org/b", "https://example.org/b"))
+    assert rm.work_url(["x1", "x2"], members, "x2", load) == "https://example.org/b"
+
+
+def test_a_page_clique_sharing_only_a_final_url_is_not_joined():
+    """a->/z, b->/a, c->/b: a-b and b-c link, a-c do not (no clique), and
+    no own address is in all three pages: three works."""
+    recs = [web("weba", "https://example.org/a", "a.json", title="One Title"),
+            web("webb", "https://example.org/b", "b.json", title="One Title"),
+            web("webc", "https://example.org/c", "c.json", title="One Title")]
+    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/z"),
+                     (2, "b.json", "https://example.org/b", "https://example.org/a"),
+                     (3, "c.json", "https://example.org/c", "https://example.org/b"))
+    pages = {k: rm.page_urls(n, r, load) for k, n, r in
+             [("a", 1, recs[0]), ("b", 2, recs[1]), ("c", 3, recs[2])]}
+    import dedupe_bib as db
+    assert all(db._pages_link(pages[x], pages[y]) for x, y in ("ab", "bc"))
+    assert len(merged({1: vf(1, recs[0]), 2: vf(2, recs[1]), 3: vf(3, recs[2])},
+                      load_capture=load)[0]["works"]) == 3

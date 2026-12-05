@@ -40,7 +40,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bib_fields  # noqa: E402
 # The shared-DOI two-works rule (an alias; bib_build owns it), and the
 # identity suffix of a re-keyed work.
-from bib_build import doi_names_two_works, suffixed_key  # noqa: E402
+from bib_build import (INSTITUTION_WORDS, doi_names_two_works,  # noqa: E402
+                       same_person_same_title, suffixed_key)
 # The References step's LaTeX decoder, so a brace or `\emph` variant of one
 # title is one title to the same-key backstop.
 from generate_bibliography import clean_bibtex_str  # noqa: E402
@@ -787,6 +788,28 @@ def _page_title(entry_text: str) -> str:
     return title_key(clean_bibtex_str(parts[0])) if parts else ""
 
 
+def _named_first_author(entry_text: str) -> str | None:
+    """The first author of a page entry when it is a named person: given and
+    family names, unbraced, no institution word (`Jane Smith`, not `OpenAI`,
+    `{Google DeepMind}` or `OpenAI Team`'s one-word family). Else None."""
+    try:
+        db = parse_string(entry_text, "bibtex")
+    except Exception:
+        return None
+    for _key, e in db.entries.items():
+        persons = e.persons.get("author", [])
+        if not persons:
+            return None
+        p = persons[0]
+        name = str(p)
+        if not (p.first_names and p.last_names) or "{" in name:
+            return None
+        if INSTITUTION_WORDS & set(re.findall(r"[^\W\d_]+", name.lower())):
+            return None
+        return name
+    return None
+
+
 def _pages_link(a: tuple, b: tuple) -> bool:
     """Do two pages `(own, final)` name one address? Their own URLs meet, or
     one's own URL is where the other's fetch ended (a redirect to a URL a
@@ -824,7 +847,8 @@ def dedupe_by_page(
     no membership. A group is joined only when it is settled: every two of
     its entries link directly (a third record cannot chain two others, say
     one fetched at the login page two redirects end on), and its entries
-    carry at most one DOI and at most one year, and one own address (a
+    carry at most one DOI, at most one year and no two named first authors
+    who are not one person (`_named_first_author`), and one own address (a
     record's URL or its capture's `url`) is in every entry's page. Any other group is joined
     not at all (`[DEDUPE-PAGE-AMBIGUOUS]`). A settled group is joined entry
     by entry in `seen` order, merge_entries picking each winner (`_join`).
@@ -865,10 +889,17 @@ def dedupe_by_page(
         # no URL the joined work could cite.
         shared = (frozenset.intersection(*(page_of[k][0] | page_of[k][1] for k in keys))
                   & frozenset().union(*(page_of[k][0] for k in keys)))
-        if len(dois) > 1 or len(years) > 1 or not clique or not shared:
+        # Two named people as first authors are two works (two "Editor's
+        # Note" captures of one /latest URL); an organisation or a one-word
+        # name is too noisy to veto on.
+        people = [p for p in (_named_first_author(seen[k]) for k in keys) if p]
+        two_people = any(not same_person_same_title(a, b)
+                         for i, a in enumerate(people) for b in people[i + 1:])
+        if len(dois) > 1 or len(years) > 1 or two_people or not clique or not shared:
             why = ("two DOIs" if len(dois) > 1 else "two years" if len(years) > 1
+                   else "two named first authors" if two_people
                    else "a pair that links only through another" if not clique
-                   else "no address every page shares")
+                   else "no own address every page shares")
             out("  [DEDUPE-PAGE-AMBIGUOUS] " + ", ".join(f"'{k}'" for k in keys)
                 + f" link as one page but carry {why}: joined none")
             continue
