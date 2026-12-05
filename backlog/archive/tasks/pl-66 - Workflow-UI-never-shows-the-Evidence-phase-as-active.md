@@ -1,10 +1,10 @@
 ---
 id: PL-66
 title: Workflow UI never shows the Evidence phase as active
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-01T21:09:53Z'
-updated_date: '2026-12-04T15:29:24Z'
+updated_date: '2026-12-05T09:40:15Z'
 labels:
   - workflow
 dependencies: []

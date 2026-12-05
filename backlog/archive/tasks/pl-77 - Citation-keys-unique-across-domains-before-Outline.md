@@ -1,10 +1,10 @@
 ---
 id: PL-77
 title: Citation keys unique across domains before Outline
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-03T12:49:37Z'
-updated_date: '2026-12-04T15:29:24Z'
+updated_date: '2026-12-05T09:40:15Z'
 labels:
   - barrier
 dependencies: []

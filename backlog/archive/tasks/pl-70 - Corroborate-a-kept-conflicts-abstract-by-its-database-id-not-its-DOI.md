@@ -1,10 +1,10 @@
 ---
 id: PL-70
 title: Corroborate a kept conflict's abstract by its database id, not its DOI
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-02T11:40:13Z'
-updated_date: '2026-12-04T15:29:24Z'
+updated_date: '2026-12-05T09:40:15Z'
 labels:
   - barrier
 dependencies: []
