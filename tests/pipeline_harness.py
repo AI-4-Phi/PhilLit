@@ -173,9 +173,7 @@ def describer(w, unit, attempt, *, abstain=(), skip=(), manifest_sha=None):
                       "web_span": [], "fill": {}})
     opath = w / rd.output_rel(k)
     write_json(opath, {"version": 1, "batch": k, "manifest_sha256": sha, "works": works})
-    out_n = sum(1 for x in works if x["abstained"])
-    report(w, unit, {"attempt": attempt, "output_path": str(opath), "manifest_sha256": sha,
-                     "described": len(works) - out_n, "abstained": out_n})
+    report(w, unit, {"attempt": attempt, "output_path": str(opath), "manifest_sha256": sha})
 
 
 def synthesis_planner(w, attempt, sections=2, domains=2):

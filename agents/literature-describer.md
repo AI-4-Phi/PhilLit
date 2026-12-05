@@ -77,6 +77,6 @@ Write it with the Write tool to the path the brief names:
 - [ ] Every web work that does not abstain has a `web_span` copied from its capture.
 - [ ] Every `fill` is a web work's, for a field in its `missing`, and appears in its capture.
 - [ ] An abstaining description has `note` `null`, no span and no fill.
-- [ ] The report is your last write, with `described` and `abstained` counted from the file you wrote.
+- [ ] The report is your last write.
 
 **If any check fails, fix it before you write the report.**

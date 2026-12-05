@@ -327,26 +327,25 @@ def test_output_without_report_fails_the_attempt(rv):
     assert _plan(ctx) == pl.DescribePlan(reissue=(1,))
 
 
-def test_miscounted_report_is_accepted_and_journaled(rv):
-    """The agent's counts are its own arithmetic: a report whose counts
-    disagree with its output is accepted on the output's per-work checks,
-    and the disagreement is journaled with both counts."""
+@pytest.mark.parametrize("counts", [None, (0, 99)])
+def test_a_report_needs_no_counts_and_old_counts_are_ignored(rv, counts):
+    """PL-87: the describer reports no counts; a report from an older
+    brief that still carries them (wrong ones here) is accepted on the
+    output's per-work checks, and nothing compares them."""
     w, _ws, _run, ctx = rv
     _annotated_review(ctx)
     action = _issue_describe(ctx)
     describer(w, "describe-1", action["attempts"]["describe-1"])
     rpath = w / PIPE / "reports" / "describe-1.json"
     rep = json.loads(rpath.read_text(encoding="utf-8"))
-    rep["described"] -= 1
-    rpath.write_text(json.dumps(rep), encoding="utf-8")
+    assert "described" not in rep and "abstained" not in rep
+    if counts:
+        rep["described"], rep["abstained"] = counts
+        rpath.write_text(json.dumps(rep), encoding="utf-8")
     assert _complete(ctx, action) == {"describe-1": True}
-    notes = [e for e in journal(w) if e.get("event") == "describe_count_mismatch"]
-    assert len(notes) == 1 and notes[0]["unit"] == "describe-1"
-    assert notes[0]["reported"] == [rep["described"], rep["abstained"]]
-    assert notes[0]["counted"] == [rep["described"] + 1, rep["abstained"]]
+    assert not [e for e in journal(w) if e.get("event") == "describe_count_mismatch"]
     rec = ps.Store(w).read_record("describe-1")
-    assert rec["result"]["counted"] == notes[0]["counted"]
-    assert len(indexed(w)) == sum(notes[0]["counted"])
+    assert len(indexed(w)) == sum(rec["result"]["counted"])
     assert _plan(ctx) == pl.DescribePlan()
 
 
@@ -394,8 +393,7 @@ def test_late_old_attempt_report_rejected(rv):
     assert (w / PIPE / "stale" / "describe-1-2" / rd.output_rel(1)).is_file()
     sha = state(w)["describe_batches"]["1"]["manifest_sha256"]
     write_json(w / PIPE / "reports" / "describe-1.json", {
-        "attempt": "describe-1-2", "output_path": str(out), "manifest_sha256": sha,
-        "described": 12, "abstained": 0})
+        "attempt": "describe-1-2", "output_path": str(out), "manifest_sha256": sha})
     assert _complete(ctx, second) == {"describe-1": False}
     assert "missing" in rejections(w)[-1][1]
     with ctx.store.state_lock():

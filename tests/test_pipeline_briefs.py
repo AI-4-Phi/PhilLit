@@ -251,7 +251,7 @@ REPORTS = {
                   "kept": 9, "dropped": 3},
     "describer": {"attempt": "describe-1-1",
                   "output_path": "/w/intermediate_files/research/describe-1.out.json",
-                  "manifest_sha256": "a" * 64, "described": 4, "abstained": 1},
+                  "manifest_sha256": "a" * 64},
     "planner": {"attempt": "plan-1", "plan_path": "/w/lit-review-plan.md", "domains": 4},
     "synthesis-planner": {"attempt": "outline-1", "outline_path": "/w/synthesis-outline.md",
                           "sections": 5},

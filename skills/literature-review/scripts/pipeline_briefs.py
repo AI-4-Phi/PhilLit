@@ -271,10 +271,8 @@ _SCHEMAS: dict[str, dict[str, Callable]] = {
                "search_sources": _str_list_ok},
     "annotator": {"annotations_path": _str_ok, "kept": _count_ok, "dropped": _count_ok},
     # The describer's manifest_sha256 is checked against the hash the pipeline
-    # saved at issue; its counts are only compared with the output's, and a
-    # difference is journaled (the agent's arithmetic is not a gate).
-    "describer": {"output_path": _str_ok, "manifest_sha256": _str_ok,
-                  "described": _count_ok, "abstained": _count_ok},
+    # saved at issue. It reports no counts (PL-87): the output file is read.
+    "describer": {"output_path": _str_ok, "manifest_sha256": _str_ok},
     "planner": {"plan_path": _str_ok, "domains": _positive_ok},
     "synthesis-planner": {"outline_path": _str_ok, "sections": _positive_ok},
     "writer": {"section_path": _str_ok, "claims_checked": _count_ok,

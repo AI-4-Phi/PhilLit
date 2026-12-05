@@ -23,10 +23,10 @@ Write two files with the Write tool, in this order.
 2. Your report, last, to `{report_path}`, in exactly this JSON shape:
 
 ```json
-{{"attempt": "{attempt}", "output_path": "{output_path}", "manifest_sha256": "{manifest_sha256}", "described": <descriptions that do not abstain>, "abstained": <descriptions that abstain>}}
+{{"attempt": "{attempt}", "output_path": "{output_path}", "manifest_sha256": "{manifest_sha256}"}}
 ```
 
-Copy the attempt id `{attempt}` into `attempt` unchanged: it tells the pipeline that the report comes from this attempt and not from an earlier one. Count `described` and `abstained` from the output file you wrote.
+Copy the attempt id `{attempt}` into `attempt` unchanged: it tells the pipeline that the report comes from this attempt and not from an earlier one.
 
 Write the report only after the output file is saved. It is how the pipeline learns that you finished: without a valid report the whole batch counts as failed and is run again, whatever else is on disk. Your final message is not read.
 
