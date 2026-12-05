@@ -1,9 +1,10 @@
 ---
 id: PL-67
 title: Package a verbatim fetch tool with PhilLit
-status: To Do
+status: Later
 assignee: []
 created_date: '2026-12-01T22:05:50Z'
+updated_date: '2026-12-05T12:40:36Z'
 labels:
   - agents
 dependencies: []

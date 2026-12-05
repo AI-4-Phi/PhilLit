@@ -4,9 +4,10 @@ title: Measure 0.8.4 in the next batch of test runs
 status: To Do
 assignee: []
 created_date: '2026-12-05T11:06:43Z'
-updated_date: '2026-12-05T12:16:36Z'
+updated_date: '2026-12-05T12:40:27Z'
 labels: []
 dependencies: []
+priority: low
 ordinal: 100
 ---
 
