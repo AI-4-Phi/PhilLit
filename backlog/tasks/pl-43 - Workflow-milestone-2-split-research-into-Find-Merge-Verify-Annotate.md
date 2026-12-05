@@ -4,7 +4,7 @@ title: 'Workflow milestone 2: split research into Find, Merge, Verify, Annotate'
 status: In Progress
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-12-04T15:29:24Z'
+updated_date: '2026-12-05T02:20:00Z'
 labels:
   - agents
   - test-run
@@ -26,20 +26,7 @@ Shape in `docs/known-issues/pl13-workflow/spec.md`, Milestone 2. Measure against
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Part 1 (Find, Verify, Annotate, bib per domain) is merged into main as 0.7.0. Next, in the approved order: PL-69, then Part 2 (Merge, Describe, cross-domain links) with PL-70 (corroborate a kept conflict's abstract by its database id), PL-77 (citation keys unique across domains) and PL-66 (Evidence phase never shown as active) bundled in. Part 1's measurement: `docs/known-issues/pl43-research-split/comparison.md` (local). Findings from the 2026-11-25 documentation review: `docs/known-issues/pl13-workflow/docs-review.md` (local).
+Part 1 is in 0.7.0 and Part 2 (Merge, Describe, cross-domain links, with PL-70, PL-77 and PL-66) in 0.8.0 (0810187). Measurement: `docs/known-issues/pl43-research-split/comparison.md` (Part 1) and `comparison-part2.md` (Part 2), local. PL-69 is deferred.
 
-2026-12-04: PL-69 deferred; Part 2 is next.
-
-2026-12-04: Part 2 plan drafted at docs/known-issues/pl43-research-split/plan-part2.md (local). Johannes ruled: colliding keys get the identity suffix; kept conflicts keep today's DOI rule; a failed describe batch blocks.
-
-2026-12-04: Johannes approved plan v2.1 (docs/known-issues/pl43-research-split/plan-part2.md, local), subagent-driven build on branch pl43-part2.
-
-Part 2 release hand-over for phillit-service (tell the service at the re-pin; the service's own board owns the port):
-- Build: `[DEDUPE-KEY-REFUSED]` stdout line, Build result field `key_refused`, Check finding source `key`, `evaluate_blocking(cited=...)`.
-- Worker: journal event `yield why="phase"`, an extra `next` call at Evidence and Check.
-- Research: steps `merge` and `links`; files `research/works.json`, `works-N.json`, `links.json`, `research/describe/` (batches, index), `describe-<k>.out.json`; the new agent `literature-describer` with unit label `Describe works: batch {k}`; annotations v2; action `protocol: 2`; `retire_pre_merge_units` migration; VERIFY_VERSION 19, BIB_VERSION 3, DESCRIBE_CONTRACT 2.
-- PL-70: sidecar `json/source_ids-domain-N.json`, enrichment flag `--source-ids`, ledger key `id_lookup`, evidence report key `id_route`, outcome `id_names_another_work`.
-- Hooks: block_ledger_write protects the describe index and manifests.
-
-State 2026-12-04: part 2 built on branch pl43-part2 (Tasks 1-12, whole-branch review and fixes done; 8790 tests pass; not pushed). Next: Task 13 of docs/known-issues/pl43-research-split/plan-part2.md, the measurement runs, approved by Johannes; start with one run on topic 1, then the rest. Push and release only on his word.
+Open: the box run. The hand-over went to phillit-service on 2026-12-04 with a request for one box run after its re-vendor. From that run, set `STEP_FLOOR` for `merge` and `links` in `pipeline.py` (both use `STEP_FLOOR_DEFAULT` 30 s now). Part 2 is accepted only with that run; then close this card.
 <!-- SECTION:NOTES:END -->
