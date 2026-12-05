@@ -65,8 +65,13 @@ therefore still load-bearing on their own.
   "Bash",            // All Bash commands (see safety layers below)
   "Edit(reviews/**)",   // Create and edit files in reviews/ and subdirectories
   "Edit(~/.local/state/phillit/reviews/**)",  // The local work folder: reviews run here, then publish into reviews/
+  "Edit(literature-searches/**)",       // find-literature's search folders
   "Skill(phillit:literature-review)",   // Front-door skill of the review
   "Skill(phillit:philosophy-research)", // Academic search skill
+  "Skill(phillit:verify-citation)",     // Check one or a few citations
+  "Skill(phillit:check-bibliography)",  // Check a .bib file
+  "Skill(phillit:find-literature)",     // Standalone search for one question
+  "Agent(phillit:literature-finder)",   // The finder that find-literature starts
   "Workflow(phillit:review-pipeline)"   // The one workflow the review runs as
 ]
 ```
@@ -100,7 +105,7 @@ With `Bash` in the allow list, safety comes from four layers:
 
 1. **Deny rules**: `sudo`, `dd`, `mkfs` are blocked unconditionally, as are file-tool writes to the evidence-tier ledgers
 2. **Ask rules**: `rm`, `rmdir` still require approval
-3. **Scoped writes**: file-editing tools are only auto-approved in `reviews/` and in the local work folder `~/.local/state/phillit/reviews/` (via `Edit(reviews/**)` and `Edit(~/.local/state/phillit/reviews/**)`)
+3. **Scoped writes**: file-editing tools are only auto-approved in `reviews/`, in find-literature's `literature-searches/` and in the local work folder `~/.local/state/phillit/reviews/` (via `Edit(reviews/**)`, `Edit(literature-searches/**)` and `Edit(~/.local/state/phillit/reviews/**)`)
 4. **Hook gates**: the PreToolUse/PostToolUse gates in the table below, which ship with the plugin and so apply even where no permission rules were merged — `.bib` validation and write-protection for the ledgers, the pipeline's records and Describe's store
 
 Note what none of these reach: `Bash` is deliberately unenumerated, so anything a shell command does is outside all four layers. That is a considered trade (see "Why `Bash`" above), not an oversight, and it is why the ledger controls are described as incidence reduction rather than as a boundary.

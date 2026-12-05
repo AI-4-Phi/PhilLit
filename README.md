@@ -89,6 +89,14 @@ Or enable auto-update for the ai4phi marketplace in the `/plugin` → Marketplac
 
 > **Installed before the `ai4phi` marketplace existed?** If you added this repo directly (`/plugin marketplace add AI-4-Phi/PhilLit`, installing `phillit@phillit`), the legacy in-repo marketplace has been removed: your installed copy keeps working, but it no longer receives updates. To migrate: `/plugin uninstall phillit@phillit`, `/plugin marketplace remove phillit`, then install as above.
 
+### Other skills
+
+Three smaller skills share the review's search and verification tools. Ask in your own words; Claude picks the skill.
+
+- **Verify a citation** (`/phillit:verify-citation`): checks one or a few references against CrossRef, Semantic Scholar and OpenAlex, and says whether each exists and whether its title, authors, year, venue and DOI are right.
+- **Check a bibliography** (`/phillit:check-bibliography`): checks every entry of a `.bib` file against CrossRef and reports corrections, entries it cannot find and entries whose DOI belongs to another work. It never edits the file.
+- **Find literature** (`/phillit:find-literature`): searches the literature on one question with the review's finder agent, verifies every work it lists, and writes `literature.bib` and `results.md` into `literature-searches/<name>/`, each work marked with how far it was checked. It does not read or summarize the works.
+
 ## What does it look like?
 
 <p align="center">
@@ -117,7 +125,7 @@ The review runs as one Claude Code workflow. A Python pipeline decides every ste
 PhilLit runs as a Claude Code plugin, so its skills, agents, and hooks execute with the same shell privileges as Claude Code itself.
 
 - **`/phillit:setup` writes only to the current directory.** It creates `.phillit/` and (when API keys are missing from your environment) `.env`, and merges permission rules and one setting into `./.claude/settings.json` (backing up any existing file first). The setting, `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, keeps a personal "advisor" model setting from sending every agent's context to a second model, which raised a review's cost by about half in our measurement; a value you set yourself is kept. It never touches anything outside that folder, and never copies API-key values from your environment into files.
-- **The merged rules grant broad `Bash`** (plus file edits scoped to `reviews/` via `Edit(reviews/**)` and to the local work folder via `Edit(~/.local/state/phillit/reviews/**)`, which cover all file-editing tools, and `deny`/`ask` rules for dangerous commands) **in that directory and in the local work folder only**, so reviews run without a prompt on every command. Broad `Bash` is required because the research agents build many short shell commands that no finite allowlist can enumerate.
+- **The merged rules grant broad `Bash`** (plus file edits scoped to `reviews/` via `Edit(reviews/**)`, to find-literature's search folders via `Edit(literature-searches/**)` and to the local work folder via `Edit(~/.local/state/phillit/reviews/**)`, which cover all file-editing tools, and `deny`/`ask` rules for dangerous commands) **in that directory and in the local work folder only**, so reviews run without a prompt on every command. Broad `Bash` is required because the research agents build many short shell commands that no finite allowlist can enumerate.
 - **PhilLit works on a review in `~/.local/state/phillit/reviews/`** — outside your folder, so a synced folder (OneDrive, iCloud) is not flooded with hours of rewrites — **and copies it into `./reviews/` once, when it is finished or abandoned.** It pushes nothing anywhere. Set `PHILLIT_WORKDIR=inplace` (environment or `.env`) to work in `./reviews/` directly. If several machines share a synced workspace, upgrade PhilLit on all of them. Searches hit public academic APIs using the keys in your `.env` or environment.
 
 Prefer not to auto-merge settings? Add this to your own `.claude/settings.json` instead. You still need the workspace marker that activates PhilLit's hooks — it is just an empty folder, so run `mkdir .phillit` in your working directory — plus your API keys, either exported in your environment or in a `.env` (copy the plugin's `.env.example`; the plugin folder prints with `echo $PHILLIT_ROOT` in any Claude Code session):
@@ -135,7 +143,11 @@ Prefer not to auto-merge settings? Add this to your own `.claude/settings.json` 
       "Read", "Grep", "Glob", "WebSearch", "WebFetch", "Bash",
       "Edit(reviews/**)",
       "Edit(~/.local/state/phillit/reviews/**)",
+      "Edit(literature-searches/**)",
       "Skill(phillit:literature-review)", "Skill(phillit:philosophy-research)",
+      "Skill(phillit:verify-citation)", "Skill(phillit:check-bibliography)",
+      "Skill(phillit:find-literature)",
+      "Agent(phillit:literature-finder)",
       "Workflow(phillit:review-pipeline)"
     ],
     "ask": ["Bash(rm *)", "Bash(rmdir *)"]

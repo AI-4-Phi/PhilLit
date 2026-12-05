@@ -710,3 +710,17 @@ def test_the_readme_settings_block_is_what_setup_merges():
     data = _json.loads(block)
     assert data["permissions"] == sw.PHILLIT_RULES
     assert data["env"] == sw.PHILLIT_ENV
+
+
+def test_the_standalone_skills_and_their_folder_are_allowed():
+    # PL-45/PL-61: the three standalone skills, the finder find-literature
+    # starts, and its search folders. Agent(<type>) is a rule form Claude Code
+    # validates without a warning (it matches the content against
+    # subagent_type); a Write(...) rule here would be dead (see above).
+    allow = RULES["allow"]
+    for rule in ("Skill(phillit:verify-citation)", "Skill(phillit:check-bibliography)",
+                 "Skill(phillit:find-literature)", "Agent(phillit:literature-finder)",
+                 "Edit(literature-searches/**)"):
+        assert rule in allow
+    assert not any(r.startswith("Agent") for r in RULES["deny"] + RULES["ask"])
+    assert [r for r in allow if r.startswith("Agent")] == ["Agent(phillit:literature-finder)"]
