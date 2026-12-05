@@ -32,10 +32,10 @@ The works file (`intermediate_files/research/works-N.json`) holds `records`, one
 
 ## Annotation Quality
 
-**Every kept work has two substantive texts**:
+**Every kept work has two substantive texts, and both are about your domain, not about the work.** The note prints the describer's account of the work first and every domain's block after it, so a text that summarises the work repeats the description, and other domains may keep the same work:
 
-- `relevance`: 2-3 sentences: how the work connects to this review's research idea and your domain's key questions; what gap it addresses or leaves open.
-- `position`: 1 sentence: which position or debate it represents.
+- `relevance`: 1-2 sentences: what the work does for your domain: which of its key questions the work answers, which claim it supports, tests or opposes, what gap it leaves open. Never summarise the work's argument ("Argues that ...", "The paper shows ..."): the description does that once. Name a claim of the work only in a clause, as far as you need it to say what the work does for your domain.
+- `position`: 1 short sentence: the side the work takes in your domain's debate, in your domain's terms. A general label for the work that would read the same in any domain ("extends X to AI") says nothing about yours.
 
 The pipeline writes the labels and puts the describer's account of the work's argument before them, so neither text may hold `RELEVANCE:`, `POSITION:`, `CORE ARGUMENT:` or `Domain <n> (`, and no line may start with ALL-CAPS words and a colon: such a text is refused.
 
@@ -45,8 +45,9 @@ The pipeline writes the labels and puts the describer's account of the work's ar
 - ❌ No superlatives or rankings ("most developed", "most systematic", "most comprehensive").
 - ❌ No ungrounded evaluative adjectives ("seminal", "groundbreaking", "influential"). Describe; leave evaluation to the synthesis writer.
 - ❌ No empty relevance ("relevant to the project" without saying how).
+- ❌ No summary of the work, and nothing about another domain's questions: their annotators write those.
 
-**Claim nothing the text does not show.** A work whose record has no `abstract` and which has no capture gets no claim about its argument: judge its relevance from what its metadata and its place in the search show (title, venue, the debate it is cited in). Do not fill the gap from what you remember of the work. You may keep such a work; you may not describe its argument.
+**Claim nothing the text does not show.** A work whose record has no `abstract` and which has no capture gets no claim about its argument: judge its relevance from what its metadata and its place in the search show (title, venue, the debate it is cited in). Do not fill the gap from what you remember of the work. You may keep such a work; you may not describe its argument. Do not write in its relevance or position that it has no abstract: its description says so once, and `NOTABLE_GAPS` lists it.
 
 **Importance** is `High`, `Medium` or `Low`, used honestly: not everything is High.
 
@@ -119,6 +120,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
 - [ ] Every record of the works file has one decision with a reason; no key twice, no key that is not a record's.
 - [ ] Every kept work has a relevance, a position, an importance and tags.
 - [ ] No relevance or position claims an argument its abstract or capture does not show, or holds a label the pipeline writes.
+- [ ] No relevance summarises the work or says it has no abstract; every position names the work's side in your domain's debate.
 - [ ] No kept work has a `note`, `web_span` or `fill`.
 - [ ] The overview has the five keys, and no line in it starts with an ALL-CAPS label or holds an `@`.
 - [ ] The report is your last write, with `kept` and `dropped` counted from the file you wrote.
