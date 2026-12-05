@@ -361,6 +361,32 @@ def test_one_url_with_two_titles_is_two_works():
     assert len(merged({1: vf(1, a), 2: vf(2, b)}, load_capture=load)[0]["works"]) == 2
 
 
+def test_two_pages_sent_to_one_login_page_stay_two_works():
+    a = web("weba", "https://example.org/a", "a.json", title="Sign in")
+    b = web("webb", "https://example.org/b", "b.json", title="Sign in")
+    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/login"),
+                     (2, "b.json", "https://example.org/b", "https://example.org/login"))
+    assert len(merged({1: vf(1, a), 2: vf(2, b)}, load_capture=load)[0]["works"]) == 2
+
+
+def test_a_page_work_cites_a_url_every_capture_supports():
+    """The pick was found at the old address, which only its own capture
+    names: the work cites the address both captures reached, so domain 4's
+    capture still earns EVIDENCE-WEB at the barrier."""
+    a = web("webc6b3c3", DM_OLD, "old.json", title=DM_TITLE, authors=["Victoria Krakovna"])
+    b = web("webb0f5f8", DM, "new.json", title=DM_TITLE, authors=["Victoria Krakovna"])
+    load = _captures((1, "old.json", DM_OLD, DM), (4, "new.json", DM, DM))
+    works, slices = merged({1: vf(1, a), 4: vf(4, b)}, load_capture=load)
+    w = only_work(works)
+    assert w["pick"]["domain"] == 1
+    assert w["fields"]["url"] == DM and w["web"]["url"] == DM
+    assert slices[4]["records"][0]["fields"]["url"] == DM
+    assert slices[1]["records"][0]["web"]["url"] == DM
+    # One domain alone keeps its own URL.
+    alone = only_work(merged({1: vf(1, a)}, load_capture=load)[0])
+    assert alone["fields"]["url"] == DM_OLD
+
+
 def test_an_api_record_url_is_no_page_identity():
     """Chapters of one book can share their publisher's URL: only web
     records are grouped by page."""
@@ -370,7 +396,7 @@ def test_an_api_record_url_is_no_page_identity():
     assert len(merged({1: vf(1, a), 2: vf(2, b)})[0]["works"]) == 2
 
 
-def test_page_grouping_is_order_independent():
+def test_page_grouping_is_canonical_in_input_dict_order():
     a = web("weba", OAI, "a.json", title=OAI_TITLE)
     b = web("webb", OAI, "b.json", title=OAI_TITLE, authors=["Bowen Baker"])
     one = _bytes(merged({1: vf(1, a), 2: vf(2, b)}))

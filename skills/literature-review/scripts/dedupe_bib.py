@@ -780,18 +780,19 @@ def _join(seen: dict[str, str], existing_key: str, key: str, pass_: str, why: st
     return survivor, loser
 
 
-def _one_title(a_text: str, b_text: str) -> bool:
-    """Do two raw entries carry one title? Both present and, decoded from
-    LaTeX, equal under `title_key` or differing by a subtitle only
-    (`same_key_two_works`'s title rule). A missing or unreadable title is
-    no evidence of one work."""
-    a, b = _title_year_surname(a_text), _title_year_surname(b_text)
-    if a is None or b is None:
-        return False
-    ta, tb = clean_bibtex_str(a[0]), clean_bibtex_str(b[0])
-    if not (title_key(ta) and title_key(tb)):
-        return False
-    return title_key(ta) == title_key(tb) or titles_differ_by_subtitle(ta, tb)
+def _page_title(entry_text: str) -> str:
+    """The page pass's title key: `title_key` of the LaTeX-decoded title,
+    or "" when it is missing or unreadable."""
+    parts = _title_year_surname(entry_text)
+    return title_key(clean_bibtex_str(parts[0])) if parts else ""
+
+
+def _pages_link(a: tuple, b: tuple) -> bool:
+    """Do two pages `(own, final)` name one address? Their own URLs meet, or
+    one's own URL is where the other's fetch ended (a redirect to a URL a
+    record was found at). Two final URLs alone never link: a dead link, a
+    paywall or a consent wall sends many documents to one landing page."""
+    return bool(a[0] & b[0] or a[0] & b[1] or a[1] & b[0])
 
 
 def dedupe_by_page(
@@ -799,59 +800,68 @@ def dedupe_by_page(
     origin: dict[str, tuple],
     merged_from: dict[tuple, set],
     remaps: dict[str, str],
-    pages: dict[tuple, frozenset],
+    pages: dict[tuple, tuple],
     *,
     events: list,
     out: Callable[[str], None] = print,
     err: Callable[[str], None] = _print_err,
 ) -> list[str]:
-    """The page pass (PL-91): one web page under two keys. `pages` maps an
-    input identity to the page's comparison URLs (the caller's: Merge gives
-    a web record's own URL and its capture's `url` and `final_url`, each
-    `web_evidence.normalize_url`ed); an entry whose identity is absent is no
-    page. Two entries join when their URL sets meet AND they carry one title
-    (`_one_title`): a dead link or a paywall can redirect two documents to
-    one landing or login page, so a shared URL alone is no proof. Distinct
-    non-empty DOIs keep two entries apart, as in the title pass. The title
-    pass cannot do this: a web page often has no year and no author, so it
-    has no fallback key. An entry is compared with the earlier survivors in
-    order and joins the first that matches; a survivor's URL set is the
-    union of its members'. Mutates `seen` in place; returns removed keys."""
-    groups: list[str] = []                  # survivor keys, in order
-    urls_of: dict[str, set] = {}
-    dois_of: dict[str, set] = {}
+    """The page pass (PL-91): one web page under two keys. The title pass
+    cannot join it: a web page often has no year and no author, so it has
+    no fallback key.
+
+    `pages` maps an input identity to its page, `(own, final)`: two sets of
+    comparison URLs, the caller's (Merge: the record's URL and its
+    capture's `url`, and the capture's `final_url`, each
+    `web_evidence.normalize_url`ed). Only an entry whose OWN identity is a
+    page takes part: one that absorbed a page in an earlier pass is not
+    one (its title may be another record's).
+
+    Two entries link when their pages link (`_pages_link`) and their title
+    keys are equal (exactly: a subtitle could bridge two works through a
+    shorter title). The pass takes the connected groups of that relation
+    over all eligible entries at once, so the input order decides no
+    membership. A group whose entries carry two or more distinct DOIs is
+    not settled and is joined not at all (`[DEDUPE-PAGE-AMBIGUOUS]`);
+    every other group is joined into its first entry's place, in order.
+    Mutates `seen` in place; returns removed keys."""
+    eligible: list[tuple[str, tuple, str]] = []
+    for key in seen:
+        page = pages.get(origin[key])
+        title = _page_title(seen[key])
+        if page is not None and title and (page[0] or page[1]):
+            eligible.append((key, page, title))
+    parent = list(range(len(eligible)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, (_k, pa, ta) in enumerate(eligible):
+        for j in range(i + 1, len(eligible)):
+            _kb, pb, tb = eligible[j]
+            if ta == tb and _pages_link(pa, pb):
+                parent[find(j)] = find(i)
+    comps: dict[int, list[str]] = {}
+    for i, (key, _p, _t) in enumerate(eligible):
+        comps.setdefault(find(i), []).append(key)
     dupes: list[str] = []
-
-    def urls(key: str) -> set:
-        me = origin[key]
-        out_ = set(pages.get(me, ()))
-        for member in merged_from.get(me, ()):
-            out_ |= pages.get(member, set())
-        out_.discard("")
-        return out_
-
-    for key in list(seen):
-        if key not in seen:
+    for keys in comps.values():
+        if len(keys) < 2:
             continue
-        mine = urls(key)
-        if not mine:
+        dois = {d for d in (extract_doi(seen[k]) for k in keys) if d}
+        if len(dois) > 1:
+            out("  [DEDUPE-PAGE-AMBIGUOUS] " + ", ".join(f"'{k}'" for k in keys)
+                + " link as one page but carry " + str(len(dois)) + " DOIs: joined none")
             continue
-        doi = extract_doi(seen[key])
-        new_dois = {doi} if doi else set()
-        target = next((g for g in groups if urls_of[g] & mine
-                       and not (new_dois and dois_of[g] and new_dois != dois_of[g])
-                       and _one_title(seen[g], seen[key])), None)
-        if target is None:
-            groups.append(key)
-            urls_of[key], dois_of[key] = mine, new_dois
-            continue
-        survivor, loser = _join(seen, target, key, "page", "are one page",
-                                origin=origin, merged_from=merged_from, remaps=remaps,
-                                events=events, out=out, err=err)
-        groups[groups.index(target)] = survivor
-        urls_of[survivor] = urls_of.pop(target) | mine
-        dois_of[survivor] = dois_of.pop(target) | new_dois
-        dupes.append(loser)
+        survivor = keys[0]
+        for key in keys[1:]:
+            survivor, loser = _join(seen, survivor, key, "page", "are one page",
+                                    origin=origin, merged_from=merged_from, remaps=remaps,
+                                    events=events, out=out, err=err)
+            dupes.append(loser)
     return dupes
 
 
@@ -980,7 +990,7 @@ def dedupe_entries(
     chunks: Iterable[tuple[str, str]],
     *,
     evidence_report: Path | None = None,
-    pages: dict[tuple, frozenset] | None = None,
+    pages: dict[tuple, tuple] | None = None,
     out: Callable[[str], None] = print,
     err: Callable[[str], None] = _print_err,
 ) -> DedupeOutcome:
@@ -1009,7 +1019,8 @@ def dedupe_entries(
       of one split key never share a DOI (an equal DOI is one work to
       `same_key_two_works`), so this pass cannot join them again;
     - page, only when `pages` is given (dedupe_by_page, PL-91): one web
-      page under two keys, by its URLs and its title. Merge gives it; the
+      page under two keys, by its URLs and its exact title, with the DOI
+      veto. Merge gives it; the
       Build and links dedupes do not, and by then the bib step has filled
       the year and author the title pass needs;
     - title/year/first-author surname (dedupe_by_title_key), for the same
@@ -1154,7 +1165,7 @@ def dedupe_entries(
         duplicates.extend(dedupe_by_page(seen, origin, merged_from, remaps, pages,
                                          events=events, out=out, err=err))
 
-    # Third pass: title-key deduplication (catches the same work with no shared
+    # Last pass: title-key deduplication (catches the same work with no shared
     # DOI — e.g. after a cleaner stripped DOIs from both copies).
     title_dupes = dedupe_by_title_key(seen, origin, merged_from, remaps,
                                       events=events, out=out, err=err)

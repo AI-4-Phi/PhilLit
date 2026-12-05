@@ -15,15 +15,20 @@ reads). It decides nothing about identity itself:
   the PL-77 bug); its DOI, page and title/year/surname passes group. A
   same-key refusal would be a bug and fails Merge.
 * **Pages** (PL-91). Merge switches on dedupe's page pass and gives it each
-  web record's URLs (`page_urls`): the record's own and its capture's `url`
-  and `final_url` (read through `load_capture`; an unreadable capture gives
-  the record's own URL only), each `web_evidence.normalize_url`ed. dedupe
-  decides the join (the URLs meet and the titles agree). An API record's
-  `url` is no page: chapters of one book can share their publisher's URL.
+  web record's page (`page_urls`): its own URLs (the record's and its
+  capture's `url`) and its capture's `final_url`, read through
+  `load_capture` (an unreadable capture gives the record's own URL only),
+  each `web_evidence.normalize_url`ed. dedupe decides the join
+  (`dedupe_by_page`: linked URLs, one exact title, no two DOIs). An API
+  record's `url` is no page: chapters of one book can share their
+  publisher's URL. A page work cites `work_url`, a URL every member's
+  capture supports where one exists, so each domain's own capture still
+  earns EVIDENCE-WEB; its `fields.url` and `web.url` are that URL, the one
+  departure from the pick's values.
 * **A work is a survivor of `DedupeOutcome.survivor_of`.** Its `pick` is the
   survivor's record: `outcome`, `detail`, `entry_type`, `raw`, `web` (the
   capture) and `source_id` are the pick's. Its `fields`, `field_sources` and
-  abstract are the pick's, plus what the title pass unioned in: the events
+  abstract are the pick's, plus what the page and title passes unioned in: the events
   are replayed in order, and a `page` or `title` event copies each of dedupe's
   `_SUBSTANTIVE_FIELDS` the winner lacks from the loser (the value and its
   field source; for `abstract`, the loser's text, hash and source). Values
@@ -327,21 +332,60 @@ def _replay(members: dict, events) -> dict:
     return acc
 
 
-def page_urls(n: int, rec: dict, load_capture: Loader | None = None) -> frozenset:
-    """A web record's comparison URLs for dedupe's page pass: its own URL
-    and its capture's `url` and `final_url`, `web_evidence.normalize_url`ed,
-    empty ones left out. An unreadable capture adds nothing."""
-    urls = [(rec.get("web") or {}).get("url")]
-    if load_capture is not None:
-        try:
-            cap = load_capture(_capture_path(n, rec))
-        except Exception:
-            cap = None
-        if isinstance(cap, dict):
-            urls += [cap.get("url"), cap.get("final_url")]
-    norm = {web_evidence.normalize_url(u) for u in urls if isinstance(u, str) and u.strip()}
-    norm.discard("")
-    return frozenset(norm)
+def _capture(n: int, rec: dict, load_capture: Loader | None) -> dict | None:
+    if load_capture is None:
+        return None
+    try:
+        cap = load_capture(_capture_path(n, rec))
+    except Exception:
+        return None
+    return cap if isinstance(cap, dict) else None
+
+
+def _norm_urls(*urls) -> frozenset:
+    out = {web_evidence.normalize_url(u) for u in urls if isinstance(u, str) and u.strip()}
+    out.discard("")
+    return frozenset(out)
+
+
+def page_urls(n: int, rec: dict, load_capture: Loader | None = None) -> tuple:
+    """A web record's page for dedupe's page pass, `(own, final)`: its own
+    URL and its capture's `url`, and its capture's `final_url`, each
+    `web_evidence.normalize_url`ed, empty ones left out. An unreadable
+    capture gives the record's own URL only."""
+    cap = _capture(n, rec, load_capture) or {}
+    return (_norm_urls((rec.get("web") or {}).get("url"), cap.get("url")),
+            _norm_urls(cap.get("final_url")))
+
+
+def work_url(group: list, members: dict, pick: str, load_capture: Loader | None) -> str | None:
+    """The URL a page work cites: the pick's own while every web member's
+    capture supports it (its `url` or `final_url` normalises to it, the
+    evidence barrier's test), else the first URL, in member order, that
+    every web member's capture supports, else the pick's own (a domain
+    whose capture does not support it then earns no EVIDENCE-WEB: fail
+    closed). A capture Merge cannot read supports only its record's URL."""
+    def supports(syn: str) -> frozenset:
+        n, rec = members[syn]
+        cap = _capture(n, rec, load_capture)
+        if cap is None:
+            return _norm_urls((rec.get("web") or {}).get("url"))
+        return _norm_urls(cap.get("url"), cap.get("final_url"))
+
+    web_members = [s for s in group if members[s][1].get("web")]
+    own = (members[pick][1].get("web") or {}).get("url")
+    if len(web_members) < 2:
+        return own
+    common = frozenset.intersection(*(supports(s) for s in web_members))
+    if web_evidence.normalize_url(own or "") in common:
+        return own
+    for syn in [pick] + web_members:
+        n, rec = members[syn]
+        cap = _capture(n, rec, load_capture) or {}
+        for raw in ((rec.get("web") or {}).get("url"), cap.get("url"), cap.get("final_url")):
+            if isinstance(raw, str) and raw.strip() and web_evidence.normalize_url(raw) in common:
+                return raw
+    return own
 
 
 def _check_against_text(n: int, local: str, state: dict, text: str) -> None:
@@ -382,7 +426,7 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
     or None). Raises MergeError and KeyCollision."""
     members: dict[str, tuple[int, dict]] = {}
     chunks: list[tuple[str, str]] = []
-    pages: dict[tuple, frozenset] = {}
+    pages: dict[tuple, tuple] = {}
     drops: list[dict] = []
     dropped: set[tuple[int, str]] = set()
     for n in sorted(verified):
@@ -431,7 +475,10 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
         _check_against_text(n, rec["key"], state, text_of[pick_syn])
         web = None
         if rec.get("web"):
-            web = {"url": rec["web"].get("url"), "capture_path": _capture_path(n, rec),
+            url = work_url(group, members, pick_syn, load_capture)
+            if url != rec["web"].get("url") and state["fields"].get("url"):
+                state["fields"]["url"] = url
+            web = {"url": url, "capture_path": _capture_path(n, rec),
                    "meta": rec["web"].get("meta"), "missing": list(rec.get("missing") or [])}
         in_group = set(group)
         events = [{"pass": p, "winner": member(w[1]), "loser": member(lo[1]), "reason": r}

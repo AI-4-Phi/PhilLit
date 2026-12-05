@@ -3162,15 +3162,16 @@ def _page(key, title, doi=None):
 
 
 def _page_run(entries, pages):
+    """`pages`: per entry `(own, final)` URL sets, or None (no page)."""
     import dedupe_bib as db
     chunks = [(f"s{i}", text) for i, text in enumerate(entries)]
-    ids = {(f"s{i}", re.match(r"@\w+\{([^,]+),", t).group(1)): frozenset(u)
-           for i, (t, u) in enumerate(zip(entries, pages)) if u is not None}
+    ids = {(f"s{i}", re.match(r"@\w+\{([^,]+),", t).group(1)): (frozenset(p[0]), frozenset(p[1]))
+           for i, (t, p) in enumerate(zip(entries, pages)) if p is not None}
     return db.dedupe_entries(chunks, pages=ids, out=lambda _l: None, err=lambda _l: None)
 
 
 def test_page_pass_joins_one_url_and_one_title():
-    out = _page_run([_page("a", "A Page"), _page("b", "A page")], [{"u1"}, {"u1"}])
+    out = _page_run([_page("a", "A Page"), _page("b", "A page")], [({"u1"}, ()), ({"u1"}, ())])
     assert list(out.seen) == ["a"] and [e[0] for e in out.events] == ["page"]
     assert out.remaps == {"b": "a"}
 
@@ -3182,19 +3183,50 @@ def test_page_pass_is_off_without_pages():
     assert list(out.seen) == ["a", "b"]
 
 
-def test_page_pass_needs_one_title_and_no_two_dois():
-    assert len(_page_run([_page("a", "Moral Luck"), _page("b", "Free Will")],
-                         [{"u1"}, {"u1"}]).seen) == 2
+def test_page_pass_needs_one_exact_title_and_no_two_dois():
+    one = [({"u1"}, ()), ({"u1"}, ())]
+    assert len(_page_run([_page("a", "Moral Luck"), _page("b", "Free Will")], one).seen) == 2
+    # A subtitle is not one title here: a short title could bridge two works.
+    assert len(_page_run([_page("a", "Moral Luck"), _page("b", "Moral Luck: A Defense")],
+                         one).seen) == 2
     assert len(_page_run([_page("a", "A Page", "10.1/x"), _page("b", "A Page", "10.1/y")],
-                         [{"u1"}, {"u1"}]).seen) == 2
-    # A record with no page URLs is no page.
+                         one).seen) == 2
+    # A record with no page, or no title, is no page.
     assert len(_page_run([_page("a", "A Page"), _page("b", "A Page")],
-                         [{"u1"}, None]).seen) == 2
+                         [({"u1"}, ()), None]).seen) == 2
+    assert len(_page_run([_page("a", ""), _page("b", "")], one).seen) == 2
 
 
-def test_page_pass_url_sets_grow_with_the_group():
-    """A (u1), B (u1 and its redirect u2), C (u2): one page, two joins."""
+def test_page_pass_two_final_urls_alone_never_link():
+    """Two documents a paywall or a login wall sends to one landing page."""
+    out = _page_run([_page("a", "Sign in"), _page("b", "Sign in")],
+                    [({"u1"}, {"login"}), ({"u2"}, {"login"})])
+    assert list(out.seen) == ["a", "b"]
+
+
+def test_page_pass_redirect_to_a_records_own_url_links():
     out = _page_run([_page("a", "A Page"), _page("b", "A Page"), _page("c", "A Page")],
-                    [{"u1"}, {"u1", "u2"}, {"u2"}])
+                    [({"old"}, {"new"}), ({"new"}, {"new"}), ({"older"}, {"new"})])
     assert list(out.seen) == ["a"]
     assert out.survivor_of[("s2", "c")] == ("s0", "a")
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 0, 1), (0, 2, 1)])
+def test_page_pass_an_entry_matching_two_groups_joins_neither(order):
+    """B links to A (DOI X) and to C (DOI Y): which work it is is not
+    settled, and the input order must not settle it."""
+    entries = [_page("a", "A Page", "10.1/x"), _page("c", "A Page", "10.1/y"),
+               _page("b", "A Page")]
+    pages = [({"u1"}, ()), ({"u2"}, ()), ({"u1", "u2"}, ())]
+    out = _page_run([entries[i] for i in order], [pages[i] for i in order])
+    assert sorted(out.seen) == ["a", "b", "c"] and out.events == []
+
+
+def test_page_pass_ignores_a_page_absorbed_by_an_earlier_pass():
+    """An API entry that absorbed a web record by DOI is no page: its title
+    may not be the page's."""
+    out = _page_run([_page("api", "A Page", "10.1/x"), _page("web", "A Page", "10.1/x"),
+                     _page("web2", "A Page")],
+                    [None, ({"u1"}, ()), ({"u1"}, ())])
+    survivors = set(out.seen)
+    assert "web2" in survivors or out.survivor_of[("s2", "web2")][1] != "api"
