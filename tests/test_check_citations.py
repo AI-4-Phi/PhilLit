@@ -131,16 +131,13 @@ def test_doi_other_work_reports_the_found_works_doi_as_a_correction():
     assert r["doi_correction"] == "10.1/right"
 
 
-@pytest.mark.parametrize("year", ["2000", "2002", "1991", "2011"])
+@pytest.mark.parametrize("year", ["1991", "2011"])
 def test_a_real_doi_with_a_wrong_year_is_a_correction(year):
     rec = cr(TITLE, "2001")
     r = check(cite(TITLE, "Smith", year, doi="10.1/x"), Fake(by_doi={"10.1/x": rec}))
     assert r["verdict"] == "corrections"
-    d = field(r, "year")
-    assert d == {"field": "year", "cited": year, "record": "2001", "source": "crossref",
-                 **({"note": d["note"]} if "note" in d else {})}
-    one_apart = abs(int(year) - 2001) == 1
-    assert ("online-first" in d.get("note", "")) == one_apart
+    assert field(r, "year") == {"field": "year", "cited": year, "record": "2001",
+                                "source": "crossref"}
 
 
 def test_a_real_doi_with_a_wrong_venue_is_a_correction():
@@ -246,13 +243,17 @@ def test_a_year_from_crossrefs_created_date_is_unchecked():
     assert "year" in r["unchecked"]
 
 
-def test_an_unregistered_doi_is_noted_and_the_title_search_decides():
+def test_an_unregistered_doi_is_noted_and_not_compared():
+    # A DataCite DOI is valid and absent from CrossRef: no correction.
     hit = cr(TITLE, "2001", doi="10.1/real")
-    r = check(cite(TITLE, "Smith", "2001", doi="10.1/fake"), Fake(search={TITLE: hit}))
-    assert r["verdict"] == "corrections"
-    assert field(r, "doi") == {"field": "doi", "cited": "10.1/fake", "record": "10.1/real",
-                               "source": "crossref"}
-    assert any("not registered" in n for n in r["notes"])
+    r = check(cite(TITLE, "Smith", "2001", doi="10.5281/zenodo.1"), Fake(search={TITLE: hit}))
+    assert r["verdict"] == "confirmed"
+    assert field(r, "doi") is None and "doi" in r["unchecked"]
+    assert any("not registered with CrossRef, not compared" in n for n in r["notes"])
+    # A cited value that is not a DOI at all is still corrected.
+    r = check(cite(TITLE, "Smith", "2001", doi="see the journal site"),
+              Fake(search={TITLE: hit}))
+    assert field(r, "doi")["record"] == "10.1/real"
 
 
 # --------------------------------------------------------------- title path
@@ -262,8 +263,8 @@ def test_the_title_search_never_filters_on_the_cited_year():
     hit = cr(TITLE, "2001", doi=None)
     fake = Fake(search={TITLE: hit})
     r = check(cite(TITLE, "Smith", "1975"), fake)
-    assert r["verdict"] == "corrections"
-    assert field(r, "year")["record"] == "2001"
+    assert r["verdict"] == "confirmed"
+    assert "year" in r["unchecked"]
     assert [c for c in fake.calls if c[0] == "crossref_search"][0] == (
         "crossref_search", TITLE, "Smith", None)
     assert all(c[2] is None for c in fake.calls if c[0] != "crossref_search")
@@ -333,9 +334,32 @@ def test_one_source_down_and_nothing_found_is_could_not_check_not_not_found():
     assert r["unavailable"] == ["s2"]
 
 
-def test_a_rejected_request_is_a_not_found_at_that_source():
+def test_a_rejected_request_is_never_an_answer():
     r = check(cite(TITLE, "Smith", "2001"), Fake(reject={"crossref_search"}), fallback=False)
-    assert r["verdict"] == "not_found"
+    assert r["verdict"] == "could_not_check"
+    assert r["rejected"] == ["crossref"] and "crossref" not in r["sources_answered"]
+    assert "CrossRef" in r["detail"]
+
+
+def test_a_rejected_doi_lookup_leaves_the_doi_unchecked():
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x"),
+              Fake(search={TITLE: cr(TITLE, "2001", doi="10.1/other")},
+                   reject={"crossref_by_doi"}))
+    assert field(r, "doi") is None and "doi" in r["unchecked"]
+
+
+class _RetryRejected(Fake):
+    def crossref_search(self, title, author=None, year=None):
+        if year is not None:
+            raise LookupRejected("crossref", "rejected request (400)")
+        return super().crossref_search(title, author, year)
+
+
+def test_a_rejected_year_window_retry_is_could_not_check():
+    later = cr(TITLE, "2017", doi="10.1/later")
+    r = check(cite(TITLE, "Smith", "1970"), _RetryRejected(search={TITLE: later}),
+              fallback=False)
+    assert r["verdict"] == "could_not_check"
 
 
 def _stub_crossref(monkeypatch, by_doi, search):
@@ -495,11 +519,11 @@ def test_bib_runs_no_pipeline_hygiene_check(tmp_path):
 
 def test_duplicate_keys_are_reported_and_each_audited(tmp_path):
     text = ("@article{a,\n  author = {Smith, Jane},\n  title = {" + TITLE + "},\n"
-            "  year = {2001}\n}\n\n"
+            "  year = {2001},\n  doi = {10.1/x}\n}\n\n"
             "@article{a,\n  author = {Smith, Jane},\n  title = {" + TITLE + "},\n"
-            "  year = {1999}\n}\n")
+            "  year = {1998},\n  doi = {10.1/x}\n}\n")
     out, code = cc.check_bib(write_bib(tmp_path, text),
-                             lookups=Fake(search={TITLE: cr(TITLE, "2001")}))
+                             lookups=Fake(by_doi={"10.1/x": cr(TITLE, "2001")}))
     assert code == 0
     assert out["duplicate_keys"] == ["a"]
     assert [r["verdict"] for r in out["results"]] == ["confirmed", "corrections"]
@@ -621,9 +645,9 @@ def test_a_reprint_that_outranks_the_cited_article_is_not_its_correction():
         "journal": "The Journal of Philosophy", "year": "1970"}})
     fake = Fake(search={(title, None): reprint, (title, "1970"): article})
     r = check(c, fake, fallback=False)
-    assert r["verdict"] == "corrections"
+    assert r["verdict"] == "confirmed"
     assert r["record"]["doi"] == "10.2307/a"
-    assert [d["field"] for d in r["differs"]] == ["year"]
+    assert "year" in r["unchecked"]
     assert any("other versions" in n and "10.4324/r" in n for n in r["notes"])
     # Only the reprint: another kind of publication, years apart.
     r = check(c, Fake(search={title: reprint}), fallback=False)
@@ -871,11 +895,13 @@ def test_a_registration_year_never_settles_which_version_is_cited():
     assert r["verdict"] == "inconclusive"
 
 
-def test_a_year_one_apart_is_a_difference_with_online_first_only_as_a_possibility():
-    r = check(cite(TITLE, "Smith", "2000", doi="10.1/x"),
+@pytest.mark.parametrize("year", ["2000", "2002"])
+def test_a_year_one_apart_is_unchecked_with_online_first_as_a_possibility(year):
+    r = check(cite(TITLE, "Smith", year, doi="10.1/x"),
               Fake(by_doi={"10.1/x": cr(TITLE, "2001")}))
-    assert r["verdict"] == "corrections"
-    assert "may be" in field(r, "year")["note"]
+    assert r["verdict"] == "confirmed"
+    assert "year" in r["unchecked"] and field(r, "year") is None
+    assert any("may be the online-first" in n for n in r["notes"])
 
 
 def test_a_doi_record_with_the_title_but_no_author_is_a_candidate_not_not_found():
@@ -988,3 +1014,90 @@ def test_a_full_author_list_is_compared_only_against_crossref():
     assert r["verdict"] == "confirmed"
     assert "authors" in r["unchecked"] and field(r, "authors") is None
     assert any("author list from OpenAlex, not compared" in n for n in r["notes"])
+
+
+# ------------------------------------------------- round 2: uncertain fields
+
+
+def test_a_far_year_record_the_year_window_cannot_better_is_not_a_correction():
+    rec = cr(TITLE, "2005", container="Journal Two", doi="10.1/late")
+    fake = Fake(search={(TITLE, None): rec, (TITLE, "1990"): None})
+    r = check(cite(TITLE, "Smith", "1990", venue="Journal One", doi="10.1/early"), fake,
+              fallback=False)
+    assert r["verdict"] == "confirmed"
+    assert not r["differs"]
+    assert {"year", "venue", "doi"} <= set(r["unchecked"])
+    assert any("reprint" in n or "later version" in n for n in r["notes"])
+
+
+def test_a_hit_in_the_cited_venue_is_preferred_and_a_lone_other_venue_is_unchecked():
+    other = cr(TITLE, "2000", container="Journal Two", doi="10.1/two")
+    mine = oa(TITLE, 2000, doi="10.1/one", venue="Journal One")
+    c = cite(TITLE, "Smith", "2000", venue="Journal One")
+    r = check(c, Fake(search={TITLE: other}, openalex={TITLE: [mine]}))
+    assert r["source"] == "openalex" and "venue" in r["same"]
+    r = check(c, Fake(search={TITLE: other}), fallback=False)
+    assert r["verdict"] == "confirmed"
+    assert field(r, "venue") is None and "venue" in r["unchecked"]
+
+
+def test_a_doi_from_semantic_scholar_or_openalex_is_never_compared():
+    hit = s2(TITLE, 2001, doi="10.48550/arxiv.2401.00001")
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/x"),
+              Fake(by_doi={}, s2={TITLE: [hit]}))
+    assert field(r, "doi") is None and "doi" in r["unchecked"]
+    assert any("Semantic Scholar" in n and "not compared" in n for n in r["notes"])
+    other = cr("Something Else Entirely", "2001", authors=(("Jones", "Ann"),), doi="10.1/o")
+    r = check(cite(TITLE, "Smith", "2001", doi="10.1/o"),
+              Fake(by_doi={"10.1/o": other}, s2={TITLE: [hit]}))
+    assert r["verdict"] == "doi_other_work" and "doi_correction" not in r
+
+
+def test_a_subtitle_only_difference_is_unchecked():
+    rec = cr("The Case for Free Will", "2001")
+    r = check(cite("The Case for Free Will: A Defense", "Smith", "2001", doi="10.1/x"),
+              Fake(by_doi={"10.1/x": rec}))
+    assert r["verdict"] == "confirmed"
+    assert "title" in r["unchecked"]
+    assert any("subtitle" in n for n in r["notes"])
+
+
+def _entry(etype, **fields):
+    return cc.cited_from_entry({"entry_type": etype, "key": "k", "raw": "", "fields": fields})
+
+
+def test_a_cited_edition_leaves_year_and_doi_unchecked():
+    rec = cr("A Book", "2010", kind="book", doi="10.1/y", container="")
+    c = _entry("book", author="Smith, Jane", title="A Book", year="2010", edition="2",
+               doi="10.1/x")
+    r = check(c, Fake(search={"A Book": rec}), fallback=False)
+    assert r["verdict"] == "confirmed"
+    assert {"year", "doi"} <= set(r["unchecked"])
+    # A chapter with an edition, found in another edition's year.
+    ch = cr("A Chapter", "2000", kind="incollection", container="A Book")
+    c = _entry("incollection", author="Smith, Jane", title="A Chapter", booktitle="A Book",
+               year="2010", edition="2")
+    r = check(c, Fake(search={("A Chapter", None): ch, ("A Chapter", "2010"): None}),
+              fallback=False)
+    assert field(r, "year") is None
+
+
+def test_a_misc_entry_matched_to_a_book_gets_no_year_correction():
+    rec = cr("A Book", "2005", kind="book", container="")
+    c = _entry("misc", author="Smith, Jane", title="A Book", year="1990", doi="10.1/b")
+    r = check(c, Fake(by_doi={"10.1/b": rec}), fallback=False)
+    assert field(r, "year") is None and "year" in r["unchecked"]
+
+
+def test_biblatex_volume_and_reference_types():
+    rec = cr("Proceedings of Things", "2001", authors=(), editors=(("Smith", "Jane"),),
+             kind="book", container="")
+    c = _entry("mvproceedings", editor="Smith, Jane", title="Proceedings of Things",
+               year="2001")
+    assert check(c, Fake(search={"Proceedings of Things": rec}),
+                 fallback=False)["verdict"] == "confirmed"
+    c = _entry("inreference", author="Smith, Jane", title=TITLE, booktitle="An Encyclopedia",
+               year="2001")
+    assert c["venue"] == "An Encyclopedia"
+    for t in ("reference", "mvreference", "mvproceedings"):
+        assert t in cc._VOLUME_TYPES

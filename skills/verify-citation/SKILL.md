@@ -32,13 +32,13 @@ Run it with the Bash tool in the foreground with timeout 600000. It prints one J
 
 ## 3. Report
 
-Lead with a table of every citation that is not `confirmed`: the citation, the verdict in plain words, and what differs or why. Then list the confirmed ones briefly, naming any `unchecked` field: those fields were not verified, so do not call them right. Present each result from its own fields: name the database it was identified in from its `source` (CrossRef, Semantic Scholar or OpenAlex), and the databases that could not be asked from its `unavailable`, which a result can list whatever its verdict; follow its `notes`.
+Lead with a table of every citation that is not `confirmed`: the citation, the verdict in plain words, and what differs or why. Then list the confirmed ones briefly, naming any `unchecked` field: those fields were not verified, so do not call them right. Present each result from its own fields: name the database it was identified in from its `source` (CrossRef, Semantic Scholar or OpenAlex), and the databases that could not be asked or refused the request from its `unavailable` and `rejected`, which a result can list whatever its verdict; follow its `notes`, which say why a field was left `unchecked`.
 
 - **confirmed**: the work was identified, and no checked field differs.
-- **corrections**: the work was identified, but the fields in `differs` disagree with the record; give the record's value and the database in `source`. A year one apart may be the online-first and the print year of one publication: a possibility, not a finding. For a book, a year that differs from the record is `unchecked`, not a correction: the record may be another printing or edition.
+- **corrections**: the work was identified, but the fields in `differs` disagree with the record; give the record's value and the database in `source`. Fields the check could not settle are `unchecked` with a note, never corrections: a year one apart (possibly online-first against print), a book's or a cited edition's year (the record may be another printing or edition), a venue or year of a record found only by title that may be a reprint, a subtitle-only title difference, and any DOI not from CrossRef or not registered with it.
 - **doi_other_work**: the DOI belongs to another work or publication (shown); if the cited work was found, `found` is its record and `differs` lists its other fields that disagree; if `doi_correction` is present, that is the cited work's DOI.
 - **not_found**: no acceptable match in the databases the `detail` names. That is not proof that the work does not exist (books and recent or obscure works are often missing), so never say it does not exist.
 - **inconclusive**: a record with the title was found, but identity could not be settled (another first author, a missing author, another kind of publication such as a reprint, or several different works); show the candidates.
-- **could_not_check**: a database the answer depends on could not be asked (named in `unavailable`); suggest running the check again later.
+- **could_not_check**: a database the answer depends on could not be asked or refused the request (named in `unavailable` and `rejected`); suggest running the check again later.
 
 Write corrections only from the result's own values, never from memory. Do not edit a file of the user's unless they ask.

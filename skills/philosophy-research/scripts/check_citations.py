@@ -15,8 +15,10 @@ be read or decoded.
 
 **Lookups** go only through `record_lookup` (`crossref_by_doi`,
 `crossref_search`, `s2_title_search`, `openalex_title_search`), inside one
-`record_lookup.circuit_breaker()` per run: None or LookupRejected is "not
-found at that source", LookupUnavailable "could not ask" (never a negative).
+`record_lookup.circuit_breaker()` per run: None is "not found at that
+source"; LookupUnavailable is "could not ask" and LookupRejected "refused"
+(`rejected`), neither ever an answer or a negative: with a needed source
+not answering, the verdict is `could_not_check`, never `not_found`.
 A cited DOI is looked up first; then, when no DOI was given or its record
 does not settle identity, a title search WITHOUT the cited year (a wrong
 year must not hide the right work), with the cited first-author surname.
@@ -24,10 +26,12 @@ When CrossRef's one best match is the cited work but more than a year from
 the cited year (a reprint can outrank the original), CrossRef is asked once
 more within the cited year +/-1. `cite` also asks Semantic Scholar and
 OpenAlex by title; `bib` asks only CrossRef unless `--fallback`. Each
-lookup's outcome is kept: a correction that depends on a lookup that could
-not be asked is withheld (a cited DOI not looked up is `unchecked`; a
-version found far from the cited year while the year-window retry was down
-is `could_not_check`).
+lookup's outcome is kept: a correction that depends on a lookup that did
+not answer is withheld (a cited DOI not looked up, or refused, is
+`unchecked`; a version found far from the cited year while the year-window
+retry did not answer is `could_not_check`). When the retry answered and
+found nothing nearer, the far record may be a reprint or a later version:
+its year, venue and DOI are `unchecked`.
 
 **Identity, then a field audit.** Identity: the titles agree under
 `title_key` (or differ only by a subtitle, `titles_differ_by_subtitle`) AND
@@ -42,21 +46,29 @@ DOI, never stands for it (only such hits: `inconclusive`, perhaps a
 reprint); several hits with different DOIs whose publication years are
 more than one apart or unknown are different works unless exactly the ones
 within a year of the cited year agree (else `inconclusive`); then an exact
-title before a subtitle-only one, CrossRef, the nearest year. One year
+title before a subtitle-only one, then one in the cited venue, CrossRef, the
+nearest year. One year
 helper (`_pub_year`) serves ranking, retry, competition and audit; a
 CrossRef year from its `created` date is no publication year. Once identity
 holds, each field is `same`, `differs` (`{field, cited, record, source}`)
-or `unchecked` (missing on one side): title, first author, the author list
+or `unchecked` (missing on one side, or not settled, with a note): title (a
+subtitle-only difference is `unchecked`), first author, the author list
 (count and surnames, when the citation gives the whole list; only against a
 CrossRef record, since S2 and OpenAlex can list contributors), year, venue
 (journal, booktitle or publisher by entry type; `venue_key` compares
 journals; a publisher counts only when equal under `normalize_journal`,
 else it is `unchecked` with a note, since CrossRef runs places and imprints
-into its publisher names) and DOI. A year one apart is `differs`, noted as
-possibly online-first against print. A book's year that differs from the
-record is `unchecked`, never a correction: one record says nothing about
-the cited edition (the note names a cited `edition`), and its DOI is then
-not compared either.
+into its publisher names; a venue that differs is a correction only on the
+cited DOI's own record, since a record found by title may be a reprint) and
+DOI (compared only against a CrossRef record; a cited DOI CrossRef does not
+register, such as a DataCite DOI, is `unchecked`; a cited value that is not
+a DOI is corrected). A year one apart is `unchecked`, noted as possibly
+online-first against print. A volume's year that differs from the record
+(`_is_volume`: a volume cited, a volume found for a generic `@misc` or
+untyped citation, or a chapter cited with an edition) is `unchecked`, never
+a correction: one record says nothing about the cited edition, and its DOI
+is then not compared either. A cited `edition`, which no record states,
+leaves the year and the DOI `unchecked`.
 
 **A DOI's record** whose title contradicts the citation (or that differs
 only by a subtitle, or is a one-word title, and names another first author)
@@ -73,7 +85,7 @@ first person to compare stays a candidate: `inconclusive`, never
 **Verdicts**: `confirmed`, `corrections`, `doi_other_work`, `not_found`
 (no acceptable match in the sources that answered, named; never "does not
 exist"), `inconclusive`, `could_not_check` (no identity and a needed source
-unavailable, named), and in `bib` mode `skipped` (no title; `@online`, or a
+unavailable or refusing, named in `unavailable` and `rejected`), and in `bib` mode `skipped` (no title; `@online`, or a
 `@misc` with a url and no doi or eprint; an eprint-only arXiv entry, marked
 by `archiveprefix`/`eprinttype` or an arXiv identifier; an entry without
 its own title and author that uses `crossref`) and `unchecked_time` (not
@@ -84,8 +96,8 @@ before every lookup after an entry's first).
 parse_bibtex_entries` (fields through `bib_fields`); `@string`, `@preamble`
 and `@comment` are never entries (`bib_comments.is_verbatim_block`); a file
 of nothing else is a valid, empty bibliography. An audited field whose
-value is a bare macro name is `unchecked`, never searched as text. `bib_validator`'s encoding, syntax and duplicate-key checks are
-reported as `parse_errors`; its pipeline-hygiene checks are not run, since
+value is a bare macro name is `unchecked`, never searched as text.
+`bib_validator`'s encoding, syntax and duplicate-key checks are reported as `parse_errors`; its pipeline-hygiene checks are not run, since
 they reject ordinary reference-manager exports.
 """
 
@@ -129,8 +141,9 @@ DEFAULT_MAX_SECONDS = 480
 SOURCE_NAMES = {"crossref": "CrossRef", "s2": "Semantic Scholar", "openalex": "OpenAlex"}
 VERDICTS = ("confirmed", "corrections", "doi_other_work", "not_found", "inconclusive",
             "could_not_check", "skipped", "unchecked_time")
-_CHAPTER_TYPES = ("incollection", "inproceedings", "inbook")
-_VOLUME_TYPES = ("book", "collection", "mvbook", "mvcollection", "proceedings")
+_CHAPTER_TYPES = ("incollection", "inproceedings", "inbook", "inreference")
+_VOLUME_TYPES = ("book", "collection", "mvbook", "mvcollection", "proceedings",
+                 "mvproceedings", "reference", "mvreference")
 _NOT_ENTRIES = ("comment", "string", "preamble")
 _ET_AL = ("others", "et al.", "et al")
 # The fields the audit reads: a macro anywhere else (`month = jan`) is no loss.
@@ -362,15 +375,33 @@ def _pub_year(rec: dict) -> str | None:
 
 
 def _is_volume(c: dict, rec: dict) -> bool:
-    return c["entry_type"] in _VOLUME_TYPES or (
-        c["entry_type"] is None and rec.get("bibtex_type") == "book")
+    """Can the record be another edition or printing of the cited work: a
+    volume cited, a volume found for a generic citation, or a chapter cited
+    with an edition?"""
+    etype = c["entry_type"]
+    return (etype in _VOLUME_TYPES
+            or (etype in (None, "misc", "unpublished")
+                and rec.get("bibtex_type") in _VOLUME_TYPES)
+            or (etype in _CHAPTER_TYPES and bool(c["edition"])))
 
 
-def audit(c: dict, rec: dict, source: str, doi_doubt: str | None = None) -> dict:
+def _withhold(a: dict, fields, note: str) -> None:
+    """Move `fields` of an audit to `unchecked`, with a note."""
+    a["same"] = [f for f in a["same"] if f not in fields]
+    a["differs"] = [d for d in a["differs"] if d["field"] not in fields]
+    a["unchecked"] += [f for f in fields if f not in a["unchecked"]]
+    a["notes"].append(note)
+
+
+def audit(c: dict, rec: dict, source: str, doi_doubt: str | None = None,
+          by_doi: bool = False) -> dict:
     """The field audit of a citation against a record already known to be
     the cited work. `doi_doubt` says why the cited DOI was not settled (its
-    lookup was down, or its record could not be compared): a DOI that
-    differs is then `unchecked`, never a correction."""
+    lookup was down or rejected, it is not registered, or its record could
+    not be compared): a DOI that differs is then `unchecked`, never a
+    correction. `by_doi`: the record is the cited DOI's own, so a venue that
+    differs is a correction; a record found by title may be a reprint, so
+    its venue is `unchecked`."""
     same, differs, unchecked, notes = [], [], [], []
 
     def diff(name, cited, record, note=None):
@@ -383,7 +414,9 @@ def audit(c: dict, rec: dict, source: str, doi_doubt: str | None = None) -> dict
     if title_key(t_c) == title_key(t_r):
         same.append("title")
     else:
-        diff("title", t_c, t_r, "the titles differ only by a subtitle")
+        unchecked.append("title")
+        notes.append(f"the record's title {t_r!r} differs from the cited one only by a "
+                     "subtitle, so the title was not compared")
 
     p_c, p_r = _first_cited(c), _first_record(c, rec)
     if not p_c or not p_r:
@@ -415,7 +448,13 @@ def audit(c: dict, rec: dict, source: str, doi_doubt: str | None = None) -> dict
         same.append("authors")
 
     y_c, y_r = c["year"], _pub_year(rec)
-    if rec.get("year") and not y_r:
+    edition = (f"the citation names edition {c['edition']}, which the record does not "
+               "state, so the year and the DOI were not compared" if c["edition"] else None)
+    doi_doubt = doi_doubt or edition
+    if edition:
+        unchecked.append("year")
+        notes.append(edition)
+    elif rec.get("year") and not y_r:
         unchecked.append("year")
         notes.append("CrossRef's year comes from its registration date only, "
                      "not a publication date")
@@ -433,21 +472,27 @@ def audit(c: dict, rec: dict, source: str, doi_doubt: str | None = None) -> dict
                if int(y_c) < int(y_r) else
                f"the record's year {y_r} is earlier than the cited {y_c}: the cited year may "
                "be a later printing's or edition's")
-        notes.append(why + (f" (the citation names edition {c['edition']})"
-                            if c["edition"] else ""))
+        notes.append(why)
     elif abs(int(y_c) - int(y_r)) == 1:
         basis = rec.get("year_basis")
-        diff("year", y_c, y_r, "one year apart: may be the online-first and the print "
-             "year of one publication" + (f" (the record's year is its {basis} date)"
-                                          if basis else ""))
+        unchecked.append("year")
+        notes.append(f"the record's year {y_r} is one year from the cited {y_c}: they may be "
+                     "the online-first and the print year of one publication, so the year "
+                     "was not compared" + (f" (the record's year is its {basis} date)"
+                                           if basis else ""))
     else:
         diff("year", y_c, y_r)
 
-    _audit_venue(c, rec, same, unchecked, diff, notes)
+    _audit_venue(c, rec, same, unchecked, diff, notes, by_doi)
 
     d_c, d_r = c["doi"], (rec.get("doi") or "").lower() or None
     if not d_r or not c["doi_raw"]:
         unchecked.append("doi")
+    elif source != "crossref":
+        unchecked.append("doi")
+        notes.append(f"DOI from {SOURCE_NAMES.get(source, source)}, not compared: only "
+                     "CrossRef's DOIs are compared (these databases can give a preprint's "
+                     "or another version's DOI)")
     elif d_c and d_c.lower() == d_r:
         same.append("doi")
     elif doi_doubt:
@@ -460,7 +505,7 @@ def audit(c: dict, rec: dict, source: str, doi_doubt: str | None = None) -> dict
     return {"same": same, "differs": differs, "unchecked": unchecked, "notes": notes}
 
 
-def _audit_venue(c, rec, same, unchecked, diff, notes):
+def _audit_venue(c, rec, same, unchecked, diff, notes, by_doi=False):
     etype = c["entry_type"]
     if etype == "book" or (etype is None and c["publisher"]):
         cited, record = c["publisher"], rec.get("publisher")
@@ -487,6 +532,10 @@ def _audit_venue(c, rec, same, unchecked, diff, notes):
         unchecked.append("venue")
         notes.append(f"the record names the publisher {record!r}; publisher names are "
                      "not compared beyond an exact match")
+    elif not by_doi:
+        unchecked.append("venue")
+        notes.append(f"the record names the {name} {record!r}: found by title, it may be "
+                     "a reprint in another venue, so the venue was not compared")
     else:
         diff("venue", cited, record, f"compared as {name}")
 
@@ -549,6 +598,7 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
     `_OutOfTime`."""
     answered: set = set()
     unavailable: dict = {}
+    rejected: set = set()
     notes: list = []
     last: dict = {"asked": 0, "status": None}
     base = {"cited": {"title": c["title"], "first_author": _first_cited(c), "year": c["year"],
@@ -556,7 +606,8 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
 
     def ask(fn: Callable, source: str):
         """fn(), with None for a not-found, a rejected request or an outage;
-        `last["status"]` tells them apart."""
+        `last["status"]` tells them apart. A rejected request is no answer:
+        the source is `rejected`, never `answered`."""
         if last["asked"] and out_of_time is not None and out_of_time():
             raise _OutOfTime
         last["asked"] += 1
@@ -567,7 +618,7 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
             last["status"] = "down"
             return None
         except LookupRejected:
-            answered.add(source)
+            rejected.add(source)
             notes.append(f"{SOURCE_NAMES.get(source, source)} rejected the request")
             last["status"] = "rejected"
             return None
@@ -576,14 +627,22 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
         return value
 
     def finish(verdict, detail, **extra):
-        out = {**base, "verdict": verdict, "detail": detail, "notes": notes,
+        out = {**base, "verdict": verdict, "detail": detail,
+               "notes": list(dict.fromkeys(notes)),
                "sources_answered": sorted(answered, key=lambda s: _SOURCE_RANK.get(s, 9)),
-               "unavailable": sorted(unavailable)}
+               "unavailable": sorted(unavailable),
+               "rejected": sorted(rejected, key=lambda s: _SOURCE_RANK.get(s, 9))}
         out.update(extra)
         return out
 
-    def found(rec, source, how, doi_doubt=None):
-        a = audit(c, rec, source, doi_doubt)
+    def unasked() -> set:
+        """The sources that could not be asked or refused a request."""
+        return set(unavailable) | rejected
+
+    def found(rec, source, how, doi_doubt=None, by_doi=False, version_doubt=None):
+        a = audit(c, rec, source, doi_doubt, by_doi)
+        if version_doubt:
+            _withhold(a, ("year", "venue", "doi"), version_doubt)
         verdict = "corrections" if a["differs"] else "confirmed"
         notes.extend(a["notes"])
         detail = (f"identified in {SOURCE_NAMES.get(source, source)} {how}"
@@ -599,6 +658,8 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
         extra = {"record": _summary(doi_rec, "crossref")}
         if r is not None:
             a = audit(c, r, s)
+            if far(r):
+                _withhold(a, ("year", "venue", "doi"), FAR_NOTE)
             notes.extend(a["notes"])
             extra.update(found=_summary(r, s), same=[f for f in a["same"] if f != "doi"],
                          differs=[d for d in a["differs"] if d["field"] != "doi"],
@@ -639,17 +700,17 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
     doi_state, doi_rec, bad_dois = None, None, set()
     if c["doi"]:
         rec = _norm("crossref", ask(lambda: lookups.crossref_by_doi(c["doi"]), "crossref"))
-        if last["status"] == "down":
-            doi_state = "down"
+        if last["status"] in ("down", "rejected"):
+            doi_state = last["status"]
         elif rec is None:
-            if last["status"] != "rejected":
-                notes.append(f"the DOI {c['doi']} is not registered with CrossRef")
+            doi_state = "unregistered"
+            notes.append(UNREGISTERED.format(c["doi"]))
         else:
             rel = compare_identity(c, rec)
             key_c = title_key(c["title"] or "")
             exact = key_c == title_key(rec.get("title") or "") and len(key_c.split()) >= 2
             if rel == "same" and not _kind_conflict(c, rec):
-                return found(rec, "crossref", "by the cited DOI")
+                return found(rec, "crossref", "by the cited DOI", by_doi=True)
             if rel == "same":
                 doi_state, doi_rec = "kind", rec
                 bad_dois.add(c["doi"].lower())
@@ -670,7 +731,7 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
 
     surname = first_author_surname(_first_cited(c) or "", "") or None
     candidates: list = []
-    retry_down = False
+    retry_status = None
     first = _norm("crossref", ask(lambda: lookups.crossref_search(c["title"], surname, None),
                                   "crossref"))
     if first is not None:
@@ -683,7 +744,7 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
             # cited year +/-1; the first answer stays a candidate.
             rec2 = _norm("crossref", ask(
                 lambda: lookups.crossref_search(c["title"], surname, c["year"]), "crossref"))
-            retry_down = last["status"] == "down"
+            retry_status = last["status"]
             if rec2 is not None and (_doi_of(rec2) != _doi_of(first)
                                      or rec2.get("year") != first.get("year")):
                 candidates.append(("crossref", rec2))
@@ -694,6 +755,15 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
             if isinstance(hits, list):
                 candidates.extend((source, _norm(source, h)) for h in hits if isinstance(h, dict))
     candidates = [(s, r) for s, r in candidates if r is not None]
+
+    def far(r) -> bool:
+        """Was the year-window retry asked, and is `r` still more than a
+        year from the cited year?"""
+        return retry_status is not None and _year_gap(r, c) > 1
+
+    def retry_unanswered(r) -> bool:
+        return far(r) and retry_status != "ok"
+
     rels = [(s, r, compare_identity(c, r)) for s, r in candidates]
     hits = [(s, r) for s, r, rel in rels if rel == "same"]
     res = resolve(hits, bad_dois) if hits else None
@@ -708,7 +778,7 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
                      f"author, a {doi_rec.get('bibtex_type')}"}[doi_state]
                   + f": {doi_rec.get('title')!r}" + (f" by {who}" if who else "")
                   + (f" ({doi_rec.get('year')})" if doi_rec.get("year") else ""))
-        if res and res[0] == "ok" and not (retry_down and _year_gap(res[2], c) > 1):
+        if res and res[0] == "ok" and not (retry_unanswered(res[2])):
             _, s, r = res
             if _doi_of(r) == c["doi"].lower():
                 return finish("inconclusive", "the databases disagree about the record of the "
@@ -717,19 +787,19 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
             return doi_other(detail, s, r)
         if doi_state == "other":
             return doi_other(detail)
-        if unavailable:
+        if unasked():
             return finish("could_not_check", f"{detail}; the cited work could not be looked "
-                          f"for, since {_names_of(unavailable)} could not be asked; run the "
+                          f"for, since {_names_of(unasked())} could not be asked; run the "
                           "check again later", candidates=[_summary(doi_rec, "crossref")])
         if doi_state == "author" and not res:
             a = audit(c, doi_rec, "crossref")
-            if "year" in a["same"] and "venue" in a["same"]:
+            if "year" in a["same"] and "venue" in a["same"] and not far(doi_rec):
                 # No work of the cited author has this title, and the DOI's
                 # record agrees on title, year and venue: the first author
                 # is the citation's error.
                 return found(doi_rec, "crossref", "by the cited DOI, its exact title, year "
                              "and venue (no work of this title by the cited first author "
-                             "was found)")
+                             "was found)", by_doi=True)
         return finish("inconclusive", detail + "; the cited publication was not established",
                       candidates=[_summary(doi_rec, "crossref")]
                       + [_summary(r, s) for s, r in hits])
@@ -744,19 +814,24 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
                           f"{r.get('bibtex_type') or 'publication of another kind'} of "
                           f"{r.get('year')} (perhaps a reprint), not the cited "
                           f"{c['entry_type']}", candidates=[_summary(r, s) for s, r in hits])
-        if retry_down and _year_gap(r, c) > 1:
+        if retry_unanswered(r):
             return finish("could_not_check", "CrossRef could not be asked for a version in "
                           "the cited year, so the version found may be a reprint or a later "
                           "edition; run the check again later", candidates=[_summary(r, s)])
         doubt = {"down": "the cited DOI could not be looked up in CrossRef, so it was not "
                          "compared",
+                 "rejected": "CrossRef rejected the lookup of the cited DOI, so it was not "
+                             "compared",
+                 "unregistered": UNREGISTERED.format(c["doi"]),
                  "unsettled": "the cited DOI's CrossRef record has this title but no first "
                               "author to compare, so the DOI was not compared"}.get(doi_state)
-        return found(r, s, "by title and first author", doubt)
+        return found(r, s, "by title and first author", doubt,
+                     version_doubt=FAR_NOTE if far(r) else None)
 
-    if unavailable:
-        return finish("could_not_check", f"could not ask {_names_of(unavailable)}; "
-                      "run the check again later",
+    if unasked():
+        return finish("could_not_check", f"could not ask {_names_of(unasked())}"
+                      + (f" ({_names_of(rejected)} rejected the request)" if rejected else "")
+                      + "; run the check again later",
                       candidates=[_summary(r, s) for s, r, rel in rels if rel != "title_differs"])
     near = [(s, r, rel) for s, r, rel in rels if rel in ("author_differs", "unknown")]
     if near:
@@ -769,6 +844,13 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
     else:
         detail = "not in CrossRef (no acceptable match there; other databases were not asked)"
     return finish("not_found", detail)
+
+
+UNREGISTERED = ("the cited DOI {} is not registered with CrossRef, not compared (it may be "
+                "another agency's, such as DataCite's)")
+FAR_NOTE = ("CrossRef has no version of this work within a year of the cited year: the "
+            "record found may be a reprint or a later version, so its year, venue and DOI "
+            "were not compared")
 
 
 def _year_gap(rec: dict, c: dict) -> int:
@@ -784,10 +866,12 @@ def _near_year(rec: dict, c: dict) -> bool:
 
 def _pick(hits: list, c: dict):
     """An exact title before a subtitle-only one (S2 lists a book's
-    "Frontmatter" as a title), then CrossRef, then the hit nearest the cited
+    "Frontmatter" as a title), then one in the cited venue, then CrossRef, then the hit nearest the cited
     year, then source order."""
     key_c = title_key(c["title"] or "")
+    venue_c = venue_key(c["venue"]) if c["venue"] else None
     return min(hits, key=lambda h: (title_key(h[1].get("title") or "") != key_c,
+                                    not venue_c or venue_key(h[1].get("venue") or "") != venue_c,
                                     h[0] != "crossref", _year_gap(h[1], c),
                                     _SOURCE_RANK.get(h[0], 9)))
 
