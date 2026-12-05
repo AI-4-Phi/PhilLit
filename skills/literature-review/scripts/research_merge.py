@@ -137,7 +137,7 @@ import web_evidence  # noqa: E402
 from bib_identity import first_author_prose_surname, normalize_doi  # noqa: E402
 from generate_bibliography import clean_bibtex_str  # noqa: E402
 
-MERGE_VERSION = 2
+MERGE_VERSION = 3
 WORKS_VERSION = 1
 RESEARCH_DIR = research_verify.RESEARCH_DIR
 WORKS_REL = f"{RESEARCH_DIR}/works.json"
@@ -364,7 +364,11 @@ def work_url(group: list, members: dict, pick: str, load_capture: Loader | None)
     evidence barrier's test), else the first URL, in member order, that
     every web member's capture supports, else the pick's own (a domain
     whose capture does not support it then earns no EVIDENCE-WEB: fail
-    closed). A capture Merge cannot read supports only its record's URL."""
+    closed). Only a member's OWN address (its record's URL or its capture's
+    `url`) is a candidate: a `final_url` alone is where fetches ended, and a
+    login page two fetches redirect to is no work's address. A capture
+    Merge cannot read supports only its record's URL. Called only for a
+    group the page pass joined; a title-joined web work cites its pick's."""
     def supports(syn: str) -> frozenset:
         n, rec = members[syn]
         cap = _capture(n, rec, load_capture)
@@ -376,13 +380,19 @@ def work_url(group: list, members: dict, pick: str, load_capture: Loader | None)
     own = (members[pick][1].get("web") or {}).get("url")
     if len(web_members) < 2:
         return own
+    def own_of(syn: str) -> frozenset:
+        n, rec = members[syn]
+        cap = _capture(n, rec, load_capture) or {}
+        return _norm_urls((rec.get("web") or {}).get("url"), cap.get("url"))
+
     common = frozenset.intersection(*(supports(s) for s in web_members))
+    common &= frozenset().union(*(own_of(s) for s in web_members))
     if web_evidence.normalize_url(own or "") in common:
         return own
     for syn in [pick] + web_members:
         n, rec = members[syn]
         cap = _capture(n, rec, load_capture) or {}
-        for raw in ((rec.get("web") or {}).get("url"), cap.get("url"), cap.get("final_url")):
+        for raw in ((rec.get("web") or {}).get("url"), cap.get("url")):
             if isinstance(raw, str) and raw.strip() and web_evidence.normalize_url(raw) in common:
                 return raw
     return own
@@ -474,13 +484,19 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
             raise MergeError(n, rec["key"], "dedupe kept no text for the survivor")
         _check_against_text(n, rec["key"], state, text_of[pick_syn])
         web = None
+        in_group = set(group)
         if rec.get("web"):
-            url = work_url(group, members, pick_syn, load_capture)
-            if url and state["fields"].get("url") and state["fields"]["url"] != url:
+            paged = any(p == "page" for p, w, _lo, _r in outcome.events if w[1] in in_group)
+            url = (work_url(group, members, pick_syn, load_capture) if paged
+                   else rec["web"].get("url"))
+            if url and state["fields"].get("url") != url:
+                # Every web record renders its url (`render`); a work whose
+                # fields lack it would cite an address its text never had.
+                if not state["fields"].get("url"):
+                    raise MergeError(n, rec["key"], "a web work's fields carry no url")
                 state["fields"]["url"] = url
             web = {"url": url, "capture_path": _capture_path(n, rec),
                    "meta": rec["web"].get("meta"), "missing": list(rec.get("missing") or [])}
-        in_group = set(group)
         events = [{"pass": p, "winner": member(w[1]), "loser": member(lo[1]), "reason": r}
                   for p, w, lo, r in outcome.events if w[1] in in_group]
         raw = dict(rec.get("raw") or {})

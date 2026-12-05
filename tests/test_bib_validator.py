@@ -1072,3 +1072,16 @@ def test_an_accent_inside_a_capitalisation_brace_decodes():
     from bib_validator import decode_latex_escapes
     assert decode_latex_escapes("{Caf\\'e}") == "{Café}"
     assert decode_latex_escapes("{T\\\"urkiye}") == "{Türkiye}"
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("Example \\\\{\\\"o}", "Example \\\\ö"),        # after a \\ line break: an accent
+    ("Example \\\\\\\"o", "Example \\\\ö"),
+    ("Example \\{\\\"o}", "Example \\{\\\"o}"),      # an escaped brace: none
+    ("Example \\\\\\{\\\"o}", "Example \\\\\\{\\\"o}"),
+])
+def test_an_even_run_of_backslashes_does_not_escape_the_next(raw, want):
+    from bib_validator import check_latex_escapes, decode_latex_escapes
+    assert decode_latex_escapes(raw) == want
+    flagged = check_latex_escapes("", f"@misc{{k,\n  title = {{{raw}}}\n}}")
+    assert bool(flagged) == (raw != want)

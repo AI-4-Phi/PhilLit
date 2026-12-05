@@ -352,12 +352,12 @@ def test_a_redirect_joins_through_the_captures_final_url():
 
 
 def test_one_url_with_two_titles_is_two_works():
-    """A redirect to one landing or login page, or a page that changed
-    between fetches, gives one URL to two documents: the titles decide."""
+    """A page that changed between fetches gives one own URL to two
+    documents: the titles decide."""
     a = web("weba", "https://example.org/a", "a.json", title="Moral Luck")
-    b = web("webb", "https://example.org/b", "b.json", title="Free Will")
-    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/login"),
-                     (2, "b.json", "https://example.org/b", "https://example.org/login"))
+    b = web("webb", "https://example.org/a", "b.json", title="Free Will")
+    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/a"),
+                     (2, "b.json", "https://example.org/a", "https://example.org/a"))
     assert len(merged({1: vf(1, a), 2: vf(2, b)}, load_capture=load)[0]["works"]) == 2
 
 
@@ -387,29 +387,60 @@ def test_a_page_work_cites_a_url_every_capture_supports():
     assert alone["fields"]["url"] == DM_OLD
 
 
-def test_a_page_work_with_no_common_url_cites_the_picks_own():
-    """Fail closed: no URL every capture supports (one capture unreadable),
-    so the work keeps the pick's URL and the other domain earns no
-    EVIDENCE-WEB rather than citing an address its capture never reached."""
-    a = web("weba", OAI, "a.json", title=OAI_TITLE)
-    b = web("webb", OAI + "?utm=x", "b.json", title=OAI_TITLE)
-    load = _captures((1, "a.json", OAI, OAI), (2, "b.json", OAI + "?utm=x", OAI))
+def test_work_url_with_no_common_url_cites_the_picks_own():
+    """Fail closed: no own address every capture supports, so the work
+    keeps the pick's URL and the other domain earns no EVIDENCE-WEB rather
+    than citing an address its capture never reached."""
+    a = web("weba", "https://example.org/a", "a.json", title="T")
+    b = web("webb", "https://example.org/b", "b.json", title="T")
+    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/a"),
+                     (2, "b.json", "https://example.org/b", "https://example.org/b"))
+    members = {"x1": (1, a), "x2": (2, b)}
+    assert rm.work_url(["x1", "x2"], members, "x1", load) == "https://example.org/a"
+    # A final URL both fetches ended on is no work's address.
+    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/login"),
+                     (2, "b.json", "https://example.org/b", "https://example.org/login"))
+    assert rm.work_url(["x1", "x2"], members, "x1", load) == "https://example.org/a"
+
+
+def test_a_title_joined_web_work_cites_its_picks_own_url():
+    """Two captures sent to one login page: the page pass does not join
+    them, the title pass does (same title, author, year), and the work
+    must not cite the login page."""
+    a = web("weba", "https://example.org/a", "a.json", title="An Essay",
+            authors=["Jane Smith"], date="2020")
+    b = web("webb", "https://example.org/b", "b.json", title="An Essay",
+            authors=["Jane Smith"], date="2020")
+    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/login"),
+                     (2, "b.json", "https://example.org/b", "https://example.org/login"))
     w = only_work(merged({1: vf(1, a), 2: vf(2, b)}, load_capture=load)[0])
-    assert w["fields"]["url"] == OAI == w["web"]["url"]
-    w = only_work(merged({1: vf(1, a), 2: vf(2, b)},
-                         load_capture=lambda p: None if p.endswith("a.json") else load(p))[0])
-    assert w["pick"]["domain"] == 1 and w["web"]["url"] == OAI == w["fields"]["url"]
+    assert [e["pass"] for e in w["dedupe_events"]] == ["title"]
+    assert w["fields"]["url"] == "https://example.org/a" == w["web"]["url"]
 
 
-def test_merge_version_is_2():
-    assert rm.MERGE_VERSION == 2
+def test_a_ring_of_redirects_is_not_one_page():
+    """a->b, b->c, c->a: every pair links, but no address is every page's,
+    so no URL could serve all three captures: joined none."""
+    recs = [web(f"web{x}", f"https://example.org/{x}", f"{x}.json", title="One Title")
+            for x in "abc"]
+    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/b"),
+                     (2, "b.json", "https://example.org/b", "https://example.org/c"),
+                     (3, "c.json", "https://example.org/c", "https://example.org/a"))
+    works, _ = merged({1: vf(1, recs[0]), 2: vf(2, recs[1]), 3: vf(3, recs[2])},
+                      load_capture=load)
+    assert len(works["works"]) == 3
+
+
+def test_merge_version_is_3():
+    assert rm.MERGE_VERSION == 3
 
 
 def test_an_api_record_url_is_no_page_identity():
     """Chapters of one book can share their publisher's URL: only web
-    records are grouped by page."""
+    records are grouped by page. One title, one year, two authors: only the
+    page could join them."""
     a = rec("smith2020one", "Chapter One", extra={"url": "https://press.org/book"})
-    b = rec("jones2021two", "Chapter One", "2021", "Jones, Ann", n=2,
+    b = rec("jones2020two", "Chapter One", "2020", "Jones, Ann", n=2,
             extra={"url": "https://press.org/book"})
     assert len(merged({1: vf(1, a), 2: vf(2, b)})[0]["works"]) == 2
 

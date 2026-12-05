@@ -824,7 +824,8 @@ def dedupe_by_page(
     no membership. A group is joined only when it is settled: every two of
     its entries link directly (a third record cannot chain two others, say
     one fetched at the login page two redirects end on), and its entries
-    carry at most one DOI and at most one year. Any other group is joined
+    carry at most one DOI and at most one year, and one own address (a
+    record's URL or its capture's `url`) is in every entry's page. Any other group is joined
     not at all (`[DEDUPE-PAGE-AMBIGUOUS]`). A settled group is joined entry
     by entry in `seen` order, merge_entries picking each winner (`_join`).
     Mutates `seen` in place; returns removed keys."""
@@ -859,9 +860,15 @@ def dedupe_by_page(
         years = {y for y in (_comparison_year(seen[k]) for k in keys) if y}
         clique = all(_pages_link(page_of[a], page_of[b])
                      for i, a in enumerate(keys) for b in keys[i + 1:])
-        if len(dois) > 1 or len(years) > 1 or not clique:
+        # One address every page reached that some record was found at: a
+        # ring of redirects (a->b, b->c, c->a) links every pair yet names
+        # no URL the joined work could cite.
+        shared = (frozenset.intersection(*(page_of[k][0] | page_of[k][1] for k in keys))
+                  & frozenset().union(*(page_of[k][0] for k in keys)))
+        if len(dois) > 1 or len(years) > 1 or not clique or not shared:
             why = ("two DOIs" if len(dois) > 1 else "two years" if len(years) > 1
-                   else "a pair that links only through another")
+                   else "a pair that links only through another" if not clique
+                   else "no address every page shares")
             out("  [DEDUPE-PAGE-AMBIGUOUS] " + ", ".join(f"'{k}'" for k in keys)
                 + f" link as one page but carry {why}: joined none")
             continue

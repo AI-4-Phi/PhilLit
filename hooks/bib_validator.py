@@ -103,35 +103,44 @@ def check_utf8_encoding(path):
 # check (`check_latex_escapes`) and the decoder (`decode_latex_escapes`), so a
 # decoded text never fails the check on a mapped escape.
 _ESCAPE_PATTERNS = [
-    # No pattern starts after a backslash: `\{` and `\\` are escapes of
-    # their own (`\{\"o}` stays as it is).
+    # A match after an ODD run of backslashes is no escape (`\{\"o}` is an
+    # escaped brace, `\\"o` an escaped backslash); after an even run (a `\\`
+    # line break) it is one. `_escaped` decides it, not a lookbehind.
     # Accent commands: {\"a}, \"a, {\'e}, \'e, etc.
-    (re.compile(r'(?<!\\)\{\\(["\'])\s*([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
-    (re.compile(r'(?<![{\\])\\(["\'])\s*([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
+    (re.compile(r'\{\\(["\'])\s*([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
+    (re.compile(r'(?<!\{)\\(["\'])\s*([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
     # Grave accent: {\`a}, \`a
-    (re.compile(r'(?<!\\)\{\\`([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
-    (re.compile(r'(?<![{\\])\\`([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
+    (re.compile(r'\{\\`([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\`([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
     # Circumflex: {\^a}, \^a
-    (re.compile(r'(?<!\\)\{\\\^([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
-    (re.compile(r'(?<![{\\])\\\^([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
+    (re.compile(r'\{\\\^([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\\^([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
     # Tilde: {\~n}, \~n
-    (re.compile(r'(?<!\\)\{\\~([anoANO])\}'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
-    (re.compile(r'(?<![{\\])\\~([anoANO])'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
+    (re.compile(r'\{\\~([anoANO])\}'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\~([anoANO])'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
     # Cedilla: \c{c}
-    (re.compile(r'(?<!\\)\\c\{([cC])\}'), lambda m: LATEX_ESCAPES.get(f'\\c{{{m.group(1)}}}', '?')),
+    (re.compile(r'\\c\{([cC])\}'), lambda m: LATEX_ESCAPES.get(f'\\c{{{m.group(1)}}}', '?')),
     # Eszett: {\ss}, \ss
-    (re.compile(r'(?<!\\)\{\\ss\}'), lambda m: 'ß'),
+    (re.compile(r'\{\\ss\}'), lambda m: 'ß'),
     # Not before a letter: `\sslash` is another command, not `ß` + `lash`.
     # A `{}` terminator goes with it (`Stra\ss{}e`); a following space stays,
     # so a source's `Gro\ss und` keeps its word break.
-    (re.compile(r'(?<![{\\])\\ss(?![a-zA-Z])(?:\{\})?'), lambda m: 'ß'),
+    (re.compile(r'(?<!\{)\\ss(?![a-zA-Z])(?:\{\})?'), lambda m: 'ß'),
     # Multi-char special letters (must come before single-char): \aa, \ae, \oe, \AA, \AE, \OE
-    (re.compile(r'(?<!\\)\{\\(aa|AA|ae|AE|oe|OE)\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
-    (re.compile(r'(?<![{\\])\\(aa|AA|ae|AE|oe|OE)(?![a-zA-Z])(?:\{\})?'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
+    (re.compile(r'\{\\(aa|AA|ae|AE|oe|OE)\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\(aa|AA|ae|AE|oe|OE)(?![a-zA-Z])(?:\{\})?'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
     # Single-char special letters: \o, \O, \l, \L
-    (re.compile(r'(?<!\\)\{\\([oOlL])\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
-    (re.compile(r'(?<![{\\])\\([oOlL])(?![a-zA-Z])(?:\{\})?'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
+    (re.compile(r'\{\\([oOlL])\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\([oOlL])(?![a-zA-Z])(?:\{\})?'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
 ]
+
+
+def _escaped(text, pos):
+    """Is the character at `pos` escaped: an odd run of backslashes before it?"""
+    run = 0
+    while pos - run - 1 >= 0 and text[pos - run - 1] == "\\":
+        run += 1
+    return run % 2 == 1
 
 
 def decode_latex_escapes(text):
@@ -145,6 +154,8 @@ def decode_latex_escapes(text):
         return text
     for pattern, get_replacement in _ESCAPE_PATTERNS:
         def _sub(m, get_replacement=get_replacement):
+            if _escaped(m.string, m.start()):
+                return m.group(0)
             rep = get_replacement(m)
             return m.group(0) if rep == '?' else rep
         text = pattern.sub(_sub, text)
@@ -174,6 +185,8 @@ def check_latex_escapes(path, content):
         # Check all patterns
         for pattern, get_replacement in _ESCAPE_PATTERNS:
             for match in pattern.finditer(line):
+                if _escaped(line, match.start()):
+                    continue
                 escape = match.group(0)
                 replacement = get_replacement(match)
                 location = f"{current_key}: '{current_field}'" if current_key else f"line {line_num}"
