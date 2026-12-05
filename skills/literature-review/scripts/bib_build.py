@@ -427,8 +427,10 @@ def same_person_same_title(a: str, b: str) -> bool:
     among the given names). When it has none (CrossRef's family-only
     `{Kristie Dotson}`), its extra words must be the other's first given
     names. An extra word of one letter is an elided particle, not a compound
-    (`D'Angelo` / `Angelo`), and a suffix that is a lineage (`Jr.`) proves
-    nothing. So `Anna Smith` / `Carla Jones Smith`, `John Michael Smith` /
+    (`D'Angelo` / `Angelo`), unless the family-only name is exactly the
+    other's whole name with a given name longer than an initial
+    (`{Timothy R. Levine}` / `Timothy R. Levine`); a suffix that is a
+    lineage (`Jr.`) proves nothing. So `Anna Smith` / `Carla Jones Smith`, `John Michael Smith` /
     `Jones Smith, John` and `{Carnegie Hall}` / `Anna Hall` disagree. A name
     pybtex cannot parse agrees with nothing here. Never without the title
     check; `_same_surname` itself stays strict."""
@@ -444,11 +446,18 @@ def same_person_same_title(a: str, b: str) -> bool:
         return False
     (sl, gl), (ss, gs) = sorted((pa, pb), key=lambda t: -len(t[0]))
     extra = sl[:len(sl) - len(ss)]
-    if sl[-len(ss):] != ss or ss[-1] in _LINEAGE or any(len(w) < 2 for w in extra):
+    if sl[-len(ss):] != ss or ss[-1] in _LINEAGE:
         return False
+    initial = any(len(w) < 2 for w in extra)
     if not gl:
+        if initial:
+            # A family-only name that is the other's whole name, middle
+            # initial included (`{Timothy R. Levine}` / `Timothy R.
+            # Levine`; PL-82), with a given name longer than an initial:
+            # `{D'Angelo}` / `D. Angelo` still disagree.
+            return gs == extra and any(len(w) >= 2 for w in extra)
         return gs[:len(extra)] == extra
-    if not gs:
+    if initial or not gs:
         return False
     if len(gs) > len(gl):
         # The short form's surplus given names must be the compound's

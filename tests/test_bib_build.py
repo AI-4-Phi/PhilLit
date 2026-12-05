@@ -1208,3 +1208,15 @@ def test_written_decodes_a_latex_escape_a_source_served():
     assert bb._written("title", 'G{\\"o}del and T\\"urkiye') == "Gödel and Türkiye"
     assert bb._written("url", 'https://x.org/G\\"o') == 'https://x.org/G\\"o'
     assert bib_validator.check_latex_escapes("", bb._written("author", "Caf\\'e, Jean")) == []
+
+
+@pytest.mark.parametrize("a,b,want", [
+    ("Timothy R. Levine", "{Timothy R. Levine}", True),     # PL-82, the box run
+    ("Timothy Levine", "{Timothy R. Levine}", False),       # the initial is not the other's
+    ("Anna R. Hall", "{R. Hall}", False),                   # no given name beyond an initial
+    ("D. Angelo", "{D'Angelo}", False),                     # an elided particle
+    ("John Angelo", "{D'Angelo}", False),
+])
+def test_a_family_only_name_may_carry_the_others_middle_initial(a, b, want):
+    assert bb.same_person_same_title(a, b) is want
+    assert bb.same_person_same_title(b, a) is want
