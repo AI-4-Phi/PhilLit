@@ -608,7 +608,7 @@ def corroborate_abstract(
         if health is not None:
             health.record(source, status, time.monotonic() - started)
         if status == get_abstract.PROBE_OK:
-            if abstract_texts_agree(fetched or '', existing):
+            if abstract_texts_agree(fetched=fetched or '', existing=existing):
                 return CORROBORATED, source
             saw_mismatch = True
             if debug:
@@ -679,7 +679,7 @@ def _corroborate_by_id(fields: dict, existing: str, ids: dict,
                 log_progress(f"  corroboration: {source}:{id_} is not this entry")
             return ID_NAMES_ANOTHER_WORK, None
     if status == get_abstract.PROBE_OK and (text or '').strip():
-        if abstract_texts_agree(text, existing):
+        if abstract_texts_agree(fetched=text, existing=existing):
             return CORROBORATED, source
         if debug:
             log_progress(f"  corroboration: {source}:{id_} served different text")
@@ -1154,7 +1154,7 @@ def attest_prefilled_entry(
         log_progress(f"  Attestation fetch failed ({e}) -- left unattested")
         return entry_text, False
     if not fetched or not source or (
-            not abstract_texts_agree(fetched, existing)):
+            not abstract_texts_agree(fetched=fetched, existing=existing)):
         log_progress("  Pre-filled abstract matches no API text -- left unattested")
         return entry_text, False
     entry_text = add_field_to_entry(entry_text, 'abstract_source', source)

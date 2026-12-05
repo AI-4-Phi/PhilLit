@@ -1877,7 +1877,7 @@ def test_typography_fold_does_not_hide_a_changed_word():
 def test_typography_fold_table(bib, fetched):
     from stamp_evidence import abstract_texts_agree
 
-    assert abstract_texts_agree(fetched, bib)
+    assert abstract_texts_agree(fetched=fetched, existing=bib)
 
 
 @pytest.mark.parametrize("bib, fetched", [
@@ -1900,7 +1900,7 @@ def test_typography_fold_table(bib, fetched):
 def test_a_leading_abstract_label_is_ignored(bib, fetched):
     from stamp_evidence import abstract_texts_agree
 
-    assert abstract_texts_agree(fetched, bib)
+    assert abstract_texts_agree(fetched=fetched, existing=bib)
 
 
 @pytest.mark.parametrize("bib, fetched", [
@@ -1916,15 +1916,14 @@ def test_a_leading_abstract_label_is_ignored(bib, fetched):
 def test_abstract_label_strip_keeps_real_words(bib, fetched):
     from stamp_evidence import abstract_texts_agree
 
-    assert not abstract_texts_agree(fetched, bib)
+    assert not abstract_texts_agree(fetched=fetched, existing=bib)
 
 
 def test_abstract_label_strip_accepted_residual_and_strict_hash():
     from stamp_evidence import abstract_hash, abstract_texts_agree
 
     # Accepted: a capitalized real word after "Abstract" reads as a label.
-    assert abstract_texts_agree("Abstract Expressionism is a movement.",
-                                "Expressionism is a movement.")
+    assert abstract_texts_agree(fetched="Abstract Expressionism is a movement.", existing="Expressionism is a movement.")
     # The strip lives in the comparison only, never in the ledger hash.
     assert abstract_hash("Abstract: This paper argues.") != abstract_hash("This paper argues.")
 
@@ -1938,7 +1937,7 @@ def test_abstract_label_strip_accepted_residual_and_strict_hash():
 def test_typography_fold_keeps_distinctions(bib, fetched):
     from stamp_evidence import abstract_texts_agree
 
-    assert not abstract_texts_agree(fetched, bib)
+    assert not abstract_texts_agree(fetched=fetched, existing=bib)
 
 
 def test_abstract_hash_keeps_its_strict_form():

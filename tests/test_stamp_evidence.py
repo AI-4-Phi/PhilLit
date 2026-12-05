@@ -573,13 +573,22 @@ def test_abstract_texts_agree_decodes_a_latex_escape():
     """PL-89: the pipeline stores `Türkiye`, a live re-fetch may serve
     `T\\"urkiye`; one text to the barrier's comparison."""
     from stamp_evidence import abstract_texts_agree
-    assert abstract_texts_agree('Elections in T\\"urkiye.', "Elections in Türkiye.")
-    assert not abstract_texts_agree('Elections in T\\"urkiye.', "Elections in Turkey.")
+    assert abstract_texts_agree(fetched='Elections in T\\"urkiye.', existing="Elections in Türkiye.")
+    assert not abstract_texts_agree(fetched='Elections in T\\"urkiye.', existing="Elections in Turkey.")
 
 
 def test_abstract_texts_agree_decodes_the_fetched_side_only():
     """The stored text is never repaired to agree with a fetch."""
     from stamp_evidence import abstract_texts_agree
-    assert not abstract_texts_agree("Elections in Türkiye.", 'Elections in T\\"urkiye.')
+    assert not abstract_texts_agree(fetched="Elections in Türkiye.", existing='Elections in T\\"urkiye.')
     # Another command is not an escape: \sslash is not ß + lash.
-    assert not abstract_texts_agree("a \\sslash b", "a ßlash b")
+    assert not abstract_texts_agree(fetched="a \\sslash b", existing="a ßlash b")
+
+
+def test_abstract_texts_agree_takes_keywords_only():
+    """A reversed call would decode the stored text and could grant."""
+    import pytest
+    from stamp_evidence import abstract_texts_agree
+    with pytest.raises(TypeError):
+        abstract_texts_agree("Straße", "Stra\\ss{}e")
+    assert not abstract_texts_agree(fetched="Straße", existing="Stra\\ss{}e")

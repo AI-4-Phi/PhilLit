@@ -723,7 +723,7 @@ def test_heal_abstract_stays_hash_exact_after_a_typography_fold_attestation(monk
     monkeypatch.setattr(
         evidence_barrier.eb, "resolve_abstract_for_entry",
         lambda *a, **k: (curly, "openalex"))
-    assert se.abstract_texts_agree(curly, straight)
+    assert se.abstract_texts_agree(fetched=curly, existing=straight)
     assert evidence_barrier._heal_abstract(fields, ledger_entry) is None
 
 

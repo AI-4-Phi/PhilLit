@@ -107,16 +107,16 @@ _ESCAPE_PATTERNS = [
     # their own (`\{\"o}` stays as it is).
     # Accent commands: {\"a}, \"a, {\'e}, \'e, etc.
     (re.compile(r'(?<!\\)\{\\(["\'])\s*([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
-    (re.compile(r'(?<![{\\])\\(["\'])\s*([aeiouAEIOU])(?!\})'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
+    (re.compile(r'(?<![{\\])\\(["\'])\s*([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
     # Grave accent: {\`a}, \`a
     (re.compile(r'(?<!\\)\{\\`([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
-    (re.compile(r'(?<![{\\])\\`([aeiouAEIOU])(?!\})'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
+    (re.compile(r'(?<![{\\])\\`([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
     # Circumflex: {\^a}, \^a
     (re.compile(r'(?<!\\)\{\\\^([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
-    (re.compile(r'(?<![{\\])\\\^([aeiouAEIOU])(?!\})'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
+    (re.compile(r'(?<![{\\])\\\^([aeiouAEIOU])'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
     # Tilde: {\~n}, \~n
     (re.compile(r'(?<!\\)\{\\~([anoANO])\}'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
-    (re.compile(r'(?<![{\\])\\~([anoANO])(?!\})'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
+    (re.compile(r'(?<![{\\])\\~([anoANO])'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
     # Cedilla: \c{c}
     (re.compile(r'(?<!\\)\\c\{([cC])\}'), lambda m: LATEX_ESCAPES.get(f'\\c{{{m.group(1)}}}', '?')),
     # Eszett: {\ss}, \ss

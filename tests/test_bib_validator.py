@@ -1066,3 +1066,9 @@ def test_decode_respects_braces_terminators_and_escaped_backslashes(raw, want):
     from bib_validator import decode_latex_escapes
     assert decode_latex_escapes(raw) == want
     assert decode_latex_escapes(want) == want
+
+
+def test_an_accent_inside_a_capitalisation_brace_decodes():
+    from bib_validator import decode_latex_escapes
+    assert decode_latex_escapes("{Caf\\'e}") == "{Café}"
+    assert decode_latex_escapes("{T\\\"urkiye}") == "{Türkiye}"

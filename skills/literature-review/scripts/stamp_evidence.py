@@ -140,7 +140,7 @@ def _typography_fold(text: str) -> str:
 _ABSTRACT_LABEL = re.compile(r"^(?:[Aa]bstract|ABSTRACT)(?: ?[:.] ?| ?-?(?=[\"']?[A-Z]))")
 
 
-def abstract_texts_agree(fetched: str, existing: str) -> bool:
+def abstract_texts_agree(*, fetched: str, existing: str) -> bool:
     """Is a fetched text the entry's abstract, up to typography?
 
     The comparison for a FETCH against the bib (corroboration, pre-filled

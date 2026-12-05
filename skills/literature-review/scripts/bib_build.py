@@ -453,7 +453,7 @@ def same_person_same_title(a: str, b: str) -> bool:
         return _given_agree(ga, gb)
     if len(sa) == len(sb):
         return False
-    (sl, gl), (ss, gs) = sorted((pa, pb), key=lambda t: -len(t[0]))
+    (sl, gl, long_name), (ss, gs, _) = sorted(((*pa, a), (*pb, b)), key=lambda t: -len(t[0]))
     extra = sl[:len(sl) - len(ss)]
     if sl[-len(ss):] != ss or ss[-1] in _LINEAGE:
         return False
@@ -463,8 +463,11 @@ def same_person_same_title(a: str, b: str) -> bool:
             # A family-only name that is the other's whole name, middle
             # initial included (`{Timothy R. Levine}` / `Timothy R.
             # Levine`; PL-82), with a given name longer than an initial:
-            # `{D'Angelo}` / `D. Angelo` still disagree.
-            return gs == extra and any(len(w) >= 2 for w in extra)
+            # `{D'Angelo}` / `D. Angelo` still disagree, and so does
+            # `{John D'Angelo}` / `John D. Angelo`: the braced name must split
+            # into its words at spaces, not at an apostrophe.
+            return (gs == extra and any(len(w) >= 2 for w in extra)
+                    and len(long_name.strip("{} ").split()) == len(sl))
         return gs[:len(extra)] == extra
     if initial or not gs:
         return False
