@@ -11,6 +11,7 @@ pinned absent. The skill body must survive context compaction (its first
 5,000 tokens), hence the word ceiling.
 """
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
@@ -101,9 +102,13 @@ def test_the_completion_runs_outcome_and_shows_the_digest_whole():
     assert "`leftover`" in DONE and "`unproven`" in DONE
 
 
-def test_a_quotation_of_an_override_work_is_declined():
-    assert "A tier override never licenses quotation" in DONE
-    assert "the review does not quote it" in DONE
+def test_a_quotation_of_an_override_work_is_declined_by_the_summary_not_the_skill():
+    """PL-54: the run summary states the decline by rule; the skill, which
+    shows the digest verbatim, no longer says it itself."""
+    sys.path.insert(0, str(ROOT / "skills" / "literature-review" / "scripts"))
+    import pipeline_summary
+    assert "never licenses quotation" in pipeline_summary.QUOTE_DECLINED
+    assert "never licenses quotation" not in DONE
 
 
 def test_removed_concepts_are_gone():
