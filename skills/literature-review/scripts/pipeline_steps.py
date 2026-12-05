@@ -1475,8 +1475,8 @@ def step_overrides(ctx: Ctx) -> StepResult:
             "title": named.get("title"), "author": named.get("author"),
             "year": named.get("year"), "doi": named.get("doi"),
             "description": named.get("description"),
-            "quote_requested": bool(named.get("quote_requested")),
             **work,
+            "quote_requested": named.get("quote_requested") is True,
             "line_written": line is not None, "line": line,
             # The test for this flag: no member at FULLTEXT,
             # ABSTRACT, CONTEXT or WEB. For a matched work that is exactly

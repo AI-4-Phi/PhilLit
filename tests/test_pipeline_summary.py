@@ -1365,6 +1365,29 @@ def test_a_review_stopped_before_the_bib_step_says_so_not_unresearched(tmp_path)
     assert "1 domain without accepted research (see Agents)." in digest
 
 
+def test_one_bibliography_built_of_two_researched_domains(tmp_path):
+    """The partial state: one bib built, both domains annotated."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.drop_record("bib-2")
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    c = data["counts"]
+    assert (c["domains_researched"], c["domains_accepted"]) == (2, 1)
+    digest = sm.render_digest(data, "x")
+    assert ("Coverage: 2 of 2 domains researched, 1 bibliography built, "
+            f"{sm._n(c['sources'], 'source')};") in digest
+
+
+def test_a_string_false_is_no_quote_request(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    rec = ctx.store.read_record("overrides")
+    rec["result"]["works"][0]["quote_requested"] = "false"
+    ctx.store.write_record("overrides", inputs={}, outputs={}, result=rec["result"])
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert not any(o["quote_declined"] for o in data["named_works"]["overrides"])
+
+
 def test_a_quote_request_for_an_override_work_is_declined_by_rule(tmp_path):
     """PL-54: not left to the front-door skill's final message."""
     ctx = make_ctx(tmp_path)

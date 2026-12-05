@@ -1051,3 +1051,18 @@ def test_ss_before_a_letter_is_another_command():
     assert decode_latex_escapes("$a \\sslash b$") == "$a \\sslash b$"
     assert check_latex_escapes("", "$a \\sslash b$") == []
     assert decode_latex_escapes("Stra\\ss e") == "Straß e"
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("{Gro\\ss}", "{Groß}"),                 # a capitalisation brace closes it
+    ("Stra\\ss{}e", "Straße"),               # the {} terminator goes with it
+    ("Gro\\ss und", "Groß und"),             # a space stays: the word break is kept
+    ("{\\{\\\"o}", "{\\{\\\"o}"),            # an escaped brace is no escape's start
+    ("\\{\\ss\\}", "\\{\\ss\\}"),
+    ("a\\\\\"o", "a\\\\\"o"),                # after a backslash: not an accent
+    ("{C\\ae}", "{Cæ}"),
+])
+def test_decode_respects_braces_terminators_and_escaped_backslashes(raw, want):
+    from bib_validator import decode_latex_escapes
+    assert decode_latex_escapes(raw) == want
+    assert decode_latex_escapes(want) == want

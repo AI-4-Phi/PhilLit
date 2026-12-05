@@ -1216,6 +1216,12 @@ def test_written_decodes_a_latex_escape_a_source_served():
     ("Anna R. Hall", "{R. Hall}", False),                   # no given name beyond an initial
     ("D. Angelo", "{D'Angelo}", False),                     # an elided particle
     ("John Angelo", "{D'Angelo}", False),
+    ("T. R. Levine", "{T. R. Levine}", False),             # initials only
+    ("T. Robert Levine", "{T. Robert Levine}", True),
+    ("Timothy R. M. Levine", "{Timothy R. Levine}", False),  # not the whole name
+    # Accepted: with an equal title, a full given name and the same words,
+    # this is one person whose particle one source parsed as an initial.
+    ("John D. Angelo", "{John D'Angelo}", True),
 ])
 def test_a_family_only_name_may_carry_the_others_middle_initial(a, b, want):
     assert bb.same_person_same_title(a, b) is want

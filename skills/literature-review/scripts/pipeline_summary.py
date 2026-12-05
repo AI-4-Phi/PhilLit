@@ -339,7 +339,7 @@ def _named_works(ctx, remaps: list) -> dict:
         # stated here, by rule, not left to the front-door skill.
         entry = {"work": label, "line": final_line, "keys": _override_keys(final_line),
                  "tier": w.get("tier") or "no tier", "cited": None,
-                 "quote_declined": bool(w.get("quote_requested"))}
+                 "quote_declined": w.get("quote_requested") is True}
         out["overrides"].append(entry)
         if w.get("below_abstract"):
             out["below_abstract"].append(entry)
