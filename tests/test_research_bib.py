@@ -297,7 +297,6 @@ def test_valid_annotations_have_no_errors(workdir):
     (lambda a: a["works"].append(dict(a["works"][0])), "listed twice"),
     (lambda a: a["works"][0].update(decision="maybe"), "decision"),
     (lambda a: a["works"][0].update(reason="  "), "reason is empty"),
-    (lambda a: a["works"][0].update(basis_sha256="0" * 64), "basis_sha256"),
     (lambda a: a["works"][0].update(stance="x"), "unknown keys"),
     (lambda a: a["works"][0].update(note="CORE ARGUMENT: x."), "unknown keys"),
     (lambda a: a["works"][1].update(web_span=["a run"]), "unknown keys"),
@@ -328,22 +327,17 @@ def test_each_annotation_error(workdir, mutate, needle):
     assert any(needle in e for e in errs), errs
 
 
-def test_a_null_basis_is_required_when_the_record_has_no_text(workdir):
-    a = api_record(workdir, 1, "frankfurt1971freedom", abstract=None)
-    slice_ = {"version": 1, "domain": 1, "records": [a]}
-    ann = {"version": 2, "domain": 1, "works": [_v2(a, basis_sha256=None)],
-           "overview": overview()}
-    assert rb.validate_domain_annotations(ann, slice_) == []
-    ann["works"][0]["basis_sha256"] = sha(ABSTRACT)
-    assert any("basis_sha256" in e for e in rb.validate_domain_annotations(ann, slice_))
-
-
-@pytest.mark.parametrize("bad", [[], {}, 3])
-def test_a_basis_of_the_wrong_type_is_an_error_not_a_crash(workdir, bad):
+@pytest.mark.parametrize("basis", ["absent", None, "0" * 64, "c88aa8c9" + "0" * 56, [], 3])
+def test_the_annotators_basis_is_never_checked(workdir, basis):
+    """PL-93: a hand-copied hash no longer rejects the domain. Absent, null,
+    wrong or of the wrong type, the file validates; the annotate record's
+    binding of the slice names the text the annotator read."""
     _, _, slice_, ann = _pair(workdir)
-    ann["works"][0]["basis_sha256"] = bad
-    assert any("not a string or null" in e
-               for e in rb.validate_domain_annotations(ann, slice_))
+    if basis == "absent":
+        ann["works"][0].pop("basis_sha256", None)
+    else:
+        ann["works"][0]["basis_sha256"] = basis
+    assert rb.validate_domain_annotations(ann, slice_) == []
 
 
 # ------------------------------------------------------------- the build

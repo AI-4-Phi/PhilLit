@@ -76,6 +76,7 @@ from pipeline_store import (  # noqa: E402
     PIPELINE_DIR,
     Store,
     StoreError,
+    loads_json,
     manifest,
     sha256_file,
 )
@@ -182,7 +183,7 @@ def _rel_glob(workdir: Path, folder: str, patterns: tuple[str, ...]) -> list[str
 
 def _read_json_dict(path: Path) -> dict | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = loads_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None

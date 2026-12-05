@@ -68,6 +68,7 @@ for _p in (str(_HERE), str(_HOOKS)):
 import bib_build  # noqa: E402
 from pybtex.database import parse_string  # noqa: E402
 import research_notes  # noqa: E402
+from pipeline_store import loads_json  # noqa: E402
 from bib_comments import comment_defects  # noqa: E402
 from bib_validator import REQUIRED_FIELDS, check_latex_escapes  # noqa: E402
 from web_evidence import CAPTURE_DIR, SPAN_DELIM  # noqa: E402
@@ -157,7 +158,7 @@ def report_round_rels(workdir: Path, n: int) -> list[str]:
 
 def _read_json(workdir: Path, rel: str):
     try:
-        return json.loads((Path(workdir) / rel).read_text(encoding="utf-8"))
+        return loads_json((Path(workdir) / rel).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise BibStepError(f"{rel}: {type(exc).__name__}: {exc}") from exc
 
@@ -193,7 +194,7 @@ def check_slugs(path) -> list[str]:
     if not p.is_file():
         return [f"missing encyclopedia slug file {p.as_posix()}: write it as {_SLUG_SHAPE}"]
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = loads_json(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = None
     if not _slug_data_ok(data):
@@ -328,11 +329,6 @@ def _overview_field_errors(overview) -> list[str]:
     return _overview_errors(overview)
 
 
-def _expected_basis(rec: dict) -> set:
-    vals = {rec.get("abstract_sha256"), rec.get("capture_sha256")} - {None}
-    return vals or {None}
-
-
 def _str_list(v) -> bool:
     return isinstance(v, list) and all(isinstance(s, str) and s.strip() for s in v)
 
@@ -362,6 +358,9 @@ def fill_errors(fill: dict, where: str) -> list[str]:
 # ---------------------------------------------------------- annotations
 
 ANNOTATIONS_V2 = 2
+# `basis_sha256` is tolerated and never read (PL-93): the annotate record binds
+# the slice it read, which already names each work's text; a file an older
+# annotator wrote still carries the key.
 _WORK_KEYS_V2 = {"key", "decision", "reason", "relevance", "position", "importance", "tags",
                  "basis_sha256"}
 # research_notes' label grammar, the one owner of what reads as a label line
@@ -409,9 +408,7 @@ def validate_domain_annotations(ann, slice_) -> list[str]:
 
     Keys equal the slice's record keys exactly, each once; `decision` keep or
     drop; a non-empty `reason`; a kept work has `relevance` and `position`
-    (non-empty strings), an `importance`, and `basis_sha256` equal to its
-    record's `abstract_sha256` or `capture_sha256` (null when both are
-    null); no unknown keys (so no `note`, `web_span` or `fill`: Describe
+    (non-empty strings) and an `importance`; no unknown keys (so no `note`, `web_span` or `fill`: Describe
     writes the work's part); no tag containing `EVIDENCE-`, `INCOMPLETE` or
     `METADATA_CLEANED`, or a comma; `overview` holds exactly the five
     `IN_LABELS`; no text the bib cannot hold. Neither text may
@@ -446,14 +443,12 @@ def validate_domain_annotations(ann, slice_) -> list[str]:
         bad = sorted(set(w) - _WORK_KEYS_V2)
         if bad:
             errs.append(f"{where}: unknown keys: {', '.join(bad)}")
-        rec = None
         if not isinstance(key, str) or key not in records:
             errs.append(f"{where}: key {key!r} is not a record key of the works file")
         else:
             if key in seen:
                 errs.append(f"{where}: listed twice")
             seen.add(key)
-            rec = records[key]
         decision = w.get("decision")
         if decision not in DECISIONS:
             errs.append(f"{where}: decision is not keep or drop: {decision!r}")
@@ -472,13 +467,6 @@ def validate_domain_annotations(ann, slice_) -> list[str]:
                 errs += [f"{where}: {name} {e}" for e in forged_label_errors(text)]
         if w.get("importance") not in IMPORTANCE:
             errs.append(f"{where}: importance is not High, Medium or Low")
-        if "basis_sha256" not in w:
-            errs.append(f"{where}: a kept work has no basis_sha256")
-        elif w["basis_sha256"] is not None and not isinstance(w["basis_sha256"], str):
-            errs.append(f"{where}: basis_sha256 is not a string or null")
-        elif rec is not None and w["basis_sha256"] not in _expected_basis(rec):
-            want = " or ".join(sorted(str(x) for x in _expected_basis(rec)))
-            errs.append(f"{where}: basis_sha256 is not its record's ({want})")
     for key in records:
         if key not in seen:
             errs.append(f"work {key}: missing (every record needs a decision)")
@@ -635,7 +623,7 @@ def _domain_names(workdir: Path) -> dict[int, str]:
 def _json_loader(workdir: Path):
     def load(rel: str) -> dict | None:
         try:
-            data = json.loads((Path(workdir) / rel).read_text(encoding="utf-8"))
+            data = loads_json((Path(workdir) / rel).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None

@@ -138,7 +138,7 @@ import record_lookup  # noqa: E402
 from abstract_usability import unusable_reason  # noqa: E402
 from bib_identity import (DOI_SHAPE, first_author_surname,  # noqa: E402
                           normalize_doi, title_key, titles_differ_by_subtitle)
-from pipeline_store import sha256_file  # noqa: E402
+from pipeline_store import loads_json, sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
@@ -231,7 +231,7 @@ def _atomic_write_json(path: Path, obj) -> None:
 
 
 def _read_json(path: Path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return loads_json(Path(path).read_text(encoding="utf-8"))
 
 
 def _sha(obj) -> str:

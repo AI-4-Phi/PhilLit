@@ -99,6 +99,16 @@ def _atomic_write_json(path: Path, obj) -> None:
         raise
 
 
+def loads_json(text: str):
+    """Parse JSON text that an agent may have written: the one owner of that
+    parse (PL-94). ``strict=False`` admits a raw control character, such as a
+    paragraph break, inside a string; it decodes to the same character an
+    escape gives, so every check after the parse sees what it would see with
+    an escaped newline. Machine-written JSON (``json.dumps``) never holds one,
+    so this reads it unchanged."""
+    return json.loads(text, strict=False)
+
+
 def _read_json_object(path: Path, what: str) -> dict | None:
     try:
         text = path.read_text(encoding="utf-8")

@@ -48,5 +48,4 @@ Write the report only after the annotations file is saved. It is how the pipelin
 
 - Write only your annotations file and your report. The works file and the captures are the pipeline's evidence; a change to them would break the check that ties each note to its text.
 - Never correct a record's metadata. If you doubt it (a wrong edition, a review mistaken for the book), drop the work and say why: nothing doubtful is kept on a flag.
-- Copy each kept work's `basis_sha256` from its record, never compute it: it records which text the note was written from.
 - Keep to your domain. A work that matters to your key questions stays even when it also fits another domain.

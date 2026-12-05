@@ -60,11 +60,9 @@ For a web work that passes the barrier, the writer may characterise the work fro
 
 Every record in the works file gets exactly one decision, with a non-empty `reason`.
 
-- **Keep** a work that bears on the domain's focus or key questions. Its annotation has `relevance`, `position`, `importance`, `tags`, and `basis_sha256`.
+- **Keep** a work that bears on the domain's focus or key questions. Its annotation has `relevance`, `position`, `importance` and `tags`.
 - **Drop** a work that is off the domain's focus, a duplicate of another record in substance (say which), or one whose metadata you doubt ("wrong edition", "this is the book review, not the book", "title and abstract describe different works"). A doubt about metadata is always a drop with that reason: the pipeline cannot settle it later, and nothing doubtful is kept on a flag.
 - A drop needs only `key`, `decision` and `reason`.
-
-**`basis_sha256`** records the text your judgement rests on. Copy it from the record: its `abstract_sha256` when that is not null, else its `capture_sha256`, else `null`. Every kept work has the key, even when its value is `null`. Never compute or change a hash.
 
 ## The overview
 
@@ -98,12 +96,10 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
   "works": [
     {"key": "sosa2007virtue", "decision": "keep", "reason": "states the competence view the first key question asks about",
      "relevance": "...", "position": "...",
-     "importance": "High", "tags": ["virtue-epistemology", "competence"],
-     "basis_sha256": "<the record's abstract_sha256>"},
+     "importance": "High", "tags": ["virtue-epistemology", "competence"]},
     {"key": "webpositionpaper3f2a1c", "decision": "keep", "reason": "the working group's position paper the focus names",
      "relevance": "...", "position": "...",
-     "importance": "Medium", "tags": ["policy", "web-source"],
-     "basis_sha256": "<the record's capture_sha256>"},
+     "importance": "Medium", "tags": ["policy", "web-source"]},
     {"key": "smith2019ethics", "decision": "drop", "reason": "about medical consent, outside the domain's focus"}
   ],
   "overview": {
@@ -121,7 +117,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
 ## Before you write the report — checklist
 
 - [ ] Every record of the works file has one decision with a reason; no key twice, no key that is not a record's.
-- [ ] Every kept work has a relevance, a position, an importance, tags, and `basis_sha256` copied from its record.
+- [ ] Every kept work has a relevance, a position, an importance and tags.
 - [ ] No relevance or position claims an argument its abstract or capture does not show, or holds a label the pipeline writes.
 - [ ] No kept work has a `note`, `web_span` or `fill`.
 - [ ] The overview has the five keys, and no line in it starts with an ALL-CAPS label or holds an `@`.

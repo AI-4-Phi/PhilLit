@@ -138,12 +138,12 @@ def test_finder_names_verbatim_fetchers_the_barrier_accepts():
 # --- the annotator ------------------------------------------------------------
 
 
-def test_annotator_names_every_overview_label_and_the_basis():
+def test_annotator_names_every_overview_label_and_copies_no_hash():
     text = _agent("literature-annotator")
     for label in research_notes.IN_LABELS:
         assert f"`{label}`" in text, label
-    assert "basis_sha256" in text
-    assert "abstract_sha256" in text and "capture_sha256" in text
+    # PL-93: the pipeline knows each work's text; the annotator copies no hash.
+    assert "basis_sha256" not in text and "basis_sha256" not in _brief("annotator")
 
 
 def test_annotator_states_the_validation_rules():
@@ -169,10 +169,6 @@ def test_annotator_example_validates_against_a_matching_works_slice():
     ann = json.loads(block)
     abstract_sha, capture_sha = "a" * 64, "c" * 64
     for w in ann["works"]:
-        if w.get("basis_sha256") == "<the record's abstract_sha256>":
-            w["basis_sha256"] = abstract_sha
-        elif w.get("basis_sha256") == "<the record's capture_sha256>":
-            w["basis_sha256"] = capture_sha
         for name in ("relevance", "position"):
             if w.get(name) == "...":
                 w[name] = "It bears on the competence question."
@@ -189,7 +185,7 @@ def test_annotator_example_validates_against_a_matching_works_slice():
         if v == "...":
             ann["overview"][k] = "Text."
     assert research_bib.validate_domain_annotations(ann, slice_) == []
-    for key in research_bib._WORK_KEYS_V2:
+    for key in research_bib._WORK_KEYS_V2 - {"basis_sha256"}:     # tolerated, never asked
         assert f'"{key}"' in block, key
 
 

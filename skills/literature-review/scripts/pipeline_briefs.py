@@ -31,7 +31,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from pipeline_store import PIPELINE_DIR
+from pipeline_store import PIPELINE_DIR, loads_json
 
 BRIEFS_DIR = Path(__file__).resolve().parent.parent / "briefs"
 BRIEF_OUT_DIR = "intermediate_files/briefs"
@@ -361,7 +361,7 @@ def load_report(store, unit: str) -> tuple[object, str | None]:
     """(parsed JSON, None), or (None, why) when the file is missing or unparsable."""
     path = report_path(store, unit)
     try:
-        return json.loads(path.read_text(encoding="utf-8")), None
+        return loads_json(path.read_text(encoding="utf-8")), None
     except FileNotFoundError:
         return None, "no report file"
     except (OSError, ValueError) as exc:

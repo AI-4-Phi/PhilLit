@@ -80,7 +80,7 @@ for _p in (str(_HERE), str(_HOOKS)):
         sys.path.insert(0, _p)
 
 import pipeline_briefs  # noqa: E402
-from pipeline_store import PIPELINE_DIR, StoreError  # noqa: E402
+from pipeline_store import PIPELINE_DIR, StoreError, loads_json  # noqa: E402
 
 CONTINUE_SENTENCE = "Starting the review again continues it."
 # For a block a new start meets again (``state["done"]["continuable"]`` is
@@ -129,7 +129,7 @@ _TICKS_RE = re.compile(r"`+")
 
 def _read_json(path: Path):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return loads_json(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 

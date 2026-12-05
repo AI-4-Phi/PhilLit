@@ -391,10 +391,10 @@ def test_an_annotator_attempt_is_checked_against_the_works_slice(rv):
     path = w / RESEARCH / "annotations-1.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     good = json.loads(json.dumps(data))
-    data["works"][0]["basis_sha256"] = "0" * 64
+    data["works"].pop()                     # a record of the slice gets no decision
     write_json(path, data)
     assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
-    assert "basis_sha256 is not its record's" in rejections(w)[-1][1]
+    assert "missing (every record needs a decision)" in rejections(w)[-1][1]
     good["works"][1] = {"key": good["works"][1]["key"], "decision": "drop", "reason": "a review"}
     write_json(path, good)
     assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
@@ -415,6 +415,35 @@ def test_an_annotator_attempt_is_checked_against_the_works_slice(rv):
                              "annotations_path": str(path), "kept": 5, "dropped": 1})
     assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
     assert "version is not 2" in rejections(w)[-1][1]
+
+
+def test_an_annotation_without_a_basis_is_accepted_and_stales_with_its_slice(rv):
+    """PL-93 and PL-94: an annotations file with no basis_sha256 and a raw
+    paragraph break inside a string passes acceptance; a later change of a
+    work's text in the slice, keys unchanged, makes it stale."""
+    w, ws, run, ctx = rv
+    planned(ctx, 1)
+    found(ctx, ["find-1"])
+    FakeSteps().table()["verify"](ctx, {"n_domains": 1})
+    FakeSteps().table()["merge"](ctx, {"n_domains": 1})
+    a = issue(ctx, ["annotate-1"])
+    annotator(w, "annotate-1", a["attempts"]["annotate-1"])
+    path = w / RESEARCH / "annotations-1.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for x in data["works"]:
+        x.pop("basis_sha256", None)
+    data["works"][0]["relevance"] = "First paragraph.@@Second paragraph."
+    # A raw (unescaped) paragraph break inside the string, as the box run saw.
+    path.write_text(json.dumps(data, indent=2).replace("@@", "\n\n"), encoding="utf-8")
+    assert "First paragraph.\n\nSecond" in path.read_text(encoding="utf-8")
+    assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"]), rejections(w)
+    assert pl.annotate_current(ctx, 1)
+    slice_path = w / RESEARCH / "works-1.json"
+    sl = json.loads(slice_path.read_text(encoding="utf-8"))
+    sl["records"][0]["abstract"] = "Another text."
+    sl["records"][0]["abstract_sha256"] = "e" * 64
+    write_json(slice_path, sl)
+    assert not pl.annotate_current(ctx, 1)
 
 
 def test_an_annotate_record_binds_the_captures_its_web_records_name(rv):

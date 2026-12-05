@@ -855,3 +855,60 @@ def test_kept_conflict_from_verify_to_abstract_tier_by_id(tmp_path, monkeypatch)
     assert report["abstract_corroboration"][bib][key]["by_id"] == "s2:P3"
     assert report["stamps"][bib][key] == "EVIDENCE-ABSTRACT"
     assert probes == [("s2", "P3")]
+
+
+def _raw_newline(w, rel, old, new):
+    """Rewrite an agent file's text so one string value holds a raw (unescaped)
+    paragraph break, as the annotator wrote it in the 0.8.1 box run (PL-94)."""
+    p = w / rel
+    text = p.read_text(encoding="utf-8")
+    assert old in text
+    p.write_text(text.replace(old, new), encoding="utf-8")
+    with pytest.raises(ValueError):
+        json.loads(p.read_text(encoding="utf-8"))          # strict JSON refuses it
+
+
+def test_a_raw_newline_in_the_annotations_file_reaches_the_bib(tmp_path, monkeypatch):
+    """PL-94: every reader of the annotations file takes a raw newline inside a
+    string, the bib step builds, and the note holds the folded text."""
+    import pipeline
+    import pipeline_summary
+    ctx = _verified_review(tmp_path, monkeypatch)
+    w = ctx.workdir
+    rm.write_merge(w, 2)
+    anns = {n: _annotate_v2(w, n) for n in (1, 2)}
+    _raw_newline(w, rb.annotations_rel(1), "Relevance of frankfurt1971freedom to domain 1.",
+                 "Relevance of frankfurt1971freedom to domain 1.\n\nA second paragraph.")
+    for read in (pipeline._read_json, st._read_json_dict, pipeline_summary._read_json):
+        got = read(w / rb.annotations_rel(1))
+        assert isinstance(got, dict) and "A second paragraph." in json.dumps(got)
+    assert rb.validate_domain_annotations(pipeline._read_json(w / rb.annotations_rel(1)),
+                                          pipeline._read_json(w / rm.slice_rel(1))) == []
+    anns[1] = pipeline._read_json(w / rb.annotations_rel(1))
+    _describe_all(w, anns)
+    built = rb.build_shared_bib(w, 1)
+    generation = ps.sha256_file(w / rm.WORKS_REL)
+    _enrich, _clean, errs = st._bib_pass(ctx, 1, built, set(), [], generation, [])
+    assert errs == [], errs
+    key = next(x["key"] for x in json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
+               if x["fields"].get("doi") == FRANKFURT_DOI)
+    assert "to domain 1. A second paragraph." in _flat(_entry(w, 1, key)["note"])
+
+
+def test_a_raw_newline_in_an_agent_report_is_read(tmp_path):
+    """PL-94: an agent's report file is read with the same loader."""
+    import pipeline_briefs
+    store = ps.Store(tmp_path)
+    path = pipeline_briefs.report_path(store, "annotate-1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"status": "ok", "summary": "one\n\ntwo"}', encoding="utf-8")
+    data, why = pipeline_briefs.load_report(store, "annotate-1")
+    assert why is None and data["summary"] == "one\n\ntwo"
+
+
+def test_a_raw_newline_in_the_finder_s_candidates_file_reaches_verify(tmp_path):
+    """PL-94: the finder's candidates file, accepted by the pipeline's lenient
+    reader, must not then crash Verify's own read."""
+    p = tmp_path / "cands.json"
+    p.write_text('{"candidates": [{"stage": "s2", "why": "a\n\nb"}]}', encoding="utf-8")
+    assert rv._read_json(p)["candidates"][0]["why"] == "a\n\nb"
