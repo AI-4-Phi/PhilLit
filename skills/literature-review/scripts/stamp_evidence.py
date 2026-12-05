@@ -18,6 +18,7 @@ from pathlib import Path
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
 from bib_identity import normalize_doi  # noqa: E402,F401 - re-exported for callers
+from bib_validator import decode_latex_escapes  # noqa: E402
 
 sys.path.pop(0)
 
@@ -100,7 +101,8 @@ _QUOTE_FOLD = str.maketrans(
 
 
 def _typography_fold(text: str) -> str:
-    """normalize_abstract_for_hash, then the typography a researcher's copy
+    """LaTeX diacritic escapes decoded (`decode_latex_escapes`), then
+    normalize_abstract_for_hash, then the typography a researcher's copy
     changes without changing the text: curly quotes straightened, LaTeX
     ``quotes'', Unicode dashes and LaTeX --/--- dashes, the spaces around a
     dash (" -- " for an em dash), and the ellipsis character.
@@ -116,7 +118,9 @@ def _typography_fold(text: str) -> str:
     docs/known-issues/abstract-typography-measurement-2026-10-23/."""
     # The LaTeX pairs after the translate, so a doubled curly single quote
     # pairs into '"' exactly as a doubled ASCII one does.
-    s = normalize_abstract_for_hash(text).translate(_QUOTE_FOLD)
+    # A LaTeX diacritic escape a source serves is its letter (PL-89): the
+    # pipeline stores the decoded text, the live re-fetch may be escaped.
+    s = normalize_abstract_for_hash(decode_latex_escapes(text)).translate(_QUOTE_FOLD)
     s = s.replace("``", '"').replace("''", '"').replace("`", "'")
     # One optional ASCII space suffices: the normalization above already
     # made every whitespace run, NBSP and thin space included, one " ".

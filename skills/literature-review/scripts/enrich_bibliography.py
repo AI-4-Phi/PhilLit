@@ -53,6 +53,7 @@ _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
 from bib_identity import first_author_name  # noqa: E402
 from ledger_binding import ENRICHMENT_SCHEMA_VERSION  # noqa: E402
+from bib_validator import decode_latex_escapes  # noqa: E402
 
 sys.path.pop(0)
 
@@ -241,7 +242,16 @@ def get_year(entry: dict) -> Optional[int]:
 # Abstract Resolution
 # =============================================================================
 
-def resolve_abstract_for_entry(
+def resolve_abstract_for_entry(*args, **kwargs) -> tuple[Optional[str], Optional[str]]:
+    """`_resolve_abstract_for_entry`, with a LaTeX diacritic escape in the
+    found text decoded to its letter (`bib_validator.decode_latex_escapes`,
+    PL-89): the text is written into the bib, whose validation refuses an
+    escape, and the ledger hashes the written text."""
+    text, source = _resolve_abstract_for_entry(*args, **kwargs)
+    return (decode_latex_escapes(text) if text else text), source
+
+
+def _resolve_abstract_for_entry(
     entry: dict,
     s2_api_key: Optional[str],
     openalex_email: Optional[str],

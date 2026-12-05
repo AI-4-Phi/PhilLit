@@ -98,6 +98,8 @@ from bib_identity import (DOI_SHAPE, ascii_variants,  # noqa: E402
 # set (an alias, not a copy), so the two can never disagree on a year.
 from metadata_cleaner import \
     _VERSION_OF_RECORD_BASES as VERSION_OF_RECORD_BASES  # noqa: E402
+# The validator's own escape table decodes what it would refuse (PL-89).
+from bib_validator import decode_latex_escapes  # noqa: E402
 
 sys.path.pop(0)
 
@@ -234,16 +236,18 @@ _VERBATIM_FIELDS = ("doi", "url")
 
 def _written(name: str, value) -> str | None:
     """The one escaping path for every value this module writes, whatever
-    its source: `&`, `%`, `#` LaTeX-escaped unless already escaped (so it is
-    idempotent), except in `_VERBATIM_FIELDS`. None for an empty or
-    brace-unbalanced value: such a field is left out. title_key folds the
-    escape away, so identity comparison is unaffected."""
+    its source: a LaTeX diacritic escape a source served decoded to its
+    Unicode letter (`decode_latex_escapes`: the bib step's validation
+    refuses one, PL-89), and `&`, `%`, `#` LaTeX-escaped unless already
+    escaped (so it is idempotent), except in `_VERBATIM_FIELDS`. None for an
+    empty or brace-unbalanced value: such a field is left out. title_key
+    folds the escape away, so identity comparison is unaffected."""
     value = _text(value)
     if not value or not _balanced(value):
         return None
     if name in _VERBATIM_FIELDS:
         return value
-    return _LATEX_SPECIAL_RE.sub(r"\\\1", value)
+    return _LATEX_SPECIAL_RE.sub(r"\\\1", decode_latex_escapes(value))
 
 
 def _balanced(value: str) -> bool:

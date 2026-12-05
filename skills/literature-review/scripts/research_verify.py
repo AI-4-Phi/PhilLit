@@ -872,12 +872,16 @@ _ABSTRACT_OUTAGES = (LookupUnavailable, requests.exceptions.RequestException,
 
 def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None, str | None, bool]:
     """(text, where from, outage) for Annotate's choosing; never a drop.
+    A LaTeX diacritic escape in the text is decoded to its letter
+    (`bib_build.decode_latex_escapes`, PL-89): the bib step's validation
+    refuses one, and the barrier's comparison decodes the live text too.
     `outage`: the resolver could not be asked; the text is then missing for
     now and a later call asks again. A text with unbalanced braces is never
     kept: no bib field can hold it (`bib_build.entry_text` refuses it), and
     Merge renders every record."""
     own = raw.get("abstract") if isinstance(raw.get("abstract"), str) else None
     own = own.strip() if own and own.strip() and bib_build._balanced(own) else None
+    own = bib_build.decode_latex_escapes(own) if own else None
     if own and unusable_reason(own, fields) is None:
         return own, source, False
     resolve = getattr(L, "resolve_abstract", None) or _default_resolve_abstract
@@ -892,7 +896,7 @@ def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None,
     except _ABSTRACT_OUTAGES:
         return None, None, True
     if isinstance(text, str) and text.strip() and bib_build._balanced(text):
-        return text.strip(), where, False
+        return bib_build.decode_latex_escapes(text.strip()), where, False
     return (own, source, False) if own else (None, None, False)
 
 

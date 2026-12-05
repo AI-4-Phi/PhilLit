@@ -567,3 +567,11 @@ def test_the_fulltext_token_is_stamped_and_replaced_like_any_tier():
     out = stamp_keywords("tag, High, EVIDENCE-ABSTRACT", "EVIDENCE-FULLTEXT")
     assert out == "tag, High, EVIDENCE-FULLTEXT"
     assert stamp_keywords(out, "EVIDENCE-NONE") == "tag, High, EVIDENCE-NONE"
+
+
+def test_abstract_texts_agree_decodes_a_latex_escape():
+    """PL-89: the pipeline stores `Türkiye`, a live re-fetch may serve
+    `T\\"urkiye`; one text to the barrier's comparison."""
+    from stamp_evidence import abstract_texts_agree
+    assert abstract_texts_agree('Elections in T\\"urkiye.', "Elections in Türkiye.")
+    assert not abstract_texts_agree('Elections in T\\"urkiye.', "Elections in Turkey.")

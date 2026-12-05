@@ -554,6 +554,28 @@ def test_the_abstract_is_the_sources_own_when_usable(workdir):
     assert not any(c[0] == "resolve_abstract" for c in fake.calls)
 
 
+_ESCAPED = ("This paper studies how disinformation campaigns in T\\\"urkiye shaped "
+            "public trust in elections, and argues that platform design, not only "
+            "state pressure, explains the observed decline over the last decade.")
+
+
+@pytest.mark.parametrize("where", ["own", "resolved"])
+def test_a_latex_escape_in_an_abstract_is_decoded(workdir, where):
+    """PL-89: Semantic Scholar serves `T\\"urkiye`; the bib step refuses
+    the escape and dropped the verified work. Verify stores the letter."""
+    want = _ESCAPED.replace('T\\"u', "Tü")
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001)])
+    candidates(workdir, [ptr(f, "P1")])
+    if where == "own":
+        fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, abstract=_ESCAPED)})
+    else:
+        fake = Fake(s2={"P1": s2("P1", "Free Will", 2001)}, abstract=(_ESCAPED, "openalex"))
+    run(workdir, fake)
+    rec = one_record(workdir)
+    assert rec["abstract"] == want
+    assert rec["abstract_sha256"] == __import__("hashlib").sha256(want.encode()).hexdigest()
+
+
 _BRACE_TEXT = ("Static probes show that such judges accept degenerate answers like a lone "
                "\"{\" or a stock phrase, but not which flaw a policy will find; we show that "
                "the first exploited loophole can be predicted before training begins.")

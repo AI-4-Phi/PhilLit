@@ -98,6 +98,54 @@ def check_utf8_encoding(path):
     return errors
 
 
+# The LaTeX diacritic escapes the validator refuses, each with the Unicode
+# letter that replaces it ('?' where the table has none). One table for the
+# check (`check_latex_escapes`) and the decoder (`decode_latex_escapes`), so a
+# decoded text never fails the check on a mapped escape.
+_ESCAPE_PATTERNS = [
+    # Accent commands: {\"a}, \"a, {\'e}, \'e, etc.
+    (re.compile(r'\{\\(["\'])\s*([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
+    (re.compile(r'(?<!\{)\\(["\'])\s*([aeiouAEIOU])(?!\})'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
+    # Grave accent: {\`a}, \`a
+    (re.compile(r'\{\\`([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\`([aeiouAEIOU])(?!\})'), lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
+    # Circumflex: {\^a}, \^a
+    (re.compile(r'\{\\\^([aeiouAEIOU])\}'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\\^([aeiouAEIOU])(?!\})'), lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
+    # Tilde: {\~n}, \~n
+    (re.compile(r'\{\\~([anoANO])\}'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\~([anoANO])(?!\})'), lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
+    # Cedilla: \c{c}
+    (re.compile(r'\\c\{([cC])\}'), lambda m: LATEX_ESCAPES.get(f'\\c{{{m.group(1)}}}', '?')),
+    # Eszett: {\ss}, \ss
+    (re.compile(r'\{\\ss\}'), lambda m: 'ß'),
+    (re.compile(r'(?<!\{)\\ss(?!\})'), lambda m: 'ß'),
+    # Multi-char special letters (must come before single-char): \aa, \ae, \oe, \AA, \AE, \OE
+    (re.compile(r'\{\\(aa|AA|ae|AE|oe|OE)\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\(aa|AA|ae|AE|oe|OE)(?![a-zA-Z])'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
+    # Single-char special letters: \o, \O, \l, \L
+    (re.compile(r'\{\\([oOlL])\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
+    (re.compile(r'(?<!\{)\\([oOlL])(?![a-zA-Z])'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
+]
+
+
+def decode_latex_escapes(text):
+    """`text` with every escape the validator refuses and the table maps
+    replaced by its Unicode letter (`T\\"urkiye` -> `Türkiye`), in the
+    check's own pattern order. An escape the table does not map stays, and
+    the check still names it. Sources (Semantic Scholar abstracts) serve
+    such escapes; a field that keeps one fails the bib step's validation and
+    drops a verified work (PL-89)."""
+    if not text or "\\" not in text:
+        return text
+    for pattern, get_replacement in _ESCAPE_PATTERNS:
+        def _sub(m, get_replacement=get_replacement):
+            rep = get_replacement(m)
+            return m.group(0) if rep == '?' else rep
+        text = pattern.sub(_sub, text)
+    return text
+
+
 def check_latex_escapes(path, content):
     """Check 2: Find LaTeX diacritic escapes and suggest Unicode replacements."""
     errors = []
@@ -106,34 +154,6 @@ def check_latex_escapes(path, content):
     # Track which entry we're in for better error messages
     current_key = None
     current_field = None
-
-    # Define patterns with their replacement lookups
-    # Each tuple: (regex pattern, function to get replacement from match)
-    patterns = [
-        # Accent commands: {\"a}, \"a, {\'e}, \'e, etc.
-        (r'\{\\(["\'])\s*([aeiouAEIOU])\}', lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
-        (r'(?<!\{)\\(["\'])\s*([aeiouAEIOU])(?!\})', lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}{m.group(2)}', '?')),
-        # Grave accent: {\`a}, \`a
-        (r'\{\\`([aeiouAEIOU])\}', lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
-        (r'(?<!\{)\\`([aeiouAEIOU])(?!\})', lambda m: LATEX_ESCAPES.get(f'\\`{m.group(1)}', '?')),
-        # Circumflex: {\^a}, \^a
-        (r'\{\\\^([aeiouAEIOU])\}', lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
-        (r'(?<!\{)\\\^([aeiouAEIOU])(?!\})', lambda m: LATEX_ESCAPES.get(f'\\^{m.group(1)}', '?')),
-        # Tilde: {\~n}, \~n
-        (r'\{\\~([anoANO])\}', lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
-        (r'(?<!\{)\\~([anoANO])(?!\})', lambda m: LATEX_ESCAPES.get(f'\\~{m.group(1)}', '?')),
-        # Cedilla: \c{c}
-        (r'\\c\{([cC])\}', lambda m: LATEX_ESCAPES.get(f'\\c{{{m.group(1)}}}', '?')),
-        # Eszett: {\ss}, \ss
-        (r'\{\\ss\}', lambda m: 'ß'),
-        (r'(?<!\{)\\ss(?!\})', lambda m: 'ß'),
-        # Multi-char special letters (must come before single-char): \aa, \ae, \oe, \AA, \AE, \OE
-        (r'\{\\(aa|AA|ae|AE|oe|OE)\}', lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
-        (r'(?<!\{)\\(aa|AA|ae|AE|oe|OE)(?![a-zA-Z])', lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
-        # Single-char special letters: \o, \O, \l, \L
-        (r'\{\\([oOlL])\}', lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
-        (r'(?<!\{)\\([oOlL])(?![a-zA-Z])', lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
-    ]
 
     for line_num, line in enumerate(lines, 1):
         # Track entry key
@@ -147,8 +167,8 @@ def check_latex_escapes(path, content):
             current_field = field_match.group(1)
 
         # Check all patterns
-        for pattern, get_replacement in patterns:
-            for match in re.finditer(pattern, line):
+        for pattern, get_replacement in _ESCAPE_PATTERNS:
+            for match in pattern.finditer(line):
                 escape = match.group(0)
                 replacement = get_replacement(match)
                 location = f"{current_key}: '{current_field}'" if current_key else f"line {line_num}"

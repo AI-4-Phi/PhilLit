@@ -533,6 +533,17 @@ class TestResolveAbstractForEntry:
         assert call_kwargs.kwargs.get("title") == "Freedom of the Will and the Concept of a Person"
         assert call_kwargs.kwargs.get("author") == "Frankfurt"
 
+    @patch("get_abstract.resolve_abstract")
+    def test_a_latex_escape_in_a_found_abstract_is_decoded(self, mock_resolve):
+        """PL-89: the text is written into the bib, which refuses an escape."""
+        mock_resolve.return_value = ('Elections in T\\"urkiye.', "s2")
+
+        import enrich_bibliography
+
+        entries = enrich_bibliography.parse_bibtex_entries(SAMPLE_ENTRY_NO_ABSTRACT)
+        assert enrich_bibliography.resolve_abstract_for_entry(
+            entries[0], None, None, None) == ("Elections in Türkiye.", "s2")
+
 
 # =============================================================================
 # Enrichment Tests

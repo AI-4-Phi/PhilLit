@@ -1201,3 +1201,10 @@ def test_source_ids_writer_refuses_a_bad_mapping(tmp_path):
 def test_source_ids_reader_names_a_missing_file(tmp_path):
     with pytest.raises(ValueError):
         bb.read_source_ids(tmp_path / "nope.json")
+
+
+def test_written_decodes_a_latex_escape_a_source_served():
+    """PL-89: the bib step's validation refuses a LaTeX diacritic escape."""
+    assert bb._written("title", 'G{\\"o}del and T\\"urkiye') == "Gödel and Türkiye"
+    assert bb._written("url", 'https://x.org/G\\"o') == 'https://x.org/G\\"o'
+    assert bib_validator.check_latex_escapes("", bb._written("author", "Caf\\'e, Jean")) == []

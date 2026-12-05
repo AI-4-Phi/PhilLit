@@ -1026,3 +1026,21 @@ def test_module_loads_by_file_path_without_hooks_on_sys_path():
                           cwd=str(HOOKS_DIR.parent / "tests"))
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "check_comment_bodies"
+
+
+# ------------------------------------------------------- decode_latex_escapes (PL-89)
+
+@pytest.mark.parametrize("text,want", [
+    ('T\\"urkiye', "Türkiye"),
+    ('G{\\"o}del', "Gödel"),
+    ("Caf\\'e and \\`a la", "Café and à la"),
+    ("\\c{c}a", "ça"),
+    ("Stra{\\ss}e", "Straße"),
+    ("no escape at all", "no escape at all"),
+    ("a \\emph{word} stays", "a \\emph{word} stays"),
+])
+def test_decode_latex_escapes(text, want):
+    from bib_validator import check_latex_escapes, decode_latex_escapes
+    got = decode_latex_escapes(text)
+    assert got == want
+    assert check_latex_escapes("", got) == []
