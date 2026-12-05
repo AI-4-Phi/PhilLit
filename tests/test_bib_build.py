@@ -1220,3 +1220,17 @@ def test_written_decodes_a_latex_escape_a_source_served():
 def test_a_family_only_name_may_carry_the_others_middle_initial(a, b, want):
     assert bb.same_person_same_title(a, b) is want
     assert bb.same_person_same_title(b, a) is want
+
+
+def test_normalize_decodes_latex_escapes_so_a_live_record_is_its_entry():
+    """PL-89: `_written` decodes escapes into the bib, so the live record
+    compared with it must be decoded the same way."""
+    live = bb.normalize("s2", {"title": 'G{\\"o}del and the Mind', "year": 2001,
+                               "authors": [{"name": 'Karl M{\\"u}ller'}]})
+    assert live["title"] == "Gödel and the Mind"
+    assert live["authors"] == ["Karl Müller"]
+    entry = {"entry_type": "article",
+             "fields": {"title": bb._written("title", 'G{\\"o}del and the Mind'),
+                        "author": bb._written("author", 'M{\\"u}ller, Karl'),
+                        "year": "2001"}}
+    assert bb.record_is_entry(live, entry) is True

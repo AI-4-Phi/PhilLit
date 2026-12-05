@@ -337,6 +337,15 @@ def normalize(source_name: str, record: dict) -> dict:
         out["authors"] = _names(rec.get("authors"))
         out["date"] = _text(rec.get("date"))
         out["year"] = _first_year(rec.get("date"))
+    # A source's LaTeX diacritic escapes are their letters here, as `_written`
+    # writes them: a live record compared with a written entry
+    # (`record_is_entry`) must not disagree on `G{\"o}del` / `Gödel`.
+    for name in ("title", "venue", "publisher", "series"):
+        if isinstance(out.get(name), str):
+            out[name] = decode_latex_escapes(out[name])
+    for name in ("authors", "editors"):
+        if out.get(name):
+            out[name] = [decode_latex_escapes(x) for x in out[name]]
     return out
 
 
