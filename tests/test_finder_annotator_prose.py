@@ -196,7 +196,8 @@ def test_describer_states_its_rules():
     assert "Abstain where the text does not state the argument" in text
     assert "`missing`" in text and "`||`" in text and "web_span" in text
     assert "6 to 40 words" in text
-    assert "Copy each work's `basis_sha256`" in _brief("describer")
+    # PL-95: the describer copies no hash; the pipeline stamps the manifest's.
+    assert "basis_sha256" not in text and "basis_sha256" not in _brief("describer")
     # The describer is not told the topic: it describes the work, not its use.
     assert "{topic}" not in _brief("describer")
 
@@ -209,7 +210,7 @@ def test_describer_example_has_the_out_file_shape():
     assert out["version"] == research_describe.OUTPUT_VERSION
     assert set(out) == {"version", "batch", "manifest_sha256", "works"}
     for d in out["works"]:
-        assert set(d) == {"id", "abstained", "note", "basis_sha256", "web_span", "fill"}
+        assert set(d) == {"id", "abstained", "note", "web_span", "fill"}
         if d["abstained"]:
             assert d["note"] is None and d["web_span"] == [] and d["fill"] == {}
 

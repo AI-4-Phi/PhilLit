@@ -265,7 +265,6 @@ SPAN = "cognition can reach beyond the skull into notebooks"
 def good_desc(entry, **over):
     is_web = entry["web"] is not None
     d = {"id": entry["id"], "abstained": False, "note": "The work argues X.",
-         "basis_sha256": entry["basis_sha256"],
          "web_span": [SPAN] if is_web else [], "fill": {}}
     d.update(over)
     return d
@@ -705,13 +704,30 @@ def _paper(b):
     return b[4]
 
 
+@pytest.mark.parametrize("basis", [None, "0" * 64, 3, [], "absent"])
+def test_the_describers_basis_is_never_checked_and_the_index_stamps_the_manifests(
+        batch1, basis):
+    """PL-95: a hand-copied hash, wrong or missing, fails no description; the
+    index takes each work's basis from the manifest entry."""
+    workdir, man, sha, _web_id, _paper_id = batch1
+    out = out_for(man, sha)
+    for d in out["works"]:
+        if basis != "absent":
+            d["basis_sha256"] = basis
+    assert rd.validate_descriptions(out, man, workdir=workdir) == []
+    res = rd.accept(workdir, out, 1, "att-0", manifest_sha256=sha)
+    assert res.errors == [] and res.failed == {}
+    for e in man["works"]:
+        idx = json.loads((workdir / rd.index_rel(e["id"])).read_text(encoding="utf-8"))
+        assert e["basis_sha256"] and idx["basis_sha256"] == e["basis_sha256"]
+
+
 @pytest.mark.parametrize("which,mutate,needle", [
     ("paper", lambda d: d.update(note=""), "note"),
     ("paper", lambda d: d.update(note="   "), "note"),
     ("paper", lambda d: d.update(note=None), "note"),
     ("paper", lambda d: d.update(note="An {unbalanced note."), "unbalanced braces"),
     ("paper", lambda d: d.update(note="Caf\\'e argues."), "LaTeX"),
-    ("paper", lambda d: d.update(basis_sha256="0" * 64), "basis_sha256"),
     ("paper", lambda d: d.update(abstained="no"), "abstained"),
     ("paper", lambda d: d.update(extra=1), "unknown keys"),
     ("paper", lambda d: d.pop("fill"), "fill"),

@@ -33,5 +33,4 @@ Write the report only after the output file is saved. It is how the pipeline lea
 ## Boundaries
 
 - Write only your output file and your report. The manifest and the captures are the pipeline's evidence; a change to them makes the whole batch fail.
-- Copy each work's `basis_sha256` from the manifest, never compute it.
 - Describe the work, not its place in this review: you are not told the review's topic, and every domain adds its own relevance and position after your description.

@@ -170,7 +170,7 @@ def describer(w, unit, attempt, *, abstain=(), skip=(), manifest_sha=None):
         out = e["id"] in abstain
         works.append({"id": e["id"], "abstained": out,
                       "note": None if out else "The work argues that autonomy matters.",
-                      "basis_sha256": e["basis_sha256"], "web_span": [], "fill": {}})
+                      "web_span": [], "fill": {}})
     opath = w / rd.output_rel(k)
     write_json(opath, {"version": 1, "batch": k, "manifest_sha256": sha, "works": works})
     out_n = sum(1 for x in works if x["abstained"])

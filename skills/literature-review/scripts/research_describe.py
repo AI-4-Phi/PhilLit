@@ -59,11 +59,12 @@ counts once issued.
   (no hash in state) is adopted when it has the bytes the work map gives, and
   rewritten otherwise: nothing was issued from it.
 * The agent writes `research/describe-<k>.out.json` = `{"version": 1, "batch",
-  "manifest_sha256", "works": [{"id", "abstained", "note", "basis_sha256",
-  "web_span", "fill"}]}`; `check_descriptions` / `validate_descriptions` check
-  it against the manifest. Report-level errors (the wrong version, batch or
+  "manifest_sha256", "works": [{"id", "abstained", "note", "web_span",
+  "fill"}]}`; `check_descriptions` / `validate_descriptions` check it against
+  the manifest. A `basis_sha256` the agent still writes is tolerated and never
+  read (PL-95): `accept` stamps the manifest entry's own. Report-level errors (the wrong version, batch or
   hash, an id outside the manifest or listed twice) fail the whole attempt;
-  per-work errors (the note, spans, fills, the basis, the work's capture no
+  per-work errors (the note, spans, fills, the work's capture no
   longer hashing to the manifest, no description at all) fail only that id.
 * `accept` re-hashes the manifest on disk against the hash saved in state (the
   agent-typed hash is only cross-checked) and writes every valid description to
@@ -122,7 +123,7 @@ from research_bib import _FILL_KEYS as FILL_KEYS  # noqa: E402
 from research_bib import fill_errors, forged_label_errors, text_errors  # noqa: E402
 from web_evidence import MAX_SPANS, SPAN_DELIM, span_shape_error  # noqa: E402
 
-DESCRIBE_CONTRACT = 2
+DESCRIBE_CONTRACT = 3
 
 # Written by code as a work's description when it has none to give. Plain text:
 # one line, no braces, backslashes, pipes or percent signs (the bib step writes
@@ -255,7 +256,11 @@ DESCRIBE_DIR = f"{RESEARCH_DIR}/describe"
 
 _ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _OUT_KEYS = {"version", "batch", "manifest_sha256", "works"}
-_DESC_KEYS = {"id", "abstained", "note", "basis_sha256", "web_span", "fill"}
+_DESC_KEYS = {"id", "abstained", "note", "web_span", "fill"}
+# `basis_sha256` is tolerated and never read (PL-95): a hand-copied hash failed
+# whole annotator domains (PL-93), and the manifest, code-written and bound by
+# its own hash, already holds each work's basis, which `accept` stamps.
+_DESC_TOLERATED = {"basis_sha256"}
 
 
 class ManifestError(Exception):
@@ -528,15 +533,12 @@ def _span_errors(spans, where: str) -> list[str]:
 
 def _desc_errors(d: dict, entry: dict, where: str, workdir) -> list[str]:
     errs: list[str] = []
-    bad = sorted(set(d) - _DESC_KEYS)
+    bad = sorted(set(d) - _DESC_KEYS - _DESC_TOLERATED)
     if bad:
         errs.append(f"{where}: unknown keys: {', '.join(bad)}")
     lacking = sorted(_DESC_KEYS - set(d))
     if lacking:
         errs.append(f"{where}: lacks {', '.join(lacking)}")
-    if d.get("basis_sha256") != entry.get("basis_sha256"):
-        errs.append(f"{where}: basis_sha256 is not the manifest's "
-                    f"({entry.get('basis_sha256')})")
     abstained = d.get("abstained")
     if not isinstance(abstained, bool):
         errs.append(f"{where}: abstained is not true or false")
@@ -694,7 +696,7 @@ def accept(workdir, desc, k: int, attempt: str, *, manifest_sha256: str
                 "version": INDEX_VERSION, "id": cid, "abstained": abstained,
                 "note": None if abstained else d["note"].strip(),
                 "web_span": [s.strip() for s in d["web_span"]],
-                "fill": d["fill"], "basis_sha256": d["basis_sha256"],
+                "fill": d["fill"], "basis_sha256": entry["basis_sha256"],
                 "batch": int(k), "attempt": attempt,
                 "manifest_sha256": manifest_sha256}))
         accepted.append(cid)

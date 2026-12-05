@@ -25,7 +25,6 @@ The manifest holds `works`, one per work to describe. The fields you use:
 - `id`: the work's content id. Your description names it exactly. It is no citekey: never use it in prose.
 - `entry_type` and `fields`: the verified metadata (author, title, year, journal or book, ...).
 - `abstract`: the abstract text, or `null`.
-- `basis_sha256`: the hash of the text your description must be written from. Copy it unchanged.
 - `web`: `null`, or for a web work `{url, capture_path, capture_sha256, meta, missing}`. `capture_path` is the work's capture file, relative to the working directory: a JSON file whose `text` is the page's text. `missing` lists which of `title`, `authors` and `date` the page's metadata lacks.
 
 **A non-web work is described from its `abstract` only. A web work is described from its capture's `text` only: Read the capture file for every web work.**
@@ -59,25 +58,21 @@ Write it with the Write tool to the path the brief names:
   "manifest_sha256": "<the hash the brief gives>",
   "works": [
     {"id": "<id>", "abstained": false,
-     "note": "The paper argues that ...",
-     "basis_sha256": "<the work's basis_sha256>", "web_span": [], "fill": {}},
+     "note": "The paper argues that ...", "web_span": [], "fill": {}},
     {"id": "<id of a web work>", "abstained": false,
      "note": "The post argues that ...",
-     "basis_sha256": "<the work's basis_sha256>",
      "web_span": ["a run of six to forty words copied from the capture text"],
      "fill": {"date": "2024"}},
-    {"id": "<id>", "abstained": true, "note": null,
-     "basis_sha256": "<the work's basis_sha256>", "web_span": [], "fill": {}}
+    {"id": "<id>", "abstained": true, "note": null, "web_span": [], "fill": {}}
   ]
 }
 ```
 
-`works` names every manifest `id` exactly once, and no other id. Every description has all six keys.
+`works` names every manifest `id` exactly once, and no other id. Every description has all five keys.
 
 ## Before you write the report — checklist
 
 - [ ] Every manifest id has one description; no id twice, no id that is not in the manifest.
-- [ ] Every `basis_sha256` is copied from the manifest.
 - [ ] No note claims an argument its abstract or capture does not show, and no note holds a label the pipeline writes.
 - [ ] Every web work that does not abstain has a `web_span` copied from its capture.
 - [ ] Every `fill` is a web work's, for a field in its `missing`, and appears in its capture.
