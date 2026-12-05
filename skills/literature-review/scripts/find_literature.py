@@ -178,6 +178,10 @@ def check_finder(d: Path) -> tuple[dict, dict, list[str]]:
     except (OSError, ValueError) as exc:
         raise FindError(f"{d.as_posix()} is not a search folder made by init "
                         f"({META_NAME}: {type(exc).__name__})") from exc
+    if not isinstance(meta, dict) or not isinstance(meta.get("attempt"), str) \
+            or not meta["attempt"].strip():
+        raise FindError(f"{_posix(d / META_NAME)} is not the object init writes (no attempt "
+                        "id): start a new search with init")
     try:
         report = _read(d / REPORT_NAME)
     except FileNotFoundError:

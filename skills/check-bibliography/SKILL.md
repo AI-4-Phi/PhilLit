@@ -14,19 +14,19 @@ allowed-tools: Bash, Read
 bash "$PHILLIT_ROOT/bin/phillit-run" skills/philosophy-research/scripts/check_citations.py bib "<file.bib>" --output "<file>-check.json"
 ```
 
-Name the output after the file (`refs.bib` gives `refs-check.json`), never the `.bib` itself. Run it with the Bash tool in the foreground with timeout 600000. Add `--fallback` when the user wants works missing from CrossRef (books, many chapters) looked up in Semantic Scholar and OpenAlex as well, and `--no-cache` when they are checking again after fixing entries.
+Name the output after the file (`refs.bib` gives `refs-check.json`), never the `.bib` itself. Run it with the Bash tool in the foreground with timeout 600000. Add `--fallback` when the user wants works missing from CrossRef (books, many chapters) looked up in Semantic Scholar and OpenAlex as well. When they are checking again after fixing entries, add `--no-cache` on the first pass only.
 
-It prints a short summary and writes the full report to the output file; read that file. Exit 2 (the file cannot be read or is not UTF-8) or exit 1 (no entry could be parsed): report the `error` and stop. If `unchecked_time` is not empty, time ran out: run the same command again (entries already checked come back quickly) until it is empty or the user stops.
+It prints a short summary and writes the full report to the output file; read that file. Exit 2 (the file cannot be read or is not UTF-8) or exit 1 (no entry could be parsed): report the `error` and stop. If `unchecked_time` is not empty, time ran out: run the command again without `--no-cache` (entries already checked come back quickly from the cache) until it is empty. Stop when a run's `unchecked_time` list does not shrink, and tell the user which entries remain unchecked.
 
 ## 2. Report
 
-Start with one line of counts per verdict. Then report `parse_errors` and `duplicate_keys`, if any (each occurrence of a duplicate key was checked on its own). Then a table of every entry that is not `confirmed` or `skipped`, corrections first: key, line, the verdict in plain words, and what differs (the record's value and its source) or why. Then list the skipped entries with their reasons in one short paragraph, and give the number confirmed.
+Start with one line of counts per verdict. Then report `parse_errors` and `duplicate_keys`, if any (each occurrence of a duplicate key was checked on its own). Then a table of every entry that is not `confirmed` or `skipped`, corrections first: key, line, the verdict in plain words, and what differs (the record's value and the database in the result's `source`) or why. Then list the skipped entries with their reasons in one short paragraph, and give the number confirmed, saying that their `unchecked` fields were not verified. Present each result from its own fields: `source` names the database the entry was identified in (CrossRef, or with `--fallback` Semantic Scholar or OpenAlex), `unavailable` the databases that could not be asked, and `notes` what else the check found.
 
-- **corrections**: identified, but the fields in `differs` disagree with CrossRef's record. A year one apart may be the online-first and the print year of one publication (the result notes it).
-- **doi_other_work**: the entry's DOI belongs to another work (shown); `doi_correction`, when present, is the cited work's DOI.
+- **corrections**: identified, but the fields in `differs` disagree with the record from `source`. A year one apart may be the online-first and the print year of one publication: a possibility, not a finding. For a book, a year that differs from the record is `unchecked`, not a correction: the record may be another printing or edition.
+- **doi_other_work**: the entry's DOI belongs to another work or publication (shown); when the cited work was found, `found` is its record and `differs` its other fields that disagree; `doi_correction`, when present, is the cited work's DOI.
 - **not_found**: not in CrossRef, which lacks many books, chapters and preprints; never say the work does not exist. Without `--fallback` no other database was asked; offer to run again with it.
-- **inconclusive**: a record with the title was found but identity was not settled (another first author, a missing author, or several different works).
-- **could_not_check**: CrossRef could not be asked; suggest running again later.
+- **inconclusive**: a record with the title was found but identity was not settled (another first author, a missing author, another kind of publication such as a reprint, or several different works).
+- **could_not_check**: a database the answer depends on, named in `unavailable`, could not be asked; suggest running again later.
 - **skipped**: web pages, arXiv-only preprints, entries without a title, and entries that inherit fields through `crossref`; CrossRef cannot judge them.
 - A field in `unchecked` was missing on one side, or was a `@string` macro, which is not expanded. Do not call it right.
 

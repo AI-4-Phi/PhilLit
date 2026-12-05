@@ -215,3 +215,12 @@ def test_merge_drops_are_listed(ws, monkeypatch):
     assert out["status"] == "ok" and out["merge_drops"] == 1
     md = (d / "results.md").read_text(encoding="utf-8")
     assert "## Dropped when merging (1)" in md and "cannot be rendered: test" in md
+
+
+@pytest.mark.parametrize("meta", ["[]", "null", '{"attempt": ""}'])
+def test_finish_refuses_a_search_file_that_is_not_an_object_with_an_attempt(ws, meta):
+    d = Path(_init(ws)["dir"])
+    _finder_output(d)
+    (d / "search.json").write_text(meta, encoding="utf-8")
+    with pytest.raises(fl.FindError, match="search.json"):
+        fl.finish(d, lookups=Fake())
