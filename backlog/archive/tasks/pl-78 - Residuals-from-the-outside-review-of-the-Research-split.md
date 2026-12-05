@@ -1,9 +1,10 @@
 ---
 id: PL-78
 title: Residuals from the outside review of the Research split
-status: Later
+status: Done
 assignee: []
 created_date: '2026-12-03T12:49:37Z'
+updated_date: '2026-12-05T12:12:22Z'
 labels:
   - agents
 dependencies: []
@@ -30,3 +31,9 @@ Open:
 
 Comes forward when: a test run or a service run shows one of them, or Part 2 touches the code concerned.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Johannes, 2026-12-05: not to be fixed; recorded in docs/known-limitations.md.
+<!-- SECTION:NOTES:END -->

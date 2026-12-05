@@ -1,9 +1,10 @@
 ---
 id: PL-85
 title: NDPR is skipped for a work looked up by its database id
-status: Later
+status: Done
 assignee: []
 created_date: '2026-12-04T15:05:07Z'
+updated_date: '2026-12-05T12:12:22Z'
 labels: []
 dependencies: []
 type: feature
@@ -20,3 +21,9 @@ Scope: decide whether NDPR, which is matched by its own identity rules, counts a
 
 **Brings it forward:** a run in which a DOI-less book loses an NDPR review this way.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Johannes, 2026-12-05: not to be fixed; recorded in docs/known-limitations.md.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: PL-82
 title: 'Identity check: remaining shapes that lose a correct DOI or drop a work'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04T02:20:17Z'
-updated_date: '2026-12-05T11:06:34Z'
+updated_date: '2026-12-05T12:12:22Z'
 labels: []
 dependencies: []
 type: bug
@@ -41,4 +41,6 @@ More shapes from the service's box run at 0.8.1 (review 499c641f26c944a5, 2026-1
 - Known: Radi, Bayruns García; no OpenAlex record: Hinchman, Potter, Rhee, Pozzi & Mazzarella; by design: Weiner's 'The assurance view of testimony' is credited to Schmitt in OpenAlex.
 
 Shipped in 0.8.3: a family-only braced name that is the other's whole name with a middle initial ({Timothy R. Levine} / Timothy R. Levine). The braced name must split at spaces into the same words, and one given word must be longer than an initial. The other shapes stay open.
+
+Johannes, 2026-12-05: not to be fixed; recorded in docs/known-limitations.md.
 <!-- SECTION:NOTES:END -->

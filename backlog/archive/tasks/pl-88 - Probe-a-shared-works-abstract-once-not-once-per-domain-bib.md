@@ -1,9 +1,10 @@
 ---
 id: PL-88
 title: Probe a shared work's abstract once, not once per domain bib
-status: Later
+status: Done
 assignee: []
 created_date: '2026-12-04T18:14:24Z'
+updated_date: '2026-12-05T12:12:23Z'
 labels: []
 dependencies: []
 type: feature
@@ -20,3 +21,9 @@ Scope: memoize the outcome within one barrier run on the complete corroboration 
 
 **Trigger:** a measurement run where the ceiling strands candidates at normal API latency.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Johannes, 2026-12-05: not to be fixed; recorded in docs/known-limitations.md.
+<!-- SECTION:NOTES:END -->

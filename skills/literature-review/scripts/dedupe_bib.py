@@ -930,10 +930,8 @@ def dedupe_by_title_key(
     a merge is refused when the two groups' non-empty DOI sets differ.
     (The DOI pass's `_two_works` guard has no twin here: entries merged by
     title key already share their title and first-author surname.)
-    Known limitation, accepted and not to be fixed: given names are not
-    compared, so two people who share a surname, a title and a year are one
-    work ("Editor's Note", 2020, Jane Smith / Carl Smith). Measured
-    2026-12-05: no case in 76 title joins over six runs.
+    Given names are not compared: two people who share a surname, a title
+    and a year are one work (docs/known-limitations.md, accepted).
     Mutates `seen` in place; returns removed keys.
 
     When `origin`/`merged_from` are given (see deduplicate_bib), contributor

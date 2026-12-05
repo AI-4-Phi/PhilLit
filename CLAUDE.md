@@ -42,7 +42,7 @@
   Sites bind these shared objects as **aliases**, never a local copy, and tests assert `is` identity. An alias may keep a historic name or take a clearer one, but it must never SHADOW a different shared object's name (why `resolve_context`'s alias is `prose_surname`).
 - `hooks/hooks.json` — Plugin hook definitions (single source of truth): SessionStart bootstrap; marker-gated PreToolUse/PostToolUse. Its wiring is documented only in the Hook Configuration table of `docs/permissions-guide.md`; other docs name files and purpose.
 - `backlog/` — The work queue: a backlog-md board, one card per open item (see Work Queue below).
-- `docs/` — Project documentation: shared specs (`ARCHITECTURE.md`, `conventions.md`, `permissions-guide.md`), `known-issues/` (measurement scripts and their data — the reproduction path for measured decisions, not issue write-ups), and `ideas/` (design ideas and deferred plans).
+- `docs/` — Project documentation: shared specs (`ARCHITECTURE.md`, `conventions.md`, `permissions-guide.md`), `known-limitations.md` (edge cases accepted and not to be fixed; read it before filing a card), `known-issues/` (measurement scripts and their data — the reproduction path for measured decisions, not issue write-ups), and `ideas/` (design ideas and deferred plans).
 
 # Workflow Architecture
 

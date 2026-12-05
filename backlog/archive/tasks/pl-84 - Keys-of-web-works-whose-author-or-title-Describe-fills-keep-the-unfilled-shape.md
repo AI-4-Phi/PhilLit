@@ -1,9 +1,10 @@
 ---
 id: PL-84
 title: Keys of web works whose author or title Describe fills keep the unfilled shape
-status: Later
+status: Done
 assignee: []
 created_date: '2026-12-04T15:05:07Z'
+updated_date: '2026-12-05T12:12:22Z'
 labels: []
 dependencies: []
 type: feature
@@ -20,3 +21,9 @@ Scope: rekey after the fill, or fill before keying. Either way the keys_digest s
 
 **Brings it forward:** a count from the first real runs of the merged Research stage (PL-43, the research split) showing how many keys this affects.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Johannes, 2026-12-05: not to be fixed; recorded in docs/known-limitations.md.
+<!-- SECTION:NOTES:END -->
