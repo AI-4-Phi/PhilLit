@@ -476,7 +476,7 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
         web = None
         if rec.get("web"):
             url = work_url(group, members, pick_syn, load_capture)
-            if url != rec["web"].get("url") and state["fields"].get("url"):
+            if url and state["fields"].get("url") and state["fields"]["url"] != url:
                 state["fields"]["url"] = url
             web = {"url": url, "capture_path": _capture_path(n, rec),
                    "meta": rec["web"].get("meta"), "missing": list(rec.get("missing") or [])}

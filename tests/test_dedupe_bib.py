@@ -3206,9 +3206,14 @@ def test_page_pass_two_final_urls_alone_never_link():
 
 def test_page_pass_redirect_to_a_records_own_url_links():
     out = _page_run([_page("a", "A Page"), _page("b", "A Page"), _page("c", "A Page")],
-                    [({"old"}, {"new"}), ({"new"}, {"new"}), ({"older"}, {"new"})])
+                    [({"old"}, {"new"}), ({"new"}, {"new"}), ({"old"}, {"new"})])
     assert list(out.seen) == ["a"]
     assert out.survivor_of[("s2", "c")] == ("s0", "a")
+    # Two old addresses that link only through the page's own record are
+    # not settled: joined none (the final dedupe still can, by title).
+    out = _page_run([_page("a", "A Page"), _page("b", "A Page"), _page("c", "A Page")],
+                    [({"old"}, {"new"}), ({"new"}, {"new"}), ({"older"}, {"new"})])
+    assert list(out.seen) == ["a", "b", "c"]
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 0, 1), (0, 2, 1)])
@@ -3230,3 +3235,27 @@ def test_page_pass_ignores_a_page_absorbed_by_an_earlier_pass():
                     [None, ({"u1"}, ()), ({"u1"}, ())])
     survivors = set(out.seen)
     assert "web2" in survivors or out.survivor_of[("s2", "web2")][1] != "api"
+
+
+def test_page_pass_a_hub_record_cannot_chain_two_redirects():
+    """A and C both end on the login page; B was fetched at the login page
+    itself. A-B and B-C link, A-C does not: the group joins none."""
+    out = _page_run([_page("a", "Sign in"), _page("b", "Sign in"), _page("c", "Sign in")],
+                    [({"u1"}, {"login"}), ({"login"}, {"login"}), ({"u2"}, {"login"})])
+    assert list(out.seen) == ["a", "b", "c"] and out.events == []
+
+
+def test_page_pass_two_years_are_two_works():
+    a = "@misc{a,\n  title = {Annual Report},\n  year = {2023},\n}\n"
+    b = "@misc{b,\n  title = {Annual Report},\n  year = {2024},\n}\n"
+    out = _page_run([a, b], [({"u1"}, ()), ({"u1"}, ())])
+    assert list(out.seen) == ["a", "b"]
+    # One year and none is no conflict.
+    c = "@misc{c,\n  title = {Annual Report},\n}\n"
+    assert list(_page_run([a, c], [({"u1"}, ()), ({"u1"}, ())]).seen) == ["a"]
+
+
+def test_page_pass_title_is_read_decoded_from_latex():
+    out = _page_run([_page("a", "Caf\\'e Philosophy"), _page("b", "Café Philosophy")],
+                    [({"u1"}, ()), ({"u1"}, ())])
+    assert list(out.seen) == ["a"]

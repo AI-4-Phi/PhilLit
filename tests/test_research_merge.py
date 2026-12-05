@@ -387,6 +387,24 @@ def test_a_page_work_cites_a_url_every_capture_supports():
     assert alone["fields"]["url"] == DM_OLD
 
 
+def test_a_page_work_with_no_common_url_cites_the_picks_own():
+    """Fail closed: no URL every capture supports (one capture unreadable),
+    so the work keeps the pick's URL and the other domain earns no
+    EVIDENCE-WEB rather than citing an address its capture never reached."""
+    a = web("weba", OAI, "a.json", title=OAI_TITLE)
+    b = web("webb", OAI + "?utm=x", "b.json", title=OAI_TITLE)
+    load = _captures((1, "a.json", OAI, OAI), (2, "b.json", OAI + "?utm=x", OAI))
+    w = only_work(merged({1: vf(1, a), 2: vf(2, b)}, load_capture=load)[0])
+    assert w["fields"]["url"] == OAI == w["web"]["url"]
+    w = only_work(merged({1: vf(1, a), 2: vf(2, b)},
+                         load_capture=lambda p: None if p.endswith("a.json") else load(p))[0])
+    assert w["pick"]["domain"] == 1 and w["web"]["url"] == OAI == w["fields"]["url"]
+
+
+def test_merge_version_is_2():
+    assert rm.MERGE_VERSION == 2
+
+
 def test_an_api_record_url_is_no_page_identity():
     """Chapters of one book can share their publisher's URL: only web
     records are grouped by page."""
