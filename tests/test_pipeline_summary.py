@@ -1068,7 +1068,8 @@ def test_digest_names_unchecked_sections_and_unresearched_domains_alone(tmp_path
     ctx = make_ctx(tmp_path)
     build_rich(ctx)
     data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
-    data["counts"].update(sections=8, sections_source_checked=7, domains=8, domains_accepted=6)
+    data["counts"].update(sections=8, sections_source_checked=7, domains=8, domains_accepted=6,
+                          domains_researched=6)
     digest = sm.render_digest(data, "x")
     assert "1 section not source-checked (see Sections)." in digest
     assert "2 domains without accepted research (see Agents)." in digest
@@ -1340,3 +1341,25 @@ def test_a_research_v2_review_without_works_json_is_not_per_domain(tmp_path):
     data, md = sm.compose_summary(ctx, outcome="blocked", reason="r")
     assert data["research_per_domain"] is False and sm.PER_DOMAIN_NOTE not in md
     assert data["domains"][0]["not_confirmed"] == []
+
+
+def test_a_review_stopped_before_the_bib_step_says_so_not_unresearched(tmp_path):
+    """PL-86: every finder and annotator accepted, no bib step yet (a block
+    in Describe): the digest names the stage reached, not 'no research'."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ctx.store.drop_record("bib-1")
+    ctx.store.drop_record("bib-2")
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    c = data["counts"]
+    assert c["domains_accepted"] == 0 and c["domains_researched"] == c["domains"] == 2
+    digest = sm.render_digest(data, "x")
+    assert ("Coverage: research stopped before the bib step: 2 of 2 domains annotated, "
+            "0 bibliographies built.") in digest
+    assert "without accepted research" not in digest
+    # An annotator without an accepted record is unresearched still.
+    ctx.store.drop_record("annotate-2")
+    data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
+    digest = sm.render_digest(data, "x")
+    assert "1 of 2 domains annotated" in digest
+    assert "1 domain without accepted research (see Agents)." in digest

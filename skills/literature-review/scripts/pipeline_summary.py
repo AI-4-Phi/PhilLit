@@ -862,18 +862,22 @@ def _merge_errors(ctx) -> list[str]:
 def _domain(ctx, d: dict, res: dict, remaps: dict, refused: list) -> dict:
     """One domain's research: the finder's report (sources and issues of
     every round), the bib step's entry count, every candidate's disposition
-    and the candidates not kept."""
+    and the candidates not kept. ``accepted``: the finder's report and an
+    ok bib step (the domain's bibliography is built); ``researched``: that,
+    or the finder's report and an accepted annotator (PL-86: a review that
+    stops between Annotate and the bib step did research every domain)."""
     n = d["n"]
     rep = _report(ctx, f"find-{n}")
     bib = _result(ctx, f"bib-{n}")
     accepted = rep is not None and bib is not None and bib.get("step_status") == "ok"
+    researched = accepted or (rep is not None and _record(ctx, f"annotate-{n}") is not None)
     issues: list[str] = []
     for r in [*_earlier_find_reports(ctx, n), *([rep] if rep else [])]:
         for issue in r.get("source_issues") or []:
             if isinstance(issue, str) and issue not in issues:
                 issues.append(issue)
     rows = _trace(ctx, n, bib, res, remaps, refused)
-    entry = {"n": n, "name": d.get("name"), "accepted": accepted,
+    entry = {"n": n, "name": d.get("name"), "accepted": accepted, "researched": researched,
              "candidates": rep.get("sources") if rep else None,
              "sources": bib.get("entries") if accepted else None,
              "source_issues": issues if rep else [], "notable_gaps": None,
@@ -994,6 +998,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     report["counts"] = {
         "domains": len(domains),
         "domains_accepted": sum(1 for d in domains if d["accepted"]),
+        "domains_researched": sum(1 for d in domains if d["researched"]),
         "sources": sum(d["sources"] or 0 for d in domains),
         "source_issues": sum(len(d["source_issues"]) for d in domains),
         "not_kept": {k: sum(len(d["not_kept"][k]) for d in domains)
@@ -1541,9 +1546,15 @@ def render_digest(data: dict, summary_rel: str) -> str:
         lines.append(f"{o['work']} ({', '.join(o['keys'])}, {o['tier']}): {NAMED_WORK_RISK}")
 
     c = data["counts"]
-    lines.append(f"Coverage: {c['domains_accepted']} of {_n(c['domains'], 'domain')} researched, "
-                 f"{_n(c['sources'], 'source')}; {c['sections_source_checked']} of "
-                 f"{_n(c['sections'], 'section')} source-checked.")
+    researched = c.get("domains_researched", c["domains_accepted"])
+    if researched > c["domains_accepted"]:
+        lines.append(f"Coverage: research stopped before the bib step: {researched} of "
+                     f"{_n(c['domains'], 'domain')} annotated, "
+                     f"{_n(c['domains_accepted'], 'bibliography', 'bibliographies')} built.")
+    else:
+        lines.append(f"Coverage: {c['domains_accepted']} of {_n(c['domains'], 'domain')} "
+                     f"researched, {_n(c['sources'], 'source')}; {c['sections_source_checked']} "
+                     f"of {_n(c['sections'], 'section')} source-checked.")
     b = data["barrier"] or {}
     summary = b.get("summary") or {}
     tiers = summary.get("tiers") if isinstance(summary.get("tiers"), dict) else {}
@@ -1580,8 +1591,8 @@ def render_digest(data: dict, summary_rel: str) -> str:
     if c["sections_source_checked"] < c["sections"]:
         lines.append(f"{_n(c['sections'] - c['sections_source_checked'], 'section')} not "
                      "source-checked (see Sections).")
-    if c["domains_accepted"] < c["domains"]:
-        lines.append(f"{_n(c['domains'] - c['domains_accepted'], 'domain')} without accepted "
+    if researched < c["domains"]:
+        lines.append(f"{_n(c['domains'] - researched, 'domain')} without accepted "
                      "research (see Agents).")
     named = data["named_works"]
     for w in named["not_identified"]:
