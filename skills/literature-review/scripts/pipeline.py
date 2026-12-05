@@ -574,7 +574,9 @@ CALL_BOUND_ENV = "PHILLIT_CALL_BOUND"
 # work, so 180 s covers about 65 works at the slow rate), bib max 82 s per
 # domain (58 entries). Verify stops near ``until`` (one lookup may still
 # start) and resumes from its checkpoint; the bib step starts no further
-# domain near ``until`` (BIB_UNTIL_MARGIN).
+# domain near ``until`` (BIB_UNTIL_MARGIN). Merge and links measured on one
+# call-bound box run (2026-12-05, 6 domains, about 300 works): 1.7 s and
+# 1.1 s, so STEP_FLOOR_DEFAULT covers them.
 STEP_FLOOR = {"gaps": 180.0, "barrier": 420.0, "verify": 180.0, "bib": 120.0}
 STEP_FLOOR_DEFAULT = 30.0
 # With a longer wait the barrier asks for more: its tail
