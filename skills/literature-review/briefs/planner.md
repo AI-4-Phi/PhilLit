@@ -2,7 +2,7 @@ You work unattended: nobody can answer a question while you run, so make every d
 {attempt_note}
 ## Objective
 
-Plan the literature review for the research idea below. Split it into domains that together cover the subject, and give each domain a focus and key questions that one researcher can work through alone. Each researcher is briefed from your plan and sees only its own domain and the names of the others, so a domain has to make sense without the rest of the plan.
+Plan the literature review for the research idea below. Split it into domains that together cover the subject, and give each domain a focus and key questions that one researcher can work through alone. Each researcher is briefed from your plan and sees only its own domain and the names of the others, so a domain has to make sense without the rest of the plan. When the request names debates, positions, strands or fields it wants covered, give each one a domain or a named key question in one: the user asked for it, and the review covers only what the domains cover.
 
 ## Inputs
 

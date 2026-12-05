@@ -66,6 +66,16 @@ I need a literature review on [topic].
 [Describe the topic in 1-5 paragraphs]
 ```
 
+**Name what you want covered.** PhilLit first splits your topic into research domains, and the review covers only what those domains cover. If you care about particular debates, positions, strands or neighbouring fields, name them in your request; otherwise the plan decides alone, and two runs on the same topic can cut it differently. For example:
+
+```
+I need a literature review on epistemic autonomy and AI assistants.
+
+Cover the debate on epistemic dependence and testimony, the work on
+intellectual self-trust, and the empirical literature on automation bias.
+Include the recent discussion of chatbot sycophancy.
+```
+
 PhilLit asks questions only before it starts: whether you have a copy of a work your request names whose PDF it could not find, whether to continue an earlier review it finds unfinished, and what to do when another review in the folder is still active. After that the review runs on its own in the background; its progress shows in `/workflows`. If the session ends or a usage limit stops the review, start the same request again in the same folder: PhilLit continues where it stopped.
 
 **Updating**: plugins from third-party marketplaces do not auto-update by default. To get the newest version:
