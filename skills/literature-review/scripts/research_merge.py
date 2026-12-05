@@ -12,13 +12,19 @@ reads). It decides nothing about identity itself:
   `dedupe_bib.dedupe_entries` in canonical order: domain ascending, then
   verified order. The synthetic keys are unique, so dedupe's same-key pass is
   inert (the per-domain keys are `derive_key` strings, and a match on them is
-  the PL-77 bug); its DOI and title/year/surname passes group. A same-key
-  refusal would be a bug and fails Merge.
+  the PL-77 bug); its DOI, page and title/year/surname passes group. A
+  same-key refusal would be a bug and fails Merge.
+* **Pages** (PL-91). Merge switches on dedupe's page pass and gives it each
+  web record's URLs (`page_urls`): the record's own and its capture's `url`
+  and `final_url` (read through `load_capture`; an unreadable capture gives
+  the record's own URL only), each `web_evidence.normalize_url`ed. dedupe
+  decides the join (the URLs meet and the titles agree). An API record's
+  `url` is no page: chapters of one book can share their publisher's URL.
 * **A work is a survivor of `DedupeOutcome.survivor_of`.** Its `pick` is the
   survivor's record: `outcome`, `detail`, `entry_type`, `raw`, `web` (the
   capture) and `source_id` are the pick's. Its `fields`, `field_sources` and
   abstract are the pick's, plus what the title pass unioned in: the events
-  are replayed in order, and a `title` event copies each of dedupe's
+  are replayed in order, and a `page` or `title` event copies each of dedupe's
   `_SUBSTANTIVE_FIELDS` the winner lacks from the loser (the value and its
   field source; for `abstract`, the loser's text, hash and source). Values
   are the verified records' own, never text read back from BibTeX; the
@@ -45,8 +51,9 @@ gets `suffixed_key(base, identity)` (6 hex digits). A web work's key is
 always suffixed. The identity is `DOI | title key | year | surname key | URL
 | members`, joined by `|`: the normalised DOI, the four parts of
 `research_describe.work_part` (the content id's own work identity), and the
-members as `domain:local`, sorted. The members part separates two ungrouped same-URL web records, also within one
-domain. A residual collision of the whole set (equal hashes, equal
+members as `domain:local`, sorted. The members part separates two web
+records with one URL that dedupe kept apart (no title, or two titles), also
+within one domain. A residual collision of the whole set (equal hashes, equal
 identities, or a suffixed key equal to another base) gives every collider 12
 hex digits; a collision after that raises `KeyCollision` naming both
 identities, which blocks the review.
@@ -57,7 +64,7 @@ listed in works.json's `drops` (`[{"domain", "key", "pointers", "reason"}]`,
 in canonical order), so one bad fetched field never blocks the review. A
 malformed record or file still fails Merge.
 
-**works.json** (`{"version": 1, "merge_version": 1, "works": [...],
+**works.json** (`{"version": 1, "merge_version": 2, "works": [...],
 "drops": [...]}`, works sorted by key) holds per work: `key`, `content_id`, `members` (`[{"domain",
 "local"}]`, sorted), `pick` (`{"domain", "local"}`), `outcome`,
 `detail`, `entry_type`, `fields`, `field_sources`, `abstract`,
@@ -121,10 +128,11 @@ import bib_fields  # noqa: E402
 import dedupe_bib  # noqa: E402
 import research_describe  # noqa: E402
 import research_verify  # noqa: E402
+import web_evidence  # noqa: E402
 from bib_identity import first_author_prose_surname, normalize_doi  # noqa: E402
 from generate_bibliography import clean_bibtex_str  # noqa: E402
 
-MERGE_VERSION = 1
+MERGE_VERSION = 2
 WORKS_VERSION = 1
 RESEARCH_DIR = research_verify.RESEARCH_DIR
 WORKS_REL = f"{RESEARCH_DIR}/works.json"
@@ -302,7 +310,7 @@ def _replay(members: dict, events) -> dict:
                     "abstract": (rec.get("abstract") or None, rec.get("abstract_sha256"),
                                  rec.get("abstract_source"))}
     for pass_, winner, loser, _reason in events:
-        if pass_ != "title":
+        if pass_ not in ("page", "title"):
             continue
         w, lo = acc[winner[1]], acc[loser[1]]
         for f in dedupe_bib._SUBSTANTIVE_FIELDS:
@@ -317,6 +325,23 @@ def _replay(members: dict, events) -> dict:
                 else:
                     w["sources"].pop(f, None)
     return acc
+
+
+def page_urls(n: int, rec: dict, load_capture: Loader | None = None) -> frozenset:
+    """A web record's comparison URLs for dedupe's page pass: its own URL
+    and its capture's `url` and `final_url`, `web_evidence.normalize_url`ed,
+    empty ones left out. An unreadable capture adds nothing."""
+    urls = [(rec.get("web") or {}).get("url")]
+    if load_capture is not None:
+        try:
+            cap = load_capture(_capture_path(n, rec))
+        except Exception:
+            cap = None
+        if isinstance(cap, dict):
+            urls += [cap.get("url"), cap.get("final_url")]
+    norm = {web_evidence.normalize_url(u) for u in urls if isinstance(u, str) and u.strip()}
+    norm.discard("")
+    return frozenset(norm)
 
 
 def _check_against_text(n: int, local: str, state: dict, text: str) -> None:
@@ -357,6 +382,7 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
     or None). Raises MergeError and KeyCollision."""
     members: dict[str, tuple[int, dict]] = {}
     chunks: list[tuple[str, str]] = []
+    pages: dict[tuple, frozenset] = {}
     drops: list[dict] = []
     dropped: set[tuple[int, str]] = set()
     for n in sorted(verified):
@@ -373,10 +399,11 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
                 raise MergeError(n, rec["key"], "a second record under one key")
             if rec.get("web"):
                 _capture_path(n, rec)
+                pages[(f"domain-{n}", syn)] = page_urls(n, rec, load_capture)
             members[syn] = (n, rec)
             chunks.append((f"domain-{n}", text))
     lines: list[str] = []
-    outcome = _dedupe(chunks, out=lines.append, err=lines.append)
+    outcome = _dedupe(chunks, pages=pages, out=lines.append, err=lines.append)
     if outcome.refused:
         (src, syn), _new = outcome.refused[0]
         n, rec = members[syn]

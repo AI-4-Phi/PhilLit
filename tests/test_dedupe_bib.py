@@ -3151,3 +3151,50 @@ def test_parse_dedupe_crashes_on_a_malformed_refusal_line():
     import pipeline_parse
     out = "  [DEDUPE-KEY-REFUSED] something else\n  No duplicates found\n"
     assert pipeline_parse.parse_dedupe(0, out, "")["status"] == "crashed"
+
+
+# ---------------------------------------------------------------- page pass (PL-91)
+
+
+def _page(key, title, doi=None):
+    extra = f"  doi = {{{doi}}},\n" if doi else ""
+    return f"@misc{{{key},\n  title = {{{title}}},\n{extra}}}\n"
+
+
+def _page_run(entries, pages):
+    import dedupe_bib as db
+    chunks = [(f"s{i}", text) for i, text in enumerate(entries)]
+    ids = {(f"s{i}", re.match(r"@\w+\{([^,]+),", t).group(1)): frozenset(u)
+           for i, (t, u) in enumerate(zip(entries, pages)) if u is not None}
+    return db.dedupe_entries(chunks, pages=ids, out=lambda _l: None, err=lambda _l: None)
+
+
+def test_page_pass_joins_one_url_and_one_title():
+    out = _page_run([_page("a", "A Page"), _page("b", "A page")], [{"u1"}, {"u1"}])
+    assert list(out.seen) == ["a"] and [e[0] for e in out.events] == ["page"]
+    assert out.remaps == {"b": "a"}
+
+
+def test_page_pass_is_off_without_pages():
+    import dedupe_bib as db
+    out = db.dedupe_entries([("s0", _page("a", "A Page")), ("s1", _page("b", "A Page"))],
+                            out=lambda _l: None, err=lambda _l: None)
+    assert list(out.seen) == ["a", "b"]
+
+
+def test_page_pass_needs_one_title_and_no_two_dois():
+    assert len(_page_run([_page("a", "Moral Luck"), _page("b", "Free Will")],
+                         [{"u1"}, {"u1"}]).seen) == 2
+    assert len(_page_run([_page("a", "A Page", "10.1/x"), _page("b", "A Page", "10.1/y")],
+                         [{"u1"}, {"u1"}]).seen) == 2
+    # A record with no page URLs is no page.
+    assert len(_page_run([_page("a", "A Page"), _page("b", "A Page")],
+                         [{"u1"}, None]).seen) == 2
+
+
+def test_page_pass_url_sets_grow_with_the_group():
+    """A (u1), B (u1 and its redirect u2), C (u2): one page, two joins."""
+    out = _page_run([_page("a", "A Page"), _page("b", "A Page"), _page("c", "A Page")],
+                    [{"u1"}, {"u1", "u2"}, {"u2"}])
+    assert list(out.seen) == ["a"]
+    assert out.survivor_of[("s2", "c")] == ("s0", "a")

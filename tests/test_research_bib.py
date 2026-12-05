@@ -1096,11 +1096,14 @@ def test_a_missing_description_fails_closed(workdir):
 
 
 def _web_both(w, meta, *, describe=None, text=PAGE):
-    """One web work held by both domains (works.json joined by hand: Merge
-    never groups a web work missing a title, year or author)."""
+    """One web work held by both domains: Merge's page pass joins the two
+    same-URL records when they carry a title (PL-91); a title-less page
+    stays two works, joined here by hand."""
     recs = {n: [web_record(w, n, meta=meta, text=text)] for n in (1, 2)}
 
     def join(works):
+        if len(works["works"]) == 1:
+            return
         a, b = works["works"]
         a["members"] = sorted(a["members"] + b["members"],
                               key=lambda m: (m["domain"], m["local"]))

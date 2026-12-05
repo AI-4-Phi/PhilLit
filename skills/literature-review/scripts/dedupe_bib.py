@@ -752,6 +752,109 @@ def _union_substantive_fields_text(winner_text: str, loser_text: str) -> str:
     return out
 
 
+def _join(seen: dict[str, str], existing_key: str, key: str, pass_: str, why: str, *,
+          origin: dict[str, tuple] | None, merged_from: dict[tuple, set] | None,
+          remaps: dict[str, str] | None, events: list | None,
+          out: Callable[[str], None], err: Callable[[str], None]) -> tuple[str, str]:
+    """Join two entries of `seen` (`existing_key` came first): merge_entries
+    picks the winner (abstract-preference, then importance), the winner
+    UNIONs in every substantive field the loser had and it lacked
+    (merge_entries alone is winner-take-all), and the loser leaves `seen`;
+    the survivor keeps its place. Records the remap, the `(pass_, winner,
+    loser, reason)` event and the absorption, as far as the trackers are
+    given. Returns `(survivor key, loser key)`. The title and page passes'
+    one merge step."""
+    merged, reason, winner = merge_entries(seen[existing_key], seen[key], err=err)
+    survivor, loser = (key, existing_key) if winner == 2 else (existing_key, key)
+    merged = _union_substantive_fields_text(merged, seen[loser])
+    out(f"  [DEDUPE-{pass_.upper()}] '{key}' and '{existing_key}' {why} - "
+        f"keeping '{survivor}' ({reason})")
+    del seen[loser]
+    seen[survivor] = merged
+    if remaps is not None:
+        remaps[loser] = survivor
+    if events is not None and origin is not None:
+        events.append((pass_, origin[survivor], origin[loser], reason))
+    if origin is not None and merged_from is not None:
+        _absorb(merged_from, origin[survivor], origin.pop(loser))
+    return survivor, loser
+
+
+def _one_title(a_text: str, b_text: str) -> bool:
+    """Do two raw entries carry one title? Both present and, decoded from
+    LaTeX, equal under `title_key` or differing by a subtitle only
+    (`same_key_two_works`'s title rule). A missing or unreadable title is
+    no evidence of one work."""
+    a, b = _title_year_surname(a_text), _title_year_surname(b_text)
+    if a is None or b is None:
+        return False
+    ta, tb = clean_bibtex_str(a[0]), clean_bibtex_str(b[0])
+    if not (title_key(ta) and title_key(tb)):
+        return False
+    return title_key(ta) == title_key(tb) or titles_differ_by_subtitle(ta, tb)
+
+
+def dedupe_by_page(
+    seen: dict[str, str],
+    origin: dict[str, tuple],
+    merged_from: dict[tuple, set],
+    remaps: dict[str, str],
+    pages: dict[tuple, frozenset],
+    *,
+    events: list,
+    out: Callable[[str], None] = print,
+    err: Callable[[str], None] = _print_err,
+) -> list[str]:
+    """The page pass (PL-91): one web page under two keys. `pages` maps an
+    input identity to the page's comparison URLs (the caller's: Merge gives
+    a web record's own URL and its capture's `url` and `final_url`, each
+    `web_evidence.normalize_url`ed); an entry whose identity is absent is no
+    page. Two entries join when their URL sets meet AND they carry one title
+    (`_one_title`): a dead link or a paywall can redirect two documents to
+    one landing or login page, so a shared URL alone is no proof. Distinct
+    non-empty DOIs keep two entries apart, as in the title pass. The title
+    pass cannot do this: a web page often has no year and no author, so it
+    has no fallback key. An entry is compared with the earlier survivors in
+    order and joins the first that matches; a survivor's URL set is the
+    union of its members'. Mutates `seen` in place; returns removed keys."""
+    groups: list[str] = []                  # survivor keys, in order
+    urls_of: dict[str, set] = {}
+    dois_of: dict[str, set] = {}
+    dupes: list[str] = []
+
+    def urls(key: str) -> set:
+        me = origin[key]
+        out_ = set(pages.get(me, ()))
+        for member in merged_from.get(me, ()):
+            out_ |= pages.get(member, set())
+        out_.discard("")
+        return out_
+
+    for key in list(seen):
+        if key not in seen:
+            continue
+        mine = urls(key)
+        if not mine:
+            continue
+        doi = extract_doi(seen[key])
+        new_dois = {doi} if doi else set()
+        target = next((g for g in groups if urls_of[g] & mine
+                       and not (new_dois and dois_of[g] and new_dois != dois_of[g])
+                       and _one_title(seen[g], seen[key])), None)
+        if target is None:
+            groups.append(key)
+            urls_of[key], dois_of[key] = mine, new_dois
+            continue
+        survivor, loser = _join(seen, target, key, "page", "are one page",
+                                origin=origin, merged_from=merged_from, remaps=remaps,
+                                events=events, out=out, err=err)
+        groups[groups.index(target)] = survivor
+        urls_of[survivor] = urls_of.pop(target) | mine
+        dois_of[survivor] = dois_of.pop(target) | new_dois
+        dupes.append(loser)
+    return dupes
+
+
 def dedupe_by_title_key(
     seen: dict[str, str],
     origin: dict[str, tuple] | None = None,
@@ -800,38 +903,13 @@ def dedupe_by_title_key(
             # Distinct non-empty DOI sets => genuinely different works; keep both.
             if new_dois and existing_dois and new_dois != existing_dois:
                 continue
-            merged, reason, winner = merge_entries(seen[existing_key], entry, err=err)
-            merged_dois = existing_dois | new_dois
-            if winner == 2:
-                # New entry (key) won; union the loser's (existing) fields in.
-                merged = _union_substantive_fields_text(merged, seen[existing_key])
-                out(f"  [DEDUPE-TITLE] '{key}' and '{existing_key}' share title-key - keeping '{key}' ({reason})")
-                del seen[existing_key]
-                seen[key] = merged
-                seen_titles[fkey] = key
-                group_dois.pop(existing_key, None)
-                group_dois[key] = merged_dois
-                title_dupes.append(existing_key)
-                if remaps is not None:
-                    remaps[existing_key] = key
-                if events is not None and origin is not None:
-                    events.append(("title", origin[key], origin[existing_key], reason))
-                if origin is not None and merged_from is not None:
-                    _absorb(merged_from, origin[key], origin.pop(existing_key))
-            else:
-                # Existing entry won; union the loser's (new) fields in.
-                merged = _union_substantive_fields_text(merged, entry)
-                out(f"  [DEDUPE-TITLE] '{key}' and '{existing_key}' share title-key - keeping '{existing_key}' ({reason})")
-                seen[existing_key] = merged
-                del seen[key]
-                group_dois[existing_key] = merged_dois
-                title_dupes.append(key)
-                if remaps is not None:
-                    remaps[key] = existing_key
-                if events is not None and origin is not None:
-                    events.append(("title", origin[existing_key], origin[key], reason))
-                if origin is not None and merged_from is not None:
-                    _absorb(merged_from, origin[existing_key], origin.pop(key))
+            survivor, loser = _join(seen, existing_key, key, "title", "share title-key",
+                                    origin=origin, merged_from=merged_from, remaps=remaps,
+                                    events=events, out=out, err=err)
+            seen_titles[fkey] = survivor
+            group_dois.pop(loser, None)
+            group_dois[survivor] = existing_dois | new_dois
+            title_dupes.append(loser)
         else:
             seen_titles[fkey] = key
             group_dois[key] = new_dois
@@ -876,7 +954,7 @@ class DedupeOutcome:
     survivor maps to itself. Verbatim blocks and headerless chunks have no
     identity and are not in it; two same-key entries of one source share one
     identity. `events` lists every merge in the order it happened, as
-    `(pass, winner, loser, reason)`: `pass` is "key", "doi" or "title",
+    `(pass, winner, loser, reason)`: `pass` is "key", "doi", "page" or "title",
     `winner`/`loser` are identities and `reason` is merge_entries' reason. A
     refused merge is no event.
 
@@ -902,6 +980,7 @@ def dedupe_entries(
     chunks: Iterable[tuple[str, str]],
     *,
     evidence_report: Path | None = None,
+    pages: dict[tuple, frozenset] | None = None,
     out: Callable[[str], None] = print,
     err: Callable[[str], None] = _print_err,
 ) -> DedupeOutcome:
@@ -929,6 +1008,10 @@ def dedupe_entries(
       title AND first author differ (`_two_works`, refused). Two survivors
       of one split key never share a DOI (an equal DOI is one work to
       `same_key_two_works`), so this pass cannot join them again;
+    - page, only when `pages` is given (dedupe_by_page, PL-91): one web
+      page under two keys, by its URLs and its title. Merge gives it; the
+      Build and links dedupes do not, and by then the bib step has filled
+      the year and author the title pass needs;
     - title/year/first-author surname (dedupe_by_title_key), for the same
       work with no shared DOI.
 
@@ -1066,6 +1149,10 @@ def dedupe_entries(
             seen_dois[doi] = key
 
     duplicates.extend(doi_dupes)
+
+    if pages is not None:
+        duplicates.extend(dedupe_by_page(seen, origin, merged_from, remaps, pages,
+                                         events=events, out=out, err=err))
 
     # Third pass: title-key deduplication (catches the same work with no shared
     # DOI — e.g. after a cleaner stripped DOIs from both copies).

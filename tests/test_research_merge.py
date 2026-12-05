@@ -308,6 +308,76 @@ def test_two_same_url_web_records_in_one_domain_get_two_keys():
     assert slices[1]["records"][0]["missing"] == ["title", "authors", "date"]
 
 
+# PL-91: one web page that two domains keep is one work, though it has no
+# year (and often no author) for the title pass.
+OAI = "https://openai.com/index/chain-of-thought-monitoring/"
+DM = "https://deepmind.google/blog/specification-gaming-the-flip-side-of-ai-ingenuity/"
+DM_OLD = "https://deepmind.google/discover/blog/specification-gaming-the-flip-side-of-ai-ingenuity/"
+OAI_TITLE = "Detecting misbehavior in frontier reasoning models | OpenAI"
+DM_TITLE = "Specification gaming: the flip side of AI ingenuity"
+
+
+def _captures(*items):
+    """A load_capture over `(domain, name, url, final_url)` captures."""
+    caps = {f"{R}/captures-{n}/{name}": {"url": url, "final_url": final}
+            for n, name, url, final in items}
+    return caps.get
+
+
+def test_one_yearless_page_in_two_domains_is_one_work():
+    a = web("webd4700c", OAI, "a.json", title=OAI_TITLE)
+    b = web("webd4700c", OAI, "b.json", title=OAI_TITLE)
+    works, slices = merged({4: vf(4, a), 5: vf(5, b)})
+    w = only_work(works)
+    assert w["members"] == [{"domain": 4, "local": "webd4700c"},
+                            {"domain": 5, "local": "webd4700c"}]
+    assert [e["pass"] for e in w["dedupe_events"]] == ["page"]
+    assert slices[5]["records"][0]["web"]["capture_path"] == f"{R}/captures-5/b.json"
+
+
+def test_a_page_is_its_url_up_to_normalize_url():
+    a = web("weba", "https://Example.org/essay/", "a.json", title="An Essay")
+    b = web("webb", "https://example.org/essay#part-2", "b.json", title="An Essay")
+    assert len(only_work(merged({1: vf(1, a), 2: vf(2, b)})[0])["members"]) == 2
+
+
+def test_a_redirect_joins_through_the_captures_final_url():
+    a = web("webc6b3c3", DM_OLD, "old.json", title=DM_TITLE, authors=["Victoria Krakovna"])
+    b = web("webb0f5f8", DM, "new.json", title=DM_TITLE, authors=["Victoria Krakovna"])
+    load = _captures((1, "old.json", DM_OLD, DM), (4, "new.json", DM, DM))
+    w = only_work(merged({1: vf(1, a), 4: vf(4, b)}, load_capture=load)[0])
+    assert len(w["members"]) == 2
+    # Without the capture the two URLs differ, and nothing else joins them.
+    assert len(merged({1: vf(1, a), 4: vf(4, b)})[0]["works"]) == 2
+
+
+def test_one_url_with_two_titles_is_two_works():
+    """A redirect to one landing or login page, or a page that changed
+    between fetches, gives one URL to two documents: the titles decide."""
+    a = web("weba", "https://example.org/a", "a.json", title="Moral Luck")
+    b = web("webb", "https://example.org/b", "b.json", title="Free Will")
+    load = _captures((1, "a.json", "https://example.org/a", "https://example.org/login"),
+                     (2, "b.json", "https://example.org/b", "https://example.org/login"))
+    assert len(merged({1: vf(1, a), 2: vf(2, b)}, load_capture=load)[0]["works"]) == 2
+
+
+def test_an_api_record_url_is_no_page_identity():
+    """Chapters of one book can share their publisher's URL: only web
+    records are grouped by page."""
+    a = rec("smith2020one", "Chapter One", extra={"url": "https://press.org/book"})
+    b = rec("jones2021two", "Chapter One", "2021", "Jones, Ann", n=2,
+            extra={"url": "https://press.org/book"})
+    assert len(merged({1: vf(1, a), 2: vf(2, b)})[0]["works"]) == 2
+
+
+def test_page_grouping_is_order_independent():
+    a = web("weba", OAI, "a.json", title=OAI_TITLE)
+    b = web("webb", OAI, "b.json", title=OAI_TITLE, authors=["Bowen Baker"])
+    one = _bytes(merged({1: vf(1, a), 2: vf(2, b)}))
+    two = _bytes(merged({2: vf(2, b), 1: vf(1, a)}))
+    assert one == two
+
+
 def test_a_web_key_is_always_suffixed():
     url = "https://example.org/essay"
     w = only_work(merged({1: vf(1, web("webx", url, "x.json", title="An Essay",
