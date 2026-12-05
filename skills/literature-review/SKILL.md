@@ -107,7 +107,6 @@ The workflow's completion arrives as a later message. Then run `pipeline.py outc
 
 Then add what the summary cannot know:
 
-- A tier override never licenses quotation, because an override admits a work whose text the review has not verified. When the request asked to quote a work and the summary shows a tier override for it, say that the review does not quote it, and why.
 - Name every named work that `anchor` refused to record in step 4 (the digest already names those the pipeline could not find in the bibliographies).
 
 ## Abandoning and revising

@@ -1363,3 +1363,19 @@ def test_a_review_stopped_before_the_bib_step_says_so_not_unresearched(tmp_path)
     digest = sm.render_digest(data, "x")
     assert "1 of 2 domains annotated" in digest
     assert "1 domain without accepted research (see Agents)." in digest
+
+
+def test_a_quote_request_for_an_override_work_is_declined_by_rule(tmp_path):
+    """PL-54: not left to the front-door skill's final message."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    rec = ctx.store.read_record("overrides")
+    rec["result"]["works"][0]["quote_requested"] = True
+    ctx.store.write_record("overrides", inputs={}, outputs={}, result=rec["result"])
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    lange, risko = data["named_works"]["overrides"]
+    assert lange["quote_declined"] is True and risko["quote_declined"] is False
+    digest = sm.render_digest(data, "x")
+    assert f"{lange['work']}: {sm.QUOTE_DECLINED}" in digest
+    assert f"{risko['work']}: {sm.QUOTE_DECLINED}" not in digest
+    assert sm.QUOTE_DECLINED in md

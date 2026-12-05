@@ -314,6 +314,11 @@ def _notable_gaps(ctx, n: int) -> str | None:
     return None
 
 
+QUOTE_DECLINED = ("The request asked to quote this work. The review does not quote it: a "
+                  "tier override admits a work whose text the review has not verified, "
+                  "and never licenses quotation.")
+
+
 def _named_works(ctx, remaps: list) -> dict:
     """Override lines (surviving keys, the user's words) and unidentified works."""
     res = _result(ctx, "overrides") or {}
@@ -330,8 +335,11 @@ def _named_works(ctx, remaps: list) -> dict:
         if not (w.get("line_written") and isinstance(line, str)):
             continue
         final_line = apply_key_remaps(line, remaps)[0] if remaps else line
+        # A tier override never licenses quotation (PL-54): the decline is
+        # stated here, by rule, not left to the front-door skill.
         entry = {"work": label, "line": final_line, "keys": _override_keys(final_line),
-                 "tier": w.get("tier") or "no tier", "cited": None}
+                 "tier": w.get("tier") or "no tier", "cited": None,
+                 "quote_declined": bool(w.get("quote_requested"))}
         out["overrides"].append(entry)
         if w.get("below_abstract"):
             out["below_abstract"].append(entry)
@@ -1041,7 +1049,10 @@ def _md_named(data: dict) -> list[str]:
             cited = "Cited in the review: yes."
         else:
             cited = "Cited in the review: no. The work is not included in the review."
-        parts.append(f"Tier override for {o['work']}:\n\n{_fence(o['line'])}\n\n{cited}")
+        part = f"Tier override for {o['work']}:\n\n{_fence(o['line'])}\n\n{cited}"
+        if o.get("quote_declined"):
+            part += f"\n\n{QUOTE_DECLINED}"
+        parts.append(part)
     for w in nw["not_identified"]:
         parts.append(f"{w['work']}: the named work could not be identified ({w['why']}), "
                      "so it has no override.")
@@ -1603,6 +1614,8 @@ def render_digest(data: dict, summary_rel: str) -> str:
                  None: "citation unknown"}[o["cited"]]
         lines.append(f"{o['work']}: admitted by a tier override ({o['tier']}); {cited} "
                      "(see Named works).")
+        if o.get("quote_declined"):
+            lines.append(f"{o['work']}: {QUOTE_DECLINED}")
     anchors = data["anchors"]
     if anchors["without_pdf"] or anchors["unbound"]:
         lines.append(f"{_n(len(anchors['without_pdf']) + len(anchors['unbound']), 'anchor work')} "

@@ -542,3 +542,15 @@ def test_an_unresolved_named_work_is_matched_on_the_requests_words():
                                  "resolved": False}, entries)
     assert by_ay["status"] == "matched" and by_ay["matched_by"] == "author_year"
     assert st.override_line(by_title, {"description": None}).endswith("(EVIDENCE-EXISTENCE)")
+
+
+def test_overrides_carry_the_quote_request(workdir):
+    """PL-54: the summary states the decline by rule, from this flag."""
+    _copy_bibs(workdir)
+    named = _named(title="Cognitive Offloading", author="Risko", year="2016")
+    named["quote_requested"] = True
+    _write_request(workdir, [named, _named(title="Freedom and Resentment",
+                                           author="Strawson", year="1962")])
+    st.step_overrides(_ctx(workdir, FakeRun({})))
+    works = ps.Store(workdir).read_record("overrides")["result"]["works"]
+    assert [w["quote_requested"] for w in works] == [True, False]
