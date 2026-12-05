@@ -68,6 +68,7 @@ The `literature-finder` subagent uses the `philosophy-research` skill (`skills/p
 | `fetch_iep.py` | IEP content extraction | Direct IEP |
 | `search_philpapers.py` | PhilPapers search | Brave → PhilPapers |
 | `verify_paper.py` | DOI verification | CrossRef |
+| `check_citations.py` | Citation and `.bib` checks behind the verify-citation and check-bibliography skills; lookups only through `record_lookup` | CrossRef (S2, OpenAlex for a single citation or `--fallback`) |
 | `get_abstract.py` | Multi-source abstract resolution | S2 → OpenAlex → CORE |
 | `get_sep_context.py` | SEP citation context extraction | Direct SEP |
 | `get_iep_context.py` | IEP citation context extraction | Direct IEP |
