@@ -1,10 +1,10 @@
 ---
 id: PL-91
 title: Merge keeps one year-less web page as two works
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04T23:40:20Z'
-updated_date: '2026-12-05T02:34:34Z'
+updated_date: '2026-12-05T11:06:34Z'
 labels: []
 dependencies: []
 type: bug

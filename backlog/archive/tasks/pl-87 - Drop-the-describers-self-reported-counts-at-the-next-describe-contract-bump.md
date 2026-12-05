@@ -1,9 +1,10 @@
 ---
 id: PL-87
 title: Drop the describer's self-reported counts at the next describe contract bump
-status: Later
+status: Done
 assignee: []
 created_date: '2026-12-04T16:57:13Z'
+updated_date: '2026-12-05T11:06:34Z'
 labels: []
 dependencies: []
 type: feature

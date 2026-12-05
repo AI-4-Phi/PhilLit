@@ -1,9 +1,10 @@
 ---
 id: PL-86
 title: Run summary says no domain researched when a review blocks before the bib step
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04T16:57:13Z'
+updated_date: '2026-12-05T11:06:34Z'
 labels: []
 dependencies: []
 type: bug

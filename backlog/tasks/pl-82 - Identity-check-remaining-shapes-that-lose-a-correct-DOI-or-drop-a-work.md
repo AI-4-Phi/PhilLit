@@ -4,7 +4,7 @@ title: 'Identity check: remaining shapes that lose a correct DOI or drop a work'
 status: To Do
 assignee: []
 created_date: '2026-12-04T02:20:17Z'
-updated_date: '2026-12-05T04:21:36Z'
+updated_date: '2026-12-05T11:06:34Z'
 labels: []
 dependencies: []
 type: bug
@@ -39,4 +39,6 @@ More shapes from the service's box run at 0.8.1 (review 499c641f26c944a5, 2026-1
 - Title noise on the S2 side, CrossRef clean: kelp2018assertion '(epub ahead of print)' suffix; anderson2011democracy footnote digit 'Testimony1'; fricker1995critical 'Critical NoticeTelling and Trusting: ...' against CrossRef 'Critical Notice'.
 - A leading chapter number in a PhilPapers title: Harris '17 What do children learn from testimony?' (OpenAlex: Harris 2002, without the number).
 - Known: Radi, Bayruns García; no OpenAlex record: Hinchman, Potter, Rhee, Pozzi & Mazzarella; by design: Weiner's 'The assurance view of testimony' is credited to Schmitt in OpenAlex.
+
+Shipped in 0.8.3: a family-only braced name that is the other's whole name with a middle initial ({Timothy R. Levine} / Timothy R. Levine). The braced name must split at spaces into the same words, and one given word must be longer than an initial. The other shapes stay open.
 <!-- SECTION:NOTES:END -->

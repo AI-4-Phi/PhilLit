@@ -1,9 +1,10 @@
 ---
 id: PL-89
 title: A source abstract with a LaTeX accent escape drops the work at the bib step
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04T18:15:26Z'
+updated_date: '2026-12-05T11:06:34Z'
 labels: []
 dependencies: []
 type: bug

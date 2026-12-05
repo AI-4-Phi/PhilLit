@@ -1,10 +1,10 @@
 ---
 id: PL-92
 title: Annotator's domain blocks repeat the work's description and each other
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04T23:42:08Z'
-updated_date: '2026-12-05T02:34:34Z'
+updated_date: '2026-12-05T11:06:34Z'
 labels:
   - agents
 dependencies: []

@@ -1,9 +1,10 @@
 ---
 id: PL-54
 title: A declined quotation request is prose-only
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-26T12:26:00Z'
+updated_date: '2026-12-05T11:06:34Z'
 labels: []
 dependencies: []
 type: guard
