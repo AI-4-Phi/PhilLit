@@ -43,7 +43,7 @@ def test_writer_tier_rules_carry_b2_edits():
     assert "every sentence" in text.lower()
     assert "Calibration examples" in text
     assert "Sequoiah-Grayson" in text          # CONTEXT exemplar present
-    assert "announces, in its very title" in text  # EXISTENCE exemplar present
+    assert "announces in its title" in text     # EXISTENCE exemplar present
     assert "data creators" in text             # negative exemplar present
 
     planner_path = REPO_ROOT / "agents" / "synthesis-planner.md"
@@ -157,6 +157,40 @@ def test_writer_never_asserts_unplanned_literature_gap():
     assert "not evidence of absence" in text
 
 
+def test_gap_claims_are_scoped_to_the_works_reviewed():
+    """PL-50 round 3: the bibliography is the output of a bounded search, so a
+    planned absence claim speaks of the works reviewed here, never of the
+    literature at large, in the planner's plan and in the writer's prose."""
+    planner = (REPO_ROOT / "agents" / "synthesis-planner.md").read_text(encoding="utf-8")
+    para = planner.split("Unlike a barred question, an absence claim", 1)[1].split("\n\n", 1)[0]
+    assert "Plan it as a claim about the works reviewed here, not about the literature at large" in para
+    assert "among the works reviewed here, none addresses X" in para
+    assert '("the literature does not address X") may be planned' not in planner
+    writer = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
+    gap = writer.split("**Do not introduce an unplanned literature-gap claim.**", 1)[1].split("\n\n", 1)[0]
+    assert "a claim about the works reviewed here, not about the literature at large" in gap
+    assert "keep it so scoped even where the outline words it more broadly" in gap
+
+
+def test_planner_plans_content_only_from_the_licensed_field():
+    """PL-50 round 3: the planner must not plan note-derived content the
+    writer may not write."""
+    planner = (REPO_ROOT / "agents" / "synthesis-planner.md").read_text(encoding="utf-8")
+    assert "Plan what a work argues or found only from the field its tier licenses" in planner
+    assert "A note's CORE ARGUMENT guides relevance and placement only" in planner
+
+
+def test_writer_reproduces_outline_headings_even_with_planning_language():
+    """PL-50 round 3: the reader-facing rule must not license rewriting an
+    outline heading, which the assembler matches verbatim."""
+    writer = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
+    out = _section(writer, "## Output Format", "## Writing Guidelines")
+    assert "Reproduce the outline's headings exactly even where one seems to carry planning language" in out
+    assert "not the outline's headings" in out
+    assert "including its headings" not in writer
+    assert "including any heading you add" in writer
+
+
 def test_finder_carve_out_names_every_primary_excluded_host():
     """Prose-vs-policy pin (the encyclopedia-host exclusion shipped with
     manual verification only): the
@@ -215,7 +249,14 @@ def test_writer_collects_licensed_passages_before_drafting():
     stage = _section(text, "## Licensed Passages First (REQUIRED)", "## Source Check (REQUIRED)")
     assert "before you draft" in stage.lower()
     assert "character for character" in stage
-    assert "Write the list out in a message before your first Write of the section file" in stage
+    assert ("Write the list in one or more messages (one per subsection is fine) "
+            "before your first Write of the section file") in stage
+    # A text-only message must not end the writer's turn (PL-50 round 3).
+    assert "keep working in the same turn: the list is a step, not your deliverable" in stage
+    assert "contributes only its title line" in stage
+    assert "A discretionary citation is one the outline does not name" in stage
+    assert "use the field's words, not the list's" in stage
+    assert "correct the list" not in stage
     assert "It goes into no file and adds no field to your report" in stage
     assert "draft only claims those passages support" in stage
     assert "correct behaviour, not a failure" in stage
@@ -228,6 +269,13 @@ def test_writer_collects_licensed_passages_before_drafting():
     assert "apply the web-span drop rule before you copy a passage" in stage
     checklist = _section(text, "## Quality Standards", "## Notes")
     assert "**Passages first** (REQUIRED)" in checklist
+    # PL-50 round 3: the EXISTENCE example states exactly what the title says.
+    assert 'announces in its title that \\"raw data\\" is an oxymoron.' in text
+    assert "conceals the interpretive" not in text
+    assert "never quotation in the review" in text
+    assert "every entry at this tier passed the fetch gate" in text
+    assert "for a web source that passed the fetch gate" not in text
+    assert "or in the work's own `title` (for title-derived characterization)" in text
     assert "**Author pronouns** (REQUIRED)" in checklist
     report = _section(text, "## Your brief and your report", "## Process")
     assert "check its counts and claims against the files you wrote" in report
@@ -280,6 +328,11 @@ def test_writer_and_planner_know_the_status_notice_rule():
     assert 'never "retracted" alone' in writer
     assert "never \"not peer reviewed\"" in writer
     assert "Never state a status from a note" in writer
+    # PL-50 round 3: a retracted work carries no claim, mirroring the planner.
+    status = _section(writer, "## Publication Status (REQUIRED)", "## Licensed Passages First (REQUIRED)")
+    assert "only where the review discusses that status, and never rest a claim on it" in status
+    assert "whether its findings stand or are wrong" in status
+    assert "or that its findings are wrong" not in status
     assert "**Publication status**" in writer.split("## Quality Standards", 1)[1]
     planner = (REPO_ROOT / "agents" / "synthesis-planner.md").read_text(encoding="utf-8")
     assert "**Handling `status_notice`**" in planner

@@ -46,7 +46,7 @@ The order of work: read the brief, the outline and your BibTeX files; run Licens
    - `fulltext_file` field: where the work's full text is (`EVIDENCE-FULLTEXT` entries only; see the tier table)
 3. Cite using (Author Year) format in prose.
 
-**Citation parentheses hold only citations**: author, year, and an optional page/chapter locator (e.g., `, 45`, `, ch. 3`). Put permitted source qualifiers and reader-facing disclosures in the surrounding prose, so that the parenthesis stays a reference the reader can look up; leave workflow notes out entirely. A disclosure reads "as the SEP entry describes it, ..." in prose, not "(Smith 2020, abstract unavailable)".
+**Citation parentheses hold only citations**: author, year, and an optional page/chapter locator (e.g., `, 45`, `, ch. 3`). Put permitted source qualifiers (e.g. "as the SEP entry describes it") and reader-facing disclosures in the surrounding prose, so that the parenthesis stays a reference the reader can look up; leave workflow notes out entirely. Write "as the SEP entry describes it, ..." in prose, not "(Smith 2020, abstract unavailable)".
 
 - ❌ `(Human Rights Watch 2012, non-peer-reviewed)`
 - ✅ the non-peer-reviewed Human Rights Watch report `(Human Rights Watch 2012)`
@@ -99,7 +99,7 @@ title), you may cite both — but then distinguish them explicitly in prose.
 | `EVIDENCE-FULLTEXT` | characterize, summarize, and quote **from the work's own text only**: the file the entry's `fulltext_file` field names, a path relative to your working directory (`[working directory]/intermediate_files/fulltext/<name>.txt`). Find passages with Grep and read them with Read's `offset` and `limit`; read a long file in parts, not whole. Lines `[[page N]]` and `[[sheet N]]` open each page of the file: they are markers, not part of the text. Quote under the full-text quotation rules below the table |
 | `EVIDENCE-ABSTRACT` | characterize, summarize, and quote **from the sourced abstract text only** — every content claim must be supportable from that text. If `abstract_source = {ndpr}`, the text is a reviewer's prose: attribute its wording to the NDPR reviewer, not to the author |
 | `EVIDENCE-CONTEXT` | cite and characterize **from the `sep_context`/`iep_context` description only**; **every sentence** that uses a CONTEXT entry's content must carry the attribution in prose (e.g. "as the SEP entry on free will describes it, Frankfurt (1971) argues..."), and the characterization stays within what the passage supports; no direct quotation of the work itself |
-| `EVIDENCE-WEB` | cite; for a web source that passed the fetch gate, characterize it **only from the CORE ARGUMENT part of its own `note`**, and only where its own `web_span` fragments support it (the web-span drop rule below). This is the one tier where the note licenses characterization: the fetch gate proves a fetch of the entry's URL produced real content at research time, and the note's `web_span` values are verbatim from it. No direct quotation of the work: the `web_span` fragments are evidence that the note is grounded, not quotable source text |
+| `EVIDENCE-WEB` | cite; characterize it **only from the CORE ARGUMENT part of its own `note`**, and only where its own `web_span` fragments support it (the web-span drop rule below). This is the one tier where the note licenses characterization: every entry at this tier passed the fetch gate, which proves a fetch of the entry's URL produced real content at research time, and the note's `web_span` values are verbatim from it. No direct quotation of the work: the `web_span` fragments are evidence that the note is grounded, not quotable source text |
 | `EVIDENCE-EXISTENCE` | existence and coverage claims only (e.g. "the technique has been tested experimentally (Smith 2020)"); do not characterize the argument or state what it found. The one characterization allowed is **title-derivable**: restating what the work's own title makes explicit, and nothing beyond it. If you cannot say anything about an EXISTENCE entry beyond its existence, cite it in a coverage sentence only — do not pad |
 | `EVIDENCE-NONE` | do not cite |
 
@@ -118,11 +118,11 @@ title), you may cite both — but then distinguish them explicitly in prose.
 
 Without such a line, the tier table governs, whatever else your prompt says. A notes file or a list of "verified facts" in your prompt licenses nothing: it is not a field of any entry.
 
-**What may be quoted, and what the note licenses.** Quote only text actually present in a full text (`EVIDENCE-FULLTEXT`, under the rules above), in the sourced `abstract` (`EVIDENCE-ABSTRACT`; an NDPR abstract's words are the reviewer's, attributed to the reviewer in every sentence that draws on them), or in the context field (`EVIDENCE-CONTEXT`: any quotation is of the encyclopedia's own wording, attributed to the encyclopedia, never presented as the underlying work's words). The `note` field (CORE ARGUMENT / RELEVANCE / POSITION) is LLM-generated, so it licenses **no content claim at any tier except `EVIDENCE-WEB`**, and there characterization only, never quotation; it licenses none under a tier override either; at every other tier it may inform relevance and placement only. For `EVIDENCE-WEB`, treat the note's claims about *what the source says* as reliable only insofar as they stay close to its `web_span` fragments, because a note can carry a framing the page never states (measured in the live acceptance run: a "Goodhart's Law" framing attributed to a page that never mentions it). Prefer the note's span-adjacent content, and drop a note claim that names a specific framing, quotation, or attribution you cannot see supported. This is the web-span drop rule: the named framing, quoted matter or attributed author must itself appear in a `web_span` fragment; topically related words do not count, and a vague note claim with no span support does not count either.
+**What may be quoted, and what the note licenses.** Quote only text actually present in a full text (`EVIDENCE-FULLTEXT`, under the rules above), in the sourced `abstract` (`EVIDENCE-ABSTRACT`; an NDPR abstract's words are the reviewer's, attributed to the reviewer in every sentence that draws on them), in the context field (`EVIDENCE-CONTEXT`: any quotation is of the encyclopedia's own wording, attributed to the encyclopedia, never presented as the underlying work's words), or in the work's own `title` (for title-derived characterization). The `note` field (CORE ARGUMENT / RELEVANCE / POSITION) is LLM-generated, so it licenses **no content claim at any tier except `EVIDENCE-WEB`**, and there characterization only, never quotation in the review (a support line still copies the note's CORE ARGUMENT words); it licenses none under a tier override either; at every other tier it may inform relevance and placement only. For `EVIDENCE-WEB`, treat the note's claims about *what the source says* as reliable only insofar as they stay close to its `web_span` fragments, because a note can carry a framing the page never states (measured in the live acceptance run: a "Goodhart's Law" framing attributed to a page that never mentions it). Prefer the note's span-adjacent content, and drop a note claim that names a specific framing, quotation, or attribution you cannot see supported. This is the web-span drop rule: the named framing, quoted matter or attributed author must itself appear in a `web_span` fragment; topically related words do not count, and a vague note claim with no span support does not count either.
 
-**Write for the reader, not about the workflow.** Keep all of the following out of the section, including its headings: the orchestrator, the research request or brief, the outline, a notes file, a text file or its page markers, evidence tiers, tier overrides, the user's description, or how this review was made. Keep remarks about your inputs, your instructions or the process out of it as well, because the reader of a review has none of that context. Disclose what is unverified only in the reader-facing forms above ("this review did not verify that account"). The Check stage's lint flags workflow language in the prose.
+**Write for the reader, not about the workflow.** Keep all of the following out of the section, including any heading you add: the orchestrator, the research request or brief, the outline, a notes file, a text file or its page markers, evidence tiers, tier overrides, the user's description, or how this review was made. Keep remarks about your inputs, your instructions or the process out of it as well, because the reader of a review has none of that context. Disclose what is unverified only in the reader-facing forms above ("this review did not verify that account"). The Check stage's lint flags workflow language in the prose.
 
-**Do not introduce an unplanned literature-gap claim.** Assert a gap in the literature only where the outline explicitly plans it, in the Conclusion included. This covers "the literature does not address X" and every equivalent negative-existence claim. A source you were not given, or were told not to cite, is invisible to you — its absence from your files is not evidence of absence.
+**Do not introduce an unplanned literature-gap claim.** Assert a gap only where the outline explicitly plans it, in the Conclusion included. This covers "the literature does not address X" and every equivalent negative-existence claim. A source you were not given, or were told not to cite, is invisible to you — its absence from your files is not evidence of absence. Write a planned gap as a claim about the works reviewed here, not about the literature at large ("among the works reviewed here, none addresses X"), and keep it so scoped even where the outline words it more broadly: your files are the output of a bounded search, so their silence is not evidence about the field.
 
 **`venue_status = {low-visibility}` means OpenAlex records little about the
 venue.** The journal resolves, but it is not a core source, not DOAJ-listed,
@@ -147,9 +147,7 @@ review text: it is an internal weighting signal, not a claim to publish.
   behalf."
 - ✅ EXISTENCE done right (the claim is exactly what the title states):
   "The volume titled *\"Raw Data\" Is an Oxymoron* (Gitelman and Jackson
-  2013) announces, in its very title, a cognate suspicion that the phrase
-  \"raw data\" conceals the interpretive and classificatory work that goes
-  into making something count as data in the first place."
+  2013) announces in its title that \"raw data\" is an oxymoron."
 - ❌ EXISTENCE violation (states findings the tier does not license):
   "Pasquetto, Borgman, and Wofford (2019) identify what they call the
   data creators' advantage..." — at EXISTENCE you may say the study
@@ -169,24 +167,25 @@ Say that a work was corrected, retracted, withdrawn, met an expression of concer
 | `preprint` | "a preprint" (never "not peer reviewed"; no link needed) |
 
 - Give the link (https://doi.org/<doi>) on first mention. For a retraction or withdrawal the `<doi>` may be the work's own DOI (publishers retract in place): use it as given.
-- When you cite a work whose `status_notice` has `retraction`, `partial_retraction` or `withdrawal`, state that status in the sentence that cites it.
-- Say nothing about who issued a notice, what it changed, why a work was retracted, or that its findings are wrong: the field records none of that.
+- Cite a work whose `status_notice` has `retraction`, `partial_retraction` or `withdrawal` only where the review discusses that status, and never rest a claim on it, because the review cannot say whether its findings stand. If the outline plans it as support, drop that reliance and record it in `narrowed`. State the status in the sentence that cites it.
+- Say nothing about who issued a notice, what it changed, why a work was retracted, or whether its findings stand or are wrong: the field records none of that.
 - Never state a status from a note, an abstract, the outline or your prompt. No `status_notice` item: no status statement.
 
 ## Licensed Passages First (REQUIRED)
 
-Do this before you draft. For each work the section will cite, collect the passages of its licensed field that support the claims you plan to make about what the work says. Write the list out in a message before your first Write of the section file, one line per passage: `<citekey> | <licensed field> | "<passage>"`. It goes into no file and adds no field to your report; writing it out in a message makes the step visible in the run's transcript.
+Do this before you draft. For each work the section will cite, collect the passages of its licensed field that support the claims you plan to make about what the work says. Write the list in one or more messages (one per subsection is fine) before your first Write of the section file, one line per passage: `<citekey> | <licensed field> | "<passage>"`, and keep working in the same turn: the list is a step, not your deliverable. It goes into no file and adds no field to your report; writing it out in messages makes the step visible in the run's transcript.
 
 - The licensed field for each tier is the one step 3 of the Source Check names.
 - Copy character for character the shortest contiguous excerpt that supports the claim, keeping the qualifiers the claim needs.
 - For a `fulltext_file`, find the passages with Grep and read them with Read's `offset` and `limit`. Leave the `[[...]]` marker lines out of the passage, and record the applicable `[[page N]]` marker beside it, outside the quotation marks; a `[[sheet N]]` page gives no locator.
 - For an `EVIDENCE-WEB` note, apply the web-span drop rule before you copy a passage.
-- The list covers claims about what a cited work says, not publication status, bibliographic facts or planned statements about the corpus.
+- A work cited only for existence or coverage contributes only its title line.
+- The list covers claims about what a cited work says or covers (including title-derived coverage claims and a tier override's description); it need not cover publication status or purely bibliographic facts (venue, year).
 - Copying a passage into the list or into `support_lines` gives no permission to quote it in the review: the tier and tier-override quotation rules decide that.
 
-Then draft only claims those passages support. If no passage supports a planned content claim, write `no usable passage` for it in the list. Omit a discretionary citation rather than padding it; a work under a tier override is still cited in its prescribed form (from the user's description if given, else from the title). When the passages do not bear out a claim you meant to make, leave it out or narrow it: cutting or narrowing a claim is correct behaviour, not a failure, because a claim with no licensed source is the one error a reader cannot detect. A work or claim added during revision gets its passages collected before you draft the affected text.
+Then draft only claims those passages support. If no passage supports a planned content claim, write `no usable passage` for it in the list. Omit a discretionary citation rather than padding it. A discretionary citation is one the outline does not name; for an outline-named work with no usable passage, cite it only as its tier allows and record the narrowing in `narrowed`. A work under a tier override is still cited in its prescribed form (from the user's description if given, else from the title). When the passages do not bear out a claim you meant to make, leave it out or narrow it: cutting or narrowing a claim is correct behaviour, not a failure, because a claim with no licensed source is the one error a reader cannot detect. A work or claim added during revision gets its passages collected before you draft the affected text.
 
-The Source Check below is the second pass, over the final prose; its support lines come from this list. The licensed field is the authority: verify each support line against the field itself, and where the list and the field disagree, the field governs, so correct the list and recheck the claim.
+The Source Check below is the second pass, over the final prose; its support lines come from this list. The licensed field is the authority: verify each support line against the field itself, and where the list and the field disagree, the field governs, so use the field's words, not the list's, and recheck the claim.
 
 ## Source Check (REQUIRED)
 
@@ -210,7 +209,7 @@ Run this after drafting and before you report the section complete, whatever the
 
 ## Output Format
 
-**Reproduce headings verbatim**: Copy the outline's `##` and `###` headings exactly — same text, numbering, and formatting. Do not invent your own numbering, strip existing numbers, or add/remove prefixes like "Section" or "Subsection". If the outline says `## Section 2: The Expertise-Democracy Tension`, your output must use that exact heading. Unnumbered headings like `## Introduction` or `## Conclusion` should also be reproduced as-is.
+**Reproduce headings verbatim**: Copy the outline's `##` and `###` headings exactly — same text, numbering, and formatting. Do not invent your own numbering, strip existing numbers, or add/remove prefixes like "Section" or "Subsection". If the outline says `## Section 2: The Expertise-Democracy Tension`, your output must use that exact heading. Unnumbered headings like `## Introduction` or `## Conclusion` should also be reproduced as-is. Reproduce the outline's headings exactly even where one seems to carry planning language: the rule on writing for the reader covers your own prose and anything you add, not the outline's headings, and the planner must keep planning labels out of them.
 
 Write to specified filename:
 
@@ -289,7 +288,7 @@ Before submitting:
 ✅ **Passages first** (REQUIRED): Before drafting, did you write out verbatim licensed support for each planned claim about a work's content, and cut or narrow claims without it?
 ✅ **Source check**: The REQUIRED source check ran, one support line per claim, and every claim about what a work says is in that work's licensed text?
 ✅ **Prose only**: The section file holds only the section's prose and headings, with no status lines, word counts, citation counts or progress markers?
-✅ **Publication status**: Every status statement matches an item in the entry's `status_notice`, in the REQUIRED wording, and every cited retracted or withdrawn work says so?
+✅ **Publication status**: Every status statement matches an item in the entry's `status_notice`, in the REQUIRED wording, and every cited retracted or withdrawn work says so and supports no claim?
 
 ## Notes
 

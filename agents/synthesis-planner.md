@@ -76,12 +76,14 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 
 **Tier override — the one exception.** A line `Tier override (user request): <citekey> (<tier, or "no tier">)` in your brief, sometimes followed by `; user's description: "..."`, names a work the user asked to include. Plan that work whatever its tier, and place it where it belongs rather than omitting it; the substitute and omit-silently rules below do not apply to it. Mark its place in the outline "user-requested, unverified". Plan no quotation of it. Ignore a line whose citekey is in none of your BibTeX files, and say so in the outline's closing notes. Without such a line, the tier rules govern, whatever else your prompt says.
 
+Plan what a work argues or found only from the field its tier licenses (conventions.md, Evidence Tiers): its full text, its `abstract`, its `sep_context`/`iep_context` description, or at `EVIDENCE-EXISTENCE` its title; a tier override's work, from the user's description or else its title. A note's CORE ARGUMENT guides relevance and placement only, because the writers may not use it as support; the exception is `EVIDENCE-WEB`, where it licenses characterization only as far as the entry's own `web_span` fragments support it.
+
 **An evidence bar is never a claim about the literature.** `EVIDENCE-NONE` means this run could not verify the work; it says nothing about what the literature contains. So do not plan text that presents a barred question as "a gap", "unaddressed", or "open in the literature". When the sources covering a question are citation-barred:
 
 1. **Route to a verified substitute first**: search the bibliography for entries at a content-licensed tier (`FULLTEXT`, `ABSTRACT`, `CONTEXT`, `WEB`) that bear on the same question, and let one of those carry the content. An `EXISTENCE` entry is not a content substitute: it may serve only as a coverage anchor (plus title-derivable characterization), not carrying what the work argues or found.
 2. **If no substitute exists, omit the topic silently** — plan no review-facing comment on the omission. (This does not apply to a work a tier override names: plan that work.)
 
-Unlike a barred question, an absence claim ("the literature does not address X") may be planned only when the bibliography holds no X-relevant entry **at any tier** — a corpus that contains the work, citable or not, contradicts the claim.
+Unlike a barred question, an absence claim (that no work addresses X) may be planned only when the bibliography holds no X-relevant entry **at any tier** — a corpus that contains the work, citable or not, contradicts the claim. Plan it as a claim about the works reviewed here, not about the literature at large ("among the works reviewed here, none addresses X"): the bibliography is the output of a bounded search, so its silence is not evidence about the field.
 
 **Handling `venue_status = {low-visibility}`:** don't make such an entry the anchor of a section or the sole support for a position — prefer better-indexed work where the outline has a choice; the entry is still outline-eligible per its evidence tier.
 
