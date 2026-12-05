@@ -1,10 +1,10 @@
 ---
 id: PL-97
 title: The title pass joins two people who share a surname
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05T12:03:00Z'
-updated_date: '2026-12-05T12:09:11Z'
+updated_date: '2026-12-05T12:11:08Z'
 labels: []
 dependencies: []
 ordinal: 20000
@@ -20,4 +20,6 @@ ordinal: 20000
 
 <!-- SECTION:NOTES:BEGIN -->
 Measured 2026-12-05 on the 6 past runs with verified records (2,886 works): 76 title-pass joins, 0 whose first authors' given names disagree (same_person_same_title). Rare; low priority.
+
+Johannes, 2026-12-05: not to be fixed; recorded as a known limitation in dedupe_bib.dedupe_by_title_key's docstring.
 <!-- SECTION:NOTES:END -->
