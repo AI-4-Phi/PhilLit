@@ -1345,7 +1345,8 @@ def test_a_research_v2_review_without_works_json_is_not_per_domain(tmp_path):
 
 def test_a_review_stopped_before_the_bib_step_says_so_not_unresearched(tmp_path):
     """PL-86: every finder and annotator accepted, no bib step yet (a block
-    in Describe): the digest names the stage reached, not 'no research'."""
+    in Describe): the digest counts the domains researched and the
+    bibliographies built, not 'no research'."""
     ctx = make_ctx(tmp_path)
     build_rich(ctx)
     ctx.store.drop_record("bib-1")
@@ -1354,14 +1355,13 @@ def test_a_review_stopped_before_the_bib_step_says_so_not_unresearched(tmp_path)
     c = data["counts"]
     assert c["domains_accepted"] == 0 and c["domains_researched"] == c["domains"] == 2
     digest = sm.render_digest(data, "x")
-    assert ("Coverage: research stopped before the bib step: 2 of 2 domains annotated, "
-            "0 bibliographies built.") in digest
+    assert "Coverage: 2 of 2 domains researched, 0 bibliographies built, 0 sources;" in digest
     assert "without accepted research" not in digest
     # An annotator without an accepted record is unresearched still.
     ctx.store.drop_record("annotate-2")
     data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
     digest = sm.render_digest(data, "x")
-    assert "1 of 2 domains annotated" in digest
+    assert "Coverage: 1 of 2 domains researched, 0 bibliographies built," in digest
     assert "1 domain without accepted research (see Agents)." in digest
 
 

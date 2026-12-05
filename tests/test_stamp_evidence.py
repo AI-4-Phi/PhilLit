@@ -575,3 +575,11 @@ def test_abstract_texts_agree_decodes_a_latex_escape():
     from stamp_evidence import abstract_texts_agree
     assert abstract_texts_agree('Elections in T\\"urkiye.', "Elections in Türkiye.")
     assert not abstract_texts_agree('Elections in T\\"urkiye.', "Elections in Turkey.")
+
+
+def test_abstract_texts_agree_decodes_the_fetched_side_only():
+    """The stored text is never repaired to agree with a fetch."""
+    from stamp_evidence import abstract_texts_agree
+    assert not abstract_texts_agree("Elections in Türkiye.", 'Elections in T\\"urkiye.')
+    # Another command is not an escape: \sslash is not ß + lash.
+    assert not abstract_texts_agree("a \\sslash b", "a ßlash b")

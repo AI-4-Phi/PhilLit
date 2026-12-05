@@ -101,8 +101,7 @@ _QUOTE_FOLD = str.maketrans(
 
 
 def _typography_fold(text: str) -> str:
-    """LaTeX diacritic escapes decoded (`decode_latex_escapes`), then
-    normalize_abstract_for_hash, then the typography a researcher's copy
+    """normalize_abstract_for_hash, then the typography a researcher's copy
     changes without changing the text: curly quotes straightened, LaTeX
     ``quotes'', Unicode dashes and LaTeX --/--- dashes, the spaces around a
     dash (" -- " for an em dash), and the ellipsis character.
@@ -118,9 +117,7 @@ def _typography_fold(text: str) -> str:
     docs/known-issues/abstract-typography-measurement-2026-10-23/."""
     # The LaTeX pairs after the translate, so a doubled curly single quote
     # pairs into '"' exactly as a doubled ASCII one does.
-    # A LaTeX diacritic escape a source serves is its letter (PL-89): the
-    # pipeline stores the decoded text, the live re-fetch may be escaped.
-    s = normalize_abstract_for_hash(decode_latex_escapes(text)).translate(_QUOTE_FOLD)
+    s = normalize_abstract_for_hash(text).translate(_QUOTE_FOLD)
     s = s.replace("``", '"').replace("''", '"').replace("`", "'")
     # One optional ASCII space suffices: the normalization above already
     # made every whitespace run, NBSP and thin space included, one " ".
@@ -155,7 +152,11 @@ def abstract_texts_agree(fetched: str, existing: str) -> bool:
     the source's."""
     def form(text):
         return _ABSTRACT_LABEL.sub("", _typography_fold(text), count=1)
-    return form(fetched) == form(existing)
+    # The FETCHED side only is decoded (PL-89): the pipeline stores a
+    # source's LaTeX diacritic escapes as their letters
+    # (`decode_latex_escapes`), and a live re-fetch still serves the escape.
+    # The stored text is never repaired to agree.
+    return form(decode_latex_escapes(fetched)) == form(existing)
 
 
 def attest_abstract(fields: dict, ledger_entry: dict | None) -> bool:

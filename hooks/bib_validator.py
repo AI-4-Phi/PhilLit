@@ -119,7 +119,8 @@ _ESCAPE_PATTERNS = [
     (re.compile(r'\\c\{([cC])\}'), lambda m: LATEX_ESCAPES.get(f'\\c{{{m.group(1)}}}', '?')),
     # Eszett: {\ss}, \ss
     (re.compile(r'\{\\ss\}'), lambda m: 'ß'),
-    (re.compile(r'(?<!\{)\\ss(?!\})'), lambda m: 'ß'),
+    # Not before a letter: `\sslash` is another command, not `ß` + `lash`.
+    (re.compile(r'(?<!\{)\\ss(?![}a-zA-Z])'), lambda m: 'ß'),
     # Multi-char special letters (must come before single-char): \aa, \ae, \oe, \AA, \AE, \OE
     (re.compile(r'\{\\(aa|AA|ae|AE|oe|OE)\}'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),
     (re.compile(r'(?<!\{)\\(aa|AA|ae|AE|oe|OE)(?![a-zA-Z])'), lambda m: LATEX_ESCAPES.get(f'\\{m.group(1)}', '?')),

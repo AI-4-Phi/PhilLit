@@ -1044,3 +1044,10 @@ def test_decode_latex_escapes(text, want):
     got = decode_latex_escapes(text)
     assert got == want
     assert check_latex_escapes("", got) == []
+
+
+def test_ss_before_a_letter_is_another_command():
+    from bib_validator import check_latex_escapes, decode_latex_escapes
+    assert decode_latex_escapes("$a \\sslash b$") == "$a \\sslash b$"
+    assert check_latex_escapes("", "$a \\sslash b$") == []
+    assert decode_latex_escapes("Stra\\ss e") == "Straß e"

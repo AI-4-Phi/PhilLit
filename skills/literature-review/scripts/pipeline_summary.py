@@ -1558,14 +1558,13 @@ def render_digest(data: dict, summary_rel: str) -> str:
 
     c = data["counts"]
     researched = c.get("domains_researched", c["domains_accepted"])
+    built = ""
     if researched > c["domains_accepted"]:
-        lines.append(f"Coverage: research stopped before the bib step: {researched} of "
-                     f"{_n(c['domains'], 'domain')} annotated, "
-                     f"{_n(c['domains_accepted'], 'bibliography', 'bibliographies')} built.")
-    else:
-        lines.append(f"Coverage: {c['domains_accepted']} of {_n(c['domains'], 'domain')} "
-                     f"researched, {_n(c['sources'], 'source')}; {c['sections_source_checked']} "
-                     f"of {_n(c['sections'], 'section')} source-checked.")
+        built = (f", {_n(c['domains_accepted'], 'bibliography', 'bibliographies')} "
+                 "built")
+    lines.append(f"Coverage: {researched} of {_n(c['domains'], 'domain')} researched"
+                 f"{built}, {_n(c['sources'], 'source')}; {c['sections_source_checked']} "
+                 f"of {_n(c['sections'], 'section')} source-checked.")
     b = data["barrier"] or {}
     summary = b.get("summary") or {}
     tiers = summary.get("tiers") if isinstance(summary.get("tiers"), dict) else {}
