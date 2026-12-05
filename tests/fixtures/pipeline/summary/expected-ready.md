@@ -6,6 +6,8 @@ Risko 2016, "Cognitive Offloading" (risko2016cognitive, EVIDENCE-NONE): the revi
 
 The review passed its checks. This summary was written just before the review was published.
 
+Literature finders ran at effort medium.
+
 ## Named works
 
 Tier override for Lange 2026, "Epistemic Deference to Machines":

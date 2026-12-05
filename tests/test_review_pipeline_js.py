@@ -354,3 +354,21 @@ def test_a_throwing_phase_on_a_wait_does_not_end_the_run():
     t = run({"args": ARGS, "throwingPhase": True, "replies": [wait_ev, done()]})
     assert t["result"]["status"] == "published"
     assert any("could not be shown" in x for x in t["logs"])
+
+
+@needs_node
+def test_effort_reaches_the_agent_options_only_when_allowed():
+    entries = [("max", True), ("medium", True), ("low", True), ("xhigh", True), ("high", True),
+               ("ultra", False), ("", False), (None, False), (3, False), ("HIGH", False)]
+    action = agents_action(1, 1)
+    action["agents"] = [{**action["agents"][0], "label": f"Domain {i}", "effort": e}
+                        for i, (e, _) in enumerate(entries)]
+    action["agents"].append({**action["agents"][0], "label": "no effort"})
+    action["agents"][-1].pop("effort")
+    t = run({"args": ARGS, "replies": [action, done()]})
+    assert t["result"]["status"] == "published"
+    calls = {c["opts"]["label"]: c["opts"] for c in fan_out_calls(t)}
+    for i, (e, allowed) in enumerate(entries):
+        opts = calls[f"Domain {i}"]
+        assert (opts.get("effort") == e) if allowed else ("effort" not in opts), (e, opts)
+    assert "effort" not in calls["no effort"]

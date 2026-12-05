@@ -137,6 +137,8 @@ const askWithRetry = async () => {
 // Every agent of the fan-out catches its own failure: a failed agent never
 // ends the run. The pipeline judges success from the files the agents wrote.
 // Nothing here may end the run either, the progress view included.
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
 const startAgents = async (reply) => {
   try {
     phase(reply.phase)
@@ -147,11 +149,15 @@ const startAgents = async (reply) => {
   try {
     await parallel(reply.agents.map((entry) => async () => {
       try {
-        await agent(entry.prompt, {
+        const options = {
           agentType: args.agent_prefix + entry.agent,
           label: entry.label,
           phase: reply.phase,
-        })
+        }
+        if (EFFORTS.includes(entry.effort)) {
+          options.effort = entry.effort
+        }
+        await agent(entry.prompt, options)
       } catch (error) {
         log('agent ' + entry.label + ' failed: ' + shortText(error))
       }

@@ -474,6 +474,13 @@ def _describe_blocking_batches(ctx, state: dict) -> set[int] | None:
     return {int(k) for k in plan.blocked_batch.values()}
 
 
+def _finder_effort(state: dict) -> str:
+    """The effort level ``start`` stored for the finders (medium when none)."""
+    launch = state.get("launch") if isinstance(state.get("launch"), dict) else {}
+    value = launch.get("finder_effort")
+    return value if isinstance(value, str) and value else "medium"
+
+
 def _agents(ctx, state: dict) -> dict:
     """Agent units by role. A unit that used every attempt without a record
     failed; a describe batch counts as failed only while ``plan_batches``
@@ -940,6 +947,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
                             and state["done"].get("continuable") is False),
         "revision": None if revision is None else {"of": revision.get("of"),
                                                    "note": revision.get("note")},
+        "finder_effort": _finder_effort(state),
         "named_works": _named_works(ctx, remaps),
         "anchors": _anchors(ctx, barrier),
         "gaps": None if gaps is None else {
@@ -1503,6 +1511,7 @@ def render_markdown(data: dict) -> str:
     if outcome == "ready":
         blocks.append("The review passed its checks. This summary was written just before "
                       "the review was published.")
+    blocks.append(f"Literature finders ran at effort {data.get('finder_effort') or 'medium'}.")
     for title, fn in (("Named works", _md_named), ("Anchors", _md_anchors),
                       ("Gap texts", _md_gaps), ("Evidence barrier", _md_barrier),
                       ("Merge errors", _md_merge_errors), ("Shared works", _md_shared),
@@ -1555,6 +1564,9 @@ def render_digest(data: dict, summary_rel: str) -> str:
         lines.append("The review passed its checks.")
     for o in data["named_works"]["below_abstract"]:
         lines.append(f"{o['work']} ({', '.join(o['keys'])}, {o['tier']}): {NAMED_WORK_RISK}")
+    if data.get("finder_effort") not in (None, "medium"):
+        lines.append(f"Literature finders ran at effort {data['finder_effort']} "
+                     "(see the full report).")
 
     c = data["counts"]
     researched = c.get("domains_researched", c["domains_accepted"])

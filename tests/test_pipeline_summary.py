@@ -819,7 +819,8 @@ def test_empty_sections_are_omitted(tmp_path):
     ctx = make_ctx(tmp_path)
     data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
     assert md == (f"# Run summary: {NAME}\n\nThe review passed its checks. This summary was "
-                  "written just before the review was published.\n")
+                  "written just before the review was published.\n\n"
+                  "Literature finders ran at effort medium.\n")
     assert "## " not in md
     assert data["counts"]["domains"] == 0
 
@@ -1402,3 +1403,20 @@ def test_a_quote_request_for_an_override_work_is_declined_by_rule(tmp_path):
     assert f"{lange['work']}: {sm.QUOTE_DECLINED}" in digest
     assert f"{risko['work']}: {sm.QUOTE_DECLINED}" not in digest
     assert sm.QUOTE_DECLINED in md
+
+
+# --------------------------------------------------- finder effort (PL-72)
+
+
+def test_summary_states_the_finder_effort_and_the_digest_only_when_not_medium(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["finder_effort"] == "medium"
+    assert "Literature finders ran at effort medium." in md
+    assert "finders" not in sm.render_digest(data, "x")
+    ctx.store.save_state({**ctx.store.load_state(), "launch": {"finder_effort": "high"}})
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["finder_effort"] == "high"
+    assert "Literature finders ran at effort high." in md
+    assert "Literature finders ran at effort high (see the full report)." in sm.render_digest(data, "x")

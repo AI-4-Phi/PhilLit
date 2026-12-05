@@ -228,6 +228,7 @@ def isolated_phillit_dirs(tmp_path, monkeypatch):
     """
     monkeypatch.setenv("PHILLIT_CACHE_DIR", str(tmp_path / "phillit-cache-root"))
     monkeypatch.delenv("PHILLIT_NEXT_WAIT", raising=False)
+    monkeypatch.delenv("PHILLIT_FINDER_EFFORT", raising=False)
     monkeypatch.setattr(RateLimiter, "LOCK_DIR", tmp_path / "phillit-ratelimits")
     monkeypatch.setattr(search_cache, "CACHE_DIR", tmp_path / "phillit-search-cache")
     monkeypatch.setattr(pipeline_store, "LOCK_DIR", tmp_path / "phillit-pipeline-locks")

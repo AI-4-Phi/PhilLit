@@ -953,3 +953,40 @@ def test_the_full_flow_with_default_agents_reaches_ready(rv):
     assert [c for c in steps.calls if c in ("verify", "merge", "bib", "links")] == [
         "verify", "merge", "bib", "links"]
     assert state(w)["ready_to_publish"] is True
+
+
+# --- the finders' effort level (PL-72) ---------------------------------------
+
+
+def test_finder_entries_carry_the_stored_effort_and_other_roles_none(rv):
+    w, ws, run, ctx = rv
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s["launch"] = {"finder_effort": "xhigh"}
+        ctx.store.save_state(s)
+    a = issue(ctx, ["plan"], "Plan")
+    assert all("effort" not in x for x in a["agents"])
+    planner(w, a["attempts"]["plan"], domains=2)
+    assert pl.complete_unit(ctx, "plan", a["attempts"]["plan"])
+    a = issue(ctx, ["find-1", "find-2"])
+    assert [x["effort"] for x in a["agents"]] == ["xhigh", "xhigh"]
+    for unit in ("find-1", "find-2"):
+        finder(w, unit, a["attempts"][unit])
+        assert pl.complete_unit(ctx, unit, a["attempts"][unit])
+    a = issue(ctx, ["annotate-1"])
+    assert "effort" not in a["agents"][0]
+
+
+def test_finder_entries_default_to_medium_without_a_stored_value(rv):
+    w, ws, run, ctx = rv
+    planned(ctx)
+    a = issue(ctx, ["find-1"])
+    assert a["agents"][0]["effort"] == "medium"
+
+
+def test_agents_reply_passes_effort_through_only_when_present():
+    reply = pl._agents_reply({"id": 1, "phase": "Research", "agents": [
+        {"agent": "literature-finder", "label": "a", "prompt": "p", "effort": "high"},
+        {"agent": "literature-annotator", "label": "b", "prompt": "q"}]})
+    assert reply["agents"][0]["effort"] == "high"
+    assert "effort" not in reply["agents"][1]

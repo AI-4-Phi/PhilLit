@@ -700,3 +700,53 @@ def test_a_call_bound_start_refuses_a_short_wait(ws, home, monkeypatch):
     monkeypatch.setenv("PHILLIT_NEXT_WAIT", "300")
     out = pl.cmd_start(w, topic="t", wrapper="bash x", agent_prefix="p:", skill_name="p:s")
     assert out["status"] == "refused" and str(pl.CALL_BOUND_MIN_WAIT) in out["error"]
+
+
+# --- the finders' effort level (PL-72) ---------------------------------------
+
+
+def test_finder_effort_defaults_to_medium_and_accepts_every_level_in_any_case(monkeypatch):
+    assert pl.finder_effort_setting() == ("medium", None)
+    monkeypatch.setenv("PHILLIT_FINDER_EFFORT", "   ")
+    assert pl.finder_effort_setting() == ("medium", None)
+    for level in ("low", "medium", "high", "xhigh", "max"):
+        for raw in (level, level.upper(), f" {level.capitalize()} "):
+            monkeypatch.setenv("PHILLIT_FINDER_EFFORT", raw)
+            assert pl.finder_effort_setting() == (level, None)
+
+
+@pytest.mark.parametrize("bad", ["ultra", "5", "extra high", "med\u0131um"])
+def test_finder_effort_names_the_allowed_values_for_a_bad_one(monkeypatch, bad):
+    monkeypatch.setenv("PHILLIT_FINDER_EFFORT", bad)
+    value, error = pl.finder_effort_setting()
+    assert value is None and "PHILLIT_FINDER_EFFORT" in error
+    assert "low, medium, high, xhigh, max" in error
+
+
+def test_start_stores_the_finder_effort_and_journals_it(ws, home):
+    w = ws / "reviews" / NAME
+    one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                 env_extra={"PHILLIT_FINDER_EFFORT": "HIGH"}))
+    assert state(w)["launch"]["finder_effort"] == "high"
+    assert pl.stored_finder_effort(state(w)) == "high"
+    mode = [json.loads(line) for line in
+            (w / "intermediate_files" / "pipeline" / "journal.jsonl").read_text(
+                encoding="utf-8").splitlines()]
+    assert [e["finder_effort"] for e in mode if e["event"] == "call_mode"] == ["high"]
+    # a continued review takes the current setting
+    one_line(cli(ws, home, "start", w, env_extra={}))
+    assert state(w)["launch"]["finder_effort"] == "medium"
+
+
+def test_start_refuses_a_bad_finder_effort(ws, home):
+    w = ws / "reviews" / NAME
+    data = one_line(cli(ws, home, "start", w, "--topic", "t", *START,
+                        env_extra={"PHILLIT_FINDER_EFFORT": "ultra"}))
+    assert data["status"] == "refused" and "low, medium, high, xhigh, max" in data["error"]
+    assert "owner" not in state(w)
+
+
+def test_stored_finder_effort_falls_back_to_medium():
+    assert pl.stored_finder_effort({}) == "medium"
+    assert pl.stored_finder_effort({"launch": {"finder_effort": "ultra"}}) == "medium"
+    assert pl.stored_finder_effort({"launch": "x"}) == "medium"

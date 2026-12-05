@@ -551,6 +551,12 @@ PROGRESS = "task-progress.md"
 NEXT_WAIT = 480.0
 NEXT_WAIT_ENV = "PHILLIT_NEXT_WAIT"
 NEXT_WAIT_RANGE = (30, 7200)
+# How hard the literature finders work: PHILLIT_FINDER_EFFORT, one of
+# FINDER_EFFORTS; unset or empty is the agent definition's own level (medium).
+# ``start`` stores it in ``launch`` and the finders' agents actions carry it.
+FINDER_EFFORT_ENV = "PHILLIT_FINDER_EFFORT"
+FINDER_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+FINDER_EFFORT_DEFAULT = "medium"
 STEP_TIMEOUT_MARGIN = 80
 # The Bash tool's largest timeout: BASH_MAX_TIMEOUT_MS, else Claude Code's
 # standard 600 s. ``start`` refuses a wait whose timeout would exceed it. The
@@ -1180,7 +1186,10 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict | None:
             fields["attempt_note"] = note
         brief = briefs.write_brief(ctx.store, unit, spec.role, fields)
         prompt = briefs.dispatch_prompt(spec.role, brief)
-        agents.append({"agent": spec.agent, "label": spec.label(ctx, n), "prompt": prompt})
+        entry = {"agent": spec.agent, "label": spec.label(ctx, n), "prompt": prompt}
+        if spec.role == "finder":
+            entry["effort"] = stored_finder_effort(state)
+        agents.append(entry)
         units.append(unit)
         ctx.store.journal("issue", unit=unit, attempt=attempt, notes=kinds, moved=moved)
     if not agents:
@@ -2208,7 +2217,7 @@ def init_run(workdir, workspace, name: str, *, topic: str | None = None,
     recomputes it. A ``publishing`` outcome file is reconciled first
     (``settle_publishing``: published when delivered, else interrupted); a
     ``refused`` one is then removed, so the publish is tried again.
-    ``launch`` (``{wrapper, agent_prefix, skill_name, next_wait}``, from ``start``) is
+    ``launch`` (``{wrapper, agent_prefix, skill_name, next_wait, finder_effort}``, from ``start``) is
     stored, so a later ``start`` can rebuild the step-runner's command
     without them.
 
@@ -2319,7 +2328,8 @@ def _dumps(obj) -> str:
 
 def _agents_reply(action: dict) -> dict:
     return {"action": "agents", "id": action.get("id"), "phase": action.get("phase"),
-            "agents": [{"agent": a.get("agent"), "label": a.get("label"), "prompt": a.get("prompt")}
+            "agents": [{"agent": a.get("agent"), "label": a.get("label"), "prompt": a.get("prompt"),
+                        **({"effort": a["effort"]} if "effort" in a else {})}
                        for a in action.get("agents") or []]}
 
 
@@ -2643,6 +2653,26 @@ def next_wait_setting() -> tuple[float | None, str | None]:
     return float(int(raw)), None
 
 
+def finder_effort_setting() -> tuple[str | None, str | None]:
+    """The finders' effort level: ``$PHILLIT_FINDER_EFFORT`` (one of
+    FINDER_EFFORTS, any case), else FINDER_EFFORT_DEFAULT. Read per call, after
+    ``.env`` loads. Returns (level, None), or (None, error) for another value."""
+    raw = os.environ.get(FINDER_EFFORT_ENV, "").strip().lower()
+    if not raw:
+        return FINDER_EFFORT_DEFAULT, None
+    if raw not in FINDER_EFFORTS:
+        return None, (f"{FINDER_EFFORT_ENV} must be one of {', '.join(FINDER_EFFORTS)}, "
+                      f"not {os.environ.get(FINDER_EFFORT_ENV, '').strip()!r}")
+    return raw, None
+
+
+def stored_finder_effort(state: dict) -> str:
+    """The effort ``start`` stored for this review's finders, else the default."""
+    launch = state.get("launch") if isinstance(state.get("launch"), dict) else {}
+    value = launch.get("finder_effort")
+    return value if value in FINDER_EFFORTS else FINDER_EFFORT_DEFAULT
+
+
 def step_timeout_ms(wait: float) -> int:
     """The step runner's Bash timeout for a ``next`` wait of ``wait`` seconds."""
     return int((wait + STEP_TIMEOUT_MARGIN) * 1000)
@@ -2859,6 +2889,9 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
     wait, wait_error = next_wait_setting()
     if wait_error:
         return _refused(wait_error)
+    effort, effort_error = finder_effort_setting()
+    if effort_error:
+        return _refused(effort_error)
     bound, bound_why = call_bound_mode()
     if bound and wait < CALL_BOUND_MIN_WAIT:
         return _refused(f"{NEXT_WAIT_ENV}={int(wait)} is below {CALL_BOUND_MIN_WAIT} s: on a "
@@ -2878,6 +2911,7 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
         return _refused(f"PhilLit's cache folder cannot be written ({exc}); set "
                         f"{cache_root.ENV_VAR} to an absolute path the session can write")
     launch["next_wait"] = wait
+    launch["finder_effort"] = effort
     req = _read_json(w / REQUEST_PATH)
     stored_topic = req.get("topic") if isinstance(req, dict) else None
     topic = topic if isinstance(topic, str) and topic.strip() else None
@@ -2890,7 +2924,8 @@ def cmd_start(workdir, *, topic: str | None = None, target_length: str | None = 
         return _refused(f"{PUBLISH_BUSY}; run pipeline.py outcome to see how it ended")
     # Which mode the run took, and why, so a host's run shows it without
     # reading the environment (PL-55).
-    Store(w).journal("call_mode", call_bound=bound, why=bound_why, next_wait=wait)
+    Store(w).journal("call_mode", call_bound=bound, why=bound_why, next_wait=wait,
+                        finder_effort=effort)
     script = Path(__file__).resolve().relative_to(PLUGIN_ROOT).as_posix()
     next_command = " ".join([launch["wrapper"], shlex.quote(script), "next",
                              shlex.quote(w.as_posix()), "--run", shlex.quote(run),
