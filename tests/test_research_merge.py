@@ -1134,3 +1134,13 @@ def test_a_page_clique_sharing_only_a_final_url_is_not_joined():
     assert all(db._pages_link(pages[x], pages[y]) for x, y in ("ab", "bc"))
     assert len(merged({1: vf(1, recs[0]), 2: vf(2, recs[1]), 3: vf(3, recs[2])},
                       load_capture=load)[0]["works"]) == 3
+
+
+def test_an_unbraced_two_word_organisation_reads_as_a_person():
+    """Accepted residual: `Google DeepMind` parses as given + family name,
+    so against a named person it vetoes the page join. The result is two
+    works, each keeping its own evidence (fail closed)."""
+    url = "https://example.org/latest"
+    a = web("weba", url, "a.json", title="A Note", authors=["Jane Smith"])
+    b = web("webb", url, "b.json", title="A Note", authors=["Google DeepMind"])
+    assert len(merged({1: vf(1, a), 2: vf(2, b)})[0]["works"]) == 2
