@@ -51,8 +51,14 @@ identities, or a suffixed key equal to another base) gives every collider 12
 hex digits; a collision after that raises `KeyCollision` naming both
 identities, which blocks the review.
 
-**works.json** (`{"version": 1, "merge_version": 1, "works": [...]}`, sorted
-by key) holds per work: `key`, `content_id`, `members` (`[{"domain",
+**Drops** (PL-90). A record `render` refuses (`Unrenderable`: a value with
+unbalanced braces, a bad field name) is no work and in no slice; it is
+listed in works.json's `drops` (`[{"domain", "key", "pointers", "reason"}]`,
+in canonical order), so one bad fetched field never blocks the review. A
+malformed record or file still fails Merge.
+
+**works.json** (`{"version": 1, "merge_version": 1, "works": [...],
+"drops": [...]}`, works sorted by key) holds per work: `key`, `content_id`, `members` (`[{"domain",
 "local"}]`, sorted), `pick` (`{"domain", "local"}`), `outcome`,
 `detail`, `entry_type`, `fields`, `field_sources`, `abstract`,
 `abstract_sha256`, `abstract_source`, `capture_sha256`, `web` (`{"url",
@@ -63,7 +69,8 @@ null), `disagreements` and `dedupe_events` (`[{"pass", "winner", "loser",
 "reason"}]`, winner and loser as members).
 
 **A slice** `works-N.json` (`{"version": 1, "domain": N, "records": [...]}`)
-holds one record per verified record of domain N, in verified order:
+holds one record per verified record of domain N Merge did not drop, in
+verified order:
 `{"key": <the domain-local key>, "outcome", "detail", "entry_type", "fields",
 "abstract", "abstract_sha256", "capture_sha256", "web", "pointers"}`, and for
 a web work `"missing"`. `key` and `pointers` are the record's own. **A slice
@@ -142,6 +149,11 @@ class MergeError(Exception):
         super().__init__(f"{where}: {why}")
 
 
+class Unrenderable(MergeError):
+    """A verified record `bib_build.entry_text` refuses (a value with
+    unbalanced braces, a bad field name): Merge drops it (PL-90)."""
+
+
 class KeyCollision(Exception):
     """Two works whose citekeys still collide after 12 hex digits."""
 
@@ -171,8 +183,8 @@ def _render_fields(rec: dict) -> dict:
 
 def render(n: int, rec) -> str:
     """The record as one BibTeX entry under its synthetic key, with Verify's
-    abstract as `abstract`. Raises MergeError naming the record when
-    `bib_build.entry_text` refuses it."""
+    abstract as `abstract`. Raises Unrenderable naming the record when
+    `bib_build.entry_text` refuses it, MergeError when it is malformed."""
     if not isinstance(rec, dict) or not isinstance(rec.get("key"), str) \
             or not isinstance(rec.get("fields"), dict):
         raise MergeError(n, rec.get("key") if isinstance(rec, dict) else None,
@@ -181,7 +193,7 @@ def render(n: int, rec) -> str:
         return bib_build.entry_text(rec.get("entry_type") or "misc",
                                     synthetic_key(n, rec["key"]), _render_fields(rec))
     except ValueError as exc:
-        raise MergeError(n, rec["key"], f"cannot be rendered: {exc}") from exc
+        raise Unrenderable(n, rec["key"], f"cannot be rendered: {exc}") from exc
 
 
 def _capture_path(n: int, rec: dict) -> str:
@@ -345,9 +357,17 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
     or None). Raises MergeError and KeyCollision."""
     members: dict[str, tuple[int, dict]] = {}
     chunks: list[tuple[str, str]] = []
+    drops: list[dict] = []
+    dropped: set[tuple[int, str]] = set()
     for n in sorted(verified):
         for rec in _records(n, verified[n]):
-            text = render(n, rec)
+            try:
+                text = render(n, rec)
+            except Unrenderable as exc:
+                drops.append({"domain": n, "key": rec["key"],
+                              "pointers": rec.get("pointers") or [], "reason": exc.why})
+                dropped.add((n, rec["key"]))
+                continue
             syn = synthetic_key(n, rec["key"])
             if syn in members:
                 raise MergeError(n, rec["key"], "a second record under one key")
@@ -420,7 +440,7 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
     of_member = {(m["domain"], m["local"]): w for w in works for m in w["members"]}
     slices: dict[int, dict] = {}
     for n in sorted(verified):
-        recs = _records(n, verified[n])
+        recs = [r for r in _records(n, verified[n]) if (n, r["key"]) not in dropped]
         own: dict[str, dict] = {}                 # work key -> N's first member
         for rec in recs:
             own.setdefault(of_member[(n, rec["key"])]["key"], rec)
@@ -441,8 +461,8 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
                 out["missing"] = w["web"]["missing"]
             out_recs.append(out)
         slices[n] = {"version": WORKS_VERSION, "domain": n, "records": out_recs}
-    return ({"version": WORKS_VERSION, "merge_version": MERGE_VERSION, "works": works},
-            slices)
+    return ({"version": WORKS_VERSION, "merge_version": MERGE_VERSION, "works": works,
+             "drops": drops}, slices)
 
 
 # ------------------------------------------------------------------ links
@@ -562,7 +582,7 @@ def merge_inputs(workdir: Path, n_domains: int) -> list[str]:
 def write_merge(workdir: Path, n_domains: int) -> dict:
     """Read every domain's verified file, merge, and write `works.json` and
     every slice atomically. Returns `{"inputs", "outputs", "works", "shared",
-    "disagreements"}`. Raises MergeError and KeyCollision (nothing written)."""
+    "disagreements", "drops"}` (`drops`: how many records Merge dropped). Raises MergeError and KeyCollision (nothing written)."""
     workdir = Path(workdir)
     load = _loader(workdir)
     works, slices = merge_works(_read_verified(workdir, n_domains),
@@ -576,4 +596,5 @@ def write_merge(workdir: Path, n_domains: int) -> dict:
     return {"inputs": merge_inputs(workdir, n_domains), "outputs": outputs,
             "works": len(ws),
             "shared": sum(1 for w in ws if len({m["domain"] for m in w["members"]}) > 1),
-            "disagreements": sum(len(w["disagreements"]) for w in ws)}
+            "disagreements": sum(len(w["disagreements"]) for w in ws),
+            "drops": len(works["drops"])}

@@ -407,9 +407,11 @@ def step_merge(ctx: Ctx, n_domains: int) -> StepResult:
     ``merge`` binds every file Merge read (the verified files, and the
     captures and raw files they name) and the files it wrote; ``result``
     carries ``merge_version``, ``domains`` (the domain count) and the
-    counts ``works``, ``shared`` and ``disagreements``. The files are written before the record, so a kill
+    counts ``works``, ``shared``, ``disagreements`` and ``drops`` (the
+    records ``render`` refused, listed in ``works.json``'s ``drops``: PL-90).
+    The files are written before the record, so a kill
     between them leaves no record, and the rerun writes the same bytes. A
-    ``MergeError`` (a record ``render`` refuses, named) or ``KeyCollision``
+    ``MergeError`` (a malformed verified file or record, named) or ``KeyCollision``
     is ``crashed`` with that reason, recorded with no outputs; so is an
     input that changed during the run, and any other exception (``merge
     failed: <type>: <message>``)."""
@@ -435,7 +437,7 @@ def step_merge(ctx: Ctx, n_domains: int) -> StepResult:
         return _finish(ctx, unit, inputs=after, outputs_rel=[],
                        result={**result, "error": reason}, step=step)
     result.update(works=out["works"], shared=out["shared"],
-                  disagreements=out["disagreements"])
+                  disagreements=out["disagreements"], drops=out["drops"])
     step = StepResult(status="ok", blocking=[], lines={})
     return _finish(ctx, unit, inputs=after, outputs_rel=out["outputs"], result=result,
                    step=step)

@@ -37,7 +37,8 @@ state machine and the CLI): ``state["attempts"]`` ``{unit: int}``,
 ``research/verified-<n>.json`` ``drops`` (``{pointers, outcome, detail}``)
 and its ``records`` with outcome ``conflict`` (``key``, ``raw``, ``detail``),
 ``research/annotations-<n>.json`` ``works`` (``decision``, ``reason``),
-``research/works.json`` (Merge: ``works`` with ``members``, ``outcome``,
+``research/works.json`` (Merge: ``drops`` (``{domain, key, reason}``),
+``works`` with ``members``, ``outcome``,
 ``detail``, ``raw``, ``disagreements`` and what ``research_describe.content_id``
 reads, which the summary recomputes), the ``bib-<n>`` records' ``final_keys``, ``aliases`` and
 ``drops``, the ``build`` record's ``key_remaps`` and ``key_refused``, the
@@ -50,7 +51,8 @@ per-candidate dispositions; it says so in one line (``PER_DOMAIN_NOTE``)
 and reads its CrossRef conflicts from Verify's records.
 
 Every candidate (a Verify pointer) of a domain gets exactly one disposition
-(``_trace``): ``verify_drop``, ``domain_drop`` (its work has no member the
+(``_trace``): ``verify_drop``, ``merge_drop`` (a record Merge could not
+render: ``works.json``'s ``drops``), ``domain_drop`` (its work has no member the
 domain kept), ``bib_drop`` (the bib step or the cleaner dropped the work),
 ``merged`` (an alias of the kept work, ``bib-<n>``'s ``aliases``),
 ``build_remap`` (Build joined the work into another), ``build_refused``
@@ -563,6 +565,9 @@ def _research(ctx, domains: list[dict], state: dict) -> dict:
     works = [w for w in (data.get("works") if isinstance(data, dict) else None) or []
              if isinstance(w, dict) and isinstance(w.get("key"), str)] \
         if isinstance(data, dict) else None
+    merge_drops = {(x.get("domain"), x.get("key")): x
+                   for x in ((data.get("drops") if isinstance(data, dict) else None) or [])
+                   if isinstance(x, dict)}
     of_member: dict = {}
     for w in works or []:
         for m in w.get("members") or []:
@@ -577,7 +582,8 @@ def _research(ctx, domains: list[dict], state: dict) -> dict:
     per_domain = (works is None and _record(ctx, "merge") is None
                   and state.get("research_version") != RESEARCH_VERSION
                   and any(_record(ctx, f"bib-{d['n']}") is not None for d in domains))
-    return {"works": works, "of_member": of_member, "anns": anns, "per_domain": per_domain,
+    return {"works": works, "of_member": of_member, "merge_drops": merge_drops,
+            "anns": anns, "per_domain": per_domain,
             "names": {d["n"]: str(d.get("name") or f"domain {d['n']}") for d in domains}}
 
 
@@ -606,6 +612,9 @@ def _trace_record(n: int, rec: dict, bib: dict | None, res: dict, remaps: dict,
     row = {"pointers": _pointer_texts(rec.get("pointers")), "key": local}
     work = res["of_member"].get((n, local)) if res["works"] is not None else None
     ann = res["anns"].get(n)
+    if res["works"] is not None and (n, local) in res["merge_drops"]:
+        return {**row, "disposition": "merge_drop",
+                "reason": res["merge_drops"][(n, local)].get("reason")}
     if res["works"] is None or ann is None:
         return {**row, "disposition": "pending"}
     if work is None or local not in ann:
@@ -658,7 +667,7 @@ def _row_text(row: dict) -> str:
     d = row["disposition"]
     if d == "verify_drop":
         return f"{'; '.join(row['pointers']) or 'no pointer'}: {row['reason']}{detail}"
-    if d in ("domain_drop", "bib_drop", "untraced"):
+    if d in ("merge_drop", "domain_drop", "bib_drop", "untraced"):
         return f"{row['key']}{where}: {row['reason']}{detail}"
     if d == "merged":
         text = f"{row['key']}{where}: merged into kept work {row['work']}"
@@ -681,7 +690,8 @@ def _not_kept(rows: list[dict], bib: dict | None) -> dict:
         return [_row_text(r) for r in rows if r["disposition"] in names]
     basis = [f"{x.get('key')}: {x.get('reason')}" for x in (bib or {}).get("basis_changed") or []
              if isinstance(x, dict)]
-    return {"verify": pick("verify_drop"), "annotate": pick("domain_drop"),
+    return {"verify": pick("verify_drop"), "merge": pick("merge_drop"),
+            "annotate": pick("domain_drop"),
             "bib": pick("bib_drop"), "build": pick("build_remap"),
             "merged": pick("merged"), "untraced": pick("untraced"),
             "basis_changed": basis}
@@ -987,7 +997,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "sources": sum(d["sources"] or 0 for d in domains),
         "source_issues": sum(len(d["source_issues"]) for d in domains),
         "not_kept": {k: sum(len(d["not_kept"][k]) for d in domains)
-                     for k in ("verify", "annotate", "bib", "build")},
+                     for k in ("verify", "merge", "annotate", "bib", "build")},
         "merged": sum(len(d["not_kept"]["merged"]) for d in domains),
         "untraced": sum(len(d["not_kept"]["untraced"]) for d in domains),
         "merge_errors": len(report["merge_errors"]),
@@ -1191,7 +1201,8 @@ def _md_sources(data: dict) -> list[str]:
     return parts
 
 
-_NOT_KEPT = (("verify", "dropped by Verify"), ("annotate", "dropped by the annotator"),
+_NOT_KEPT = (("verify", "dropped by Verify"), ("merge", "dropped by Merge"),
+             ("annotate", "dropped by the annotator"),
              ("bib", "dropped by the bib step"), ("build", "joined into another work by Build"))
 _MERGED_WORDS = "merged into a kept work (kept in that work's entry; the candidate has no entry of its own)"
 

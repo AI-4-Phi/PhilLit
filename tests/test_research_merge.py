@@ -154,12 +154,35 @@ def test_disagreements_record_every_value():
         {"domain": 3, "local": "smith2020free", "value": None}]}]
 
 
-def test_unrenderable_record_fails_merge_naming_it():
-    bad = rec("smith2020free", "Free {Will", n=2)
+@pytest.mark.parametrize("field", ["title", "journal", "abstract"])
+def test_an_unrenderable_record_is_a_recorded_drop(field):
+    """A record `bib_build.entry_text` refuses (a lone brace in any field,
+    PL-90) is dropped and named in `drops`; the review goes on without it."""
+    bad = rec("smith2020free", "Free Will", n=2, extra={"journal": "Mind"})
+    if field == "abstract":
+        bad["abstract"] = "A {lone brace"
+    else:
+        bad["fields"][field] = "Free {Will" if field == "title" else "Mind {and"
+    good = rec("jones2019luck", "Luck", "2019", "Jones, Ann")
+    works, slices = merged({1: vf(1, good), 2: vf(2, bad, rec("lee2021x", "X", n=2))})
+    assert [w["pick"]["local"] for w in works["works"]] == ["jones2019luck", "lee2021x"]
+    (drop,) = works["drops"]
+    assert (drop["domain"], drop["key"], drop["pointers"]) == (
+        2, "smith2020free", [{"file": "p-smith2020free", "record": 0}])
+    assert drop["reason"].startswith("cannot be rendered: unbalanced braces in " + field)
+    assert [r["key"] for r in slices[2]["records"]] == ["lee2021x"]
+
+
+def test_no_drops_is_an_empty_list():
+    works, _ = merged({1: vf(1, rec("jones2019luck", "Luck", "2019", "Jones, Ann"))})
+    assert works["drops"] == []
+
+
+def test_a_malformed_record_still_fails_merge_naming_it():
     with pytest.raises(rm.MergeError) as exc:
-        merged({1: vf(1, rec("jones2019luck", "Luck", "2019", "Jones, Ann")), 2: vf(2, bad)})
+        merged({1: vf(1, rec("jones2019luck", "Luck", "2019", "Jones, Ann")),
+                2: vf(2, {"key": "smith2020free", "fields": "not a dict"})})
     assert exc.value.n == 2 and exc.value.key == "smith2020free"
-    assert "domain 2" in str(exc.value) and "smith2020free" in str(exc.value)
 
 
 def test_one_content_id_for_two_different_works_fails_merge(monkeypatch):
@@ -522,7 +545,8 @@ def test_any_other_exception_is_crashed(workdir, monkeypatch):
 
 
 def test_a_merge_error_is_crashed_and_named(workdir):
-    _write(workdir, f"{R}/verified-1.json", vf(1, rec("smith2020free", "Free {Will")))
+    _write(workdir, f"{R}/verified-1.json",
+           vf(1, {"key": "smith2020free", "fields": "not a dict"}))
     ctx = _ctx(workdir)
     res = st.step_merge(ctx, 1)
     assert res["status"] == "crashed" and "smith2020free" in res["blocking"][0]
@@ -530,6 +554,18 @@ def test_a_merge_error_is_crashed_and_named(workdir):
     assert record["result"]["step_status"] == "crashed" and record["outputs"] == {}
     assert not st.merge_current(ctx)
     assert not (workdir / f"{R}/works.json").exists()
+
+
+def test_step_merge_counts_its_drops(workdir):
+    """PL-90: a record with a lone brace no longer blocks the review."""
+    _write(workdir, f"{R}/verified-1.json",
+           vf(1, rec("smith2020free", "Free {Will"), rec("jones2019luck", "Luck", "2019",
+                                                       "Jones, Ann")))
+    ctx = _ctx(workdir)
+    res = st.step_merge(ctx, 1)
+    assert res["status"] == "ok"
+    result = ctx.store.read_record("merge")["result"]
+    assert (result["works"], result["drops"]) == (1, 1)
 
 
 # ------------------------------------------------------------------- links

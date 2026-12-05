@@ -498,7 +498,8 @@ def test_candidates_not_kept_lists_each_stage_once_with_its_reason(tmp_path):
     assert nk["basis_changed"] == ["smith2019deep: no attested abstract"]
     assert data["domains"][1]["not_kept"]["annotate"] == [
         "smith2 (intermediate_files/json/s2_2_main.json record 1): off the domain's question"]
-    assert data["counts"]["not_kept"] == {"verify": 2, "annotate": 2, "bib": 1, "build": 1}
+    assert data["counts"]["not_kept"] == {"verify": 2, "merge": 0, "annotate": 2, "bib": 1,
+                                          "build": 1}
     assert data["counts"]["merged"] == 1
     assert data["domains"][0]["candidates"] == 15 and data["domains"][0]["sources"] == 12
     digest = sm.render_digest(data, "run-summary.md")
@@ -588,6 +589,30 @@ def test_shared_works_name_who_found_kept_and_dropped_each(tmp_path):
     assert "```\nDomain Machine testimony: off the domain's question\n```" in section
     assert ("1 work found by more than one domain (see Shared works)."
             in sm.render_digest(data, "x"))
+
+
+def test_a_record_merge_dropped_is_traced_to_merge(tmp_path):
+    """PL-90: a verified record Merge could not render is in works.json's
+    drops and no work; its candidate is dropped by Merge, not untraced."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    ptr = {"file": "intermediate_files/json/s2_1_main.json", "record": 11}
+    v = json.loads((ctx.workdir / RES / "verified-1.json").read_text(encoding="utf-8"))
+    v["records"].append({"key": "brace1", "pointers": [ptr], "fields": {}})
+    write_json(ctx, f"{RES}/verified-1.json", v)
+    works = json.loads((ctx.workdir / RES / "works.json").read_text(encoding="utf-8"))
+    works["drops"] = [{"domain": 1, "key": "brace1", "pointers": [ptr],
+                       "reason": "cannot be rendered: unbalanced braces in title: 'A {b'"}]
+    write_json(ctx, f"{RES}/works.json", works)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    rows = {r["key"]: r for r in data["domains"][0]["dispositions"] if r["key"]}
+    assert rows["brace1"]["disposition"] == "merge_drop"
+    assert data["domains"][0]["not_kept"]["merge"] == [
+        "brace1 (intermediate_files/json/s2_1_main.json record 11): cannot be rendered: "
+        "unbalanced braces in title: 'A {b'"]
+    assert data["counts"]["not_kept"]["merge"] == 1 and data["counts"]["untraced"] == 0
+    assert "1 dropped by Merge" in sm.render_digest(data, "x")
+    assert "Domain " in md and "dropped by Merge:" in md
 
 
 def test_a_work_one_domain_found_is_no_shared_work(tmp_path):
