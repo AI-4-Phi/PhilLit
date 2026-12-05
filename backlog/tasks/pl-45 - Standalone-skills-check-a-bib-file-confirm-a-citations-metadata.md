@@ -1,10 +1,10 @@
 ---
 id: PL-45
 title: 'Standalone skills: check a bib file, confirm a citation''s metadata'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-12-05T12:35:42Z'
+updated_date: '2026-12-05T13:23:38Z'
 labels:
   - agents
 dependencies:

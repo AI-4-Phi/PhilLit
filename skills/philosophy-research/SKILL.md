@@ -1,6 +1,6 @@
 ---
 name: philosophy-research
-description: Search philosophy literature across SEP, IEP, PhilPapers, Semantic Scholar, OpenAlex, CORE, arXiv, and NDPR. Supports paper discovery, citation traversal, content enrichment, and recommendations. Verifies citations via CrossRef. Use when searching for philosophy papers or encyclopedia entries, verifying that a citation exists, or collecting literature for a review.
+description: Search philosophy literature across SEP, IEP, PhilPapers, Semantic Scholar, OpenAlex, CORE, arXiv, and NDPR. Supports paper discovery, citation traversal, content enrichment, and recommendations through individual search scripts. Use for a single targeted search or lookup (one database, one encyclopedia entry, the works citing a paper). To check citations use verify-citation or check-bibliography; for a list of verified works on a question use find-literature.
 allowed-tools: Bash, Read, Write, Grep, WebFetch
 ---
 

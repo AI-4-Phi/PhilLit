@@ -1,10 +1,10 @@
 ---
 id: PL-50
 title: Agent prompt modernization for the current models
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-25T21:20:00Z'
-updated_date: '2026-12-05T12:35:11Z'
+updated_date: '2026-12-05T13:23:38Z'
 labels:
   - agents
   - test-run

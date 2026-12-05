@@ -1,10 +1,10 @@
 ---
 id: PL-61
 title: 'Standalone skill: find literature'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-30T14:56:00Z'
-updated_date: '2026-12-05T12:35:23Z'
+updated_date: '2026-12-05T13:23:38Z'
 labels:
   - agents
 dependencies:
