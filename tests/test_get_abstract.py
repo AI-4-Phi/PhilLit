@@ -1187,23 +1187,23 @@ class TestResolveAbstractIds:
     It takes no database id but the legacy s2_id."""
 
     def test_the_cached_payload_has_three_slots(self, monkeypatch):
+        # Through get_abstract's own bindings: a suite that re-imports
+        # search_cache would otherwise read another module object.
         import get_abstract
-        import search_cache
         monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
                             lambda **kw: ("Text.", "core"))
         get_abstract.resolve_abstract(doi="10.1/x")
-        key = search_cache.cache_key(
+        key = get_abstract.cache_key(
             "abstract", v=2, doi="10.1/x", s2_id=None, openalex_id=None, core_id=None,
             title=None, author=None, year=None, screened=False, core=False)
-        assert search_cache.get_cache(key) == ["Text.", "core", None]
+        assert get_abstract.get_cache(key) == ["Text.", "core", None]
 
     def test_an_old_two_slot_entry_is_not_read(self, monkeypatch):
         import get_abstract
-        import search_cache
-        old = search_cache.cache_key(
+        old = get_abstract.cache_key(
             "abstract", v=1, doi="10.1/y", s2_id=None, title=None, author=None,
             year=None, screened=False, core=False)
-        search_cache.put_cache(old, ["Stale.", "s2"])
+        get_abstract.put_cache(old, ["Stale.", "s2"])
         monkeypatch.setattr(get_abstract, "_resolve_abstract_live",
                             lambda **kw: ("Fresh.", "s2"))
         assert get_abstract.resolve_abstract(doi="10.1/y") == ("Fresh.", "s2")
