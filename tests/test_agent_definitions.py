@@ -199,8 +199,28 @@ def test_writer_prose_makes_the_source_check_required():
     # The support lines and the cuts travel in the report file the brief names.
     assert "your report's `support_lines`" in stage
     assert "`unsupported_cut`" in stage and "`narrowed`" in stage
-    checklist = _section(text, "## Quality Standards", "### Pitfalls to Avoid")
+    checklist = _section(text, "## Quality Standards", "## Notes")
     assert "**Source check**" in checklist
+
+
+def test_writer_collects_licensed_passages_before_drafting():
+    """PL-50: quote-first grounding. The writer copies each cited work's
+    licensed passages word for word before drafting and drafts only from
+    them; the Source Check stays as the second pass. Pin the REQUIRED stage,
+    its place before the Source Check, the in-context-only list, the
+    permission to cut, and the checklist row."""
+    text = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
+    stage = _section(text, "## Licensed Passages First (REQUIRED)", "## Source Check (REQUIRED)")
+    assert "before you draft" in stage.lower()
+    assert "word for word" in stage
+    assert "it goes into no file and adds no field to your report" in stage
+    assert "draft only claims those passages support" in stage
+    assert "correct behaviour, not a failure" in stage
+    assert "its support lines come from this list" in stage
+    checklist = _section(text, "## Quality Standards", "## Notes")
+    assert "**Passages first**" in checklist
+    report = _section(text, "## Your brief and your report", "## Process")
+    assert "against the files you wrote in this session" in report
 
 
 def test_fulltext_tier_reaches_every_prompt_that_must_act_on_it():
