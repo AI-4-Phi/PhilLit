@@ -628,7 +628,7 @@ def _other_kind(c: dict, rec: dict) -> bool:
     apart: an article cited, a book chapter found, or the reverse (a
     reprint)? Only when both types are known."""
     a, b = c["entry_type"], rec.get("bibtex_type")
-    if not a or not b or _near_year(rec, c):
+    if not a or not b or not (c["year"] and rec.get("year")) or _near_year(rec, c):
         return False
     return (a in _ARTICLE and b in _BOOKISH) or (a in _BOOKISH and b in _ARTICLE)
 

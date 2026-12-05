@@ -678,3 +678,14 @@ def test_an_exact_title_is_picked_before_a_subtitle_only_one():
     book = oa(title, 1996, authors=("Christine M. Korsgaard",))
     r = check(cite(title, "Korsgaard", "1996"), Fake(s2={title: [front]}, openalex={title: [book]}))
     assert r["verdict"] == "confirmed" and r["source"] == "openalex"
+
+
+def test_a_missing_year_never_makes_a_chapter_record_another_kind():
+    title = "Alternate Possibilities and Moral Responsibility"
+    chapter = cr(title, "2017", authors=(("Frankfurt", "Harry G."),), kind="incollection",
+                 container="Moral Responsibility")
+    c = cc.cited_from_entry({"entry_type": "article", "key": "k", "raw": "", "fields": {
+        "author": "Frankfurt, Harry G.", "title": title}})
+    r = check(c, Fake(search={title: chapter}), fallback=False)
+    assert r["verdict"] == "confirmed"
+    assert "year" in r["unchecked"]

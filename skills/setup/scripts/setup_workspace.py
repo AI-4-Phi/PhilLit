@@ -62,15 +62,16 @@ PHILLIT_RULES = {
         # (skills/literature-review/scripts/workdir.py, whose ALLOW_RULE must
         # equal this string).
         "Edit(~/.local/state/phillit/reviews/**)",
-        # find-literature's search folders (find_literature.py writes them
-        # from Python; the rule covers a file tool the session may use there).
+        # find-literature's search folders: the finder writes its candidates,
+        # slug file and report there with the Write tool.
         "Edit(literature-searches/**)",
         "Skill(phillit:literature-review)", "Skill(phillit:philosophy-research)",
         "Skill(phillit:verify-citation)", "Skill(phillit:check-bibliography)",
         "Skill(phillit:find-literature)",
-        # find-literature starts the finder itself. Claude Code accepts Agent(<type>)
-        # rules (it matches them against subagent_type); in the default mode
-        # the Agent tool needs no approval, so this one only matters where it does.
+        # find-literature starts the finder itself. Claude Code's rule validator
+        # accepts the Agent(<type>) form without a warning, and enforces deny
+        # rules of that form when an agent is spawned (2.1.337 binary); what
+        # an allow rule adds was not observed.
         "Agent(phillit:literature-finder)",
         # The review runs as this one workflow. A skill's allowed-tools cannot
         # grant it, because the skill's turn ends when the workflow starts.

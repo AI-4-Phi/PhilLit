@@ -30,4 +30,4 @@ Start with one line of counts per verdict. Then report `parse_errors` and `dupli
 - **skipped**: web pages, arXiv-only preprints, entries without a title, and entries that inherit fields through `crossref`; CrossRef cannot judge them.
 - A field in `unchecked` was missing on one side, or was a `@string` macro, which is not expanded. Do not call it right.
 
-Never edit the `.bib` file unless the user asks. If they do, change only the fields the report lists in `differs`, to the record's values.
+Never edit the `.bib` file unless the user asks. If they do, change only the fields the report lists in `differs`, to the record's values. In a PhilLit workspace a check runs after each edit of a `.bib` file and may report LaTeX escapes, BibLaTeX fields or missing fields: those are the review pipeline's rules for its own bibliographies, not errors in the user's file, so mention them only if the user asks.

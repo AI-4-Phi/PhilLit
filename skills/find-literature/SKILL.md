@@ -11,6 +11,7 @@ Run every script from the workspace root as `bash "$PHILLIT_ROOT/bin/phillit-run
 ## 1. Checks
 
 - If the current directory has no `.phillit/` marker, PhilLit has not been set up here. Offer to run `/phillit:setup` (a quick one-time step); if the user declines, continue.
+- Read `.claude/settings.json`. If its `permissions.allow` list lacks `Edit(literature-searches/**)`, the workspace was set up by an earlier PhilLit: offer `/phillit:setup` again, which adds the rule. Without it every file the finder writes asks for permission. If the user declines, continue.
 - Run `bash "$PHILLIT_ROOT/bin/phillit-run" skills/philosophy-research/scripts/check_setup.py --json`. If its `status` is `"error"`, tell the user that the search tools are not set up (run `/phillit:setup`, and set the API keys in `.env` or the environment) and stop.
 
 ## 2. Start the search

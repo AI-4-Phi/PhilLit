@@ -337,7 +337,9 @@ def results_md(meta: dict, report: dict, works: dict, verified: dict, groups: di
             f"{searched}.", ""]
     sections = (
         ("confirmed", "Confirmed by CrossRef",
-         "CrossRef's record agrees with the database record on title, first author and year."),
+         "CrossRef's record agrees with the database record on every axis both carry "
+         "(title, first author, year; a year one apart can be an online-first and a print "
+         "year, a book's later year a reissue)."),
         ("database_only", "Database record only",
          "Not confirmed by CrossRef, which had no matching record."),
         ("conflict", "CrossRef disagrees",
