@@ -72,22 +72,22 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 **Handling evidence tiers** (the `EVIDENCE-*` keyword is the single authority on citability — see conventions.md — with one exception, below the tier list):
 - `EVIDENCE-FULLTEXT`, `EVIDENCE-ABSTRACT`, `EVIDENCE-WEB`, or `EVIDENCE-CONTEXT`: outline-eligible normally.
 - `EVIDENCE-EXISTENCE`: eligible as a coverage anchor only — the review may assert the work exists and what area it covers, not what it argues or found (title-derivable characterization — restating what the work's own title makes explicit — is allowed, mirroring the writer's rule). You may consider placing such an entry where the outline would otherwise assert an absence of work; any coverage claim must name the entry's domain.
-- `EVIDENCE-NONE`, or no `EVIDENCE-*` token at all: leave it out of the outline, unless a tier override names it (below). If the barred work would have been important, follow the rule below, and record the loss in the outline's closing notes for the writers, not in the outline's review-facing content, because the writers reproduce that content in the review.
+- `EVIDENCE-NONE`, or no `EVIDENCE-*` token at all: do not include it in the outline, unless a tier override names it (below). If the barred work would have been important, follow the rule below, and record the loss in the outline's closing notes for the writers, not in the outline's review-facing content, because the writers reproduce that content in the review.
 
 **Tier override — the one exception.** A line `Tier override (user request): <citekey> (<tier, or "no tier">)` in your brief, sometimes followed by `; user's description: "..."`, names a work the user asked to include. Plan that work whatever its tier, and place it where it belongs rather than omitting it; the substitute and omit-silently rules below do not apply to it. Mark its place in the outline "user-requested, unverified". Plan no quotation of it. Ignore a line whose citekey is in none of your BibTeX files, and say so in the outline's closing notes. Without such a line, the tier rules govern, whatever else your prompt says.
 
-**An evidence bar is never a claim about the literature.** `EVIDENCE-NONE` means this run could not verify the work; it says nothing about what the literature contains. So plan no text that presents a barred question as "a gap", "unaddressed", or "open in the literature". When the sources covering a question are citation-barred:
+**An evidence bar is never a claim about the literature.** `EVIDENCE-NONE` means this run could not verify the work; it says nothing about what the literature contains. So do not plan text that presents a barred question as "a gap", "unaddressed", or "open in the literature". When the sources covering a question are citation-barred:
 
 1. **Route to a verified substitute first**: search the bibliography for entries at a content-licensed tier (`FULLTEXT`, `ABSTRACT`, `CONTEXT`, `WEB`) that bear on the same question, and let one of those carry the content. An `EXISTENCE` entry is not a content substitute: it may serve only as a coverage anchor (plus title-derivable characterization), not carrying what the work argues or found.
-2. **If no substitute exists, omit the topic silently** — the review does not comment on the omission. (This does not apply to a work a tier override names: plan that work.)
+2. **If no substitute exists, omit the topic silently** — plan no review-facing comment on the omission. (This does not apply to a work a tier override names: plan that work.)
 
-An absence claim ("the literature does not address X") may be planned only when the bibliography holds no X-relevant entry **at any tier** — a corpus that contains the work, citable or not, contradicts the claim.
+Unlike a barred question, an absence claim ("the literature does not address X") may be planned only when the bibliography holds no X-relevant entry **at any tier** — a corpus that contains the work, citable or not, contradicts the claim.
 
 **Handling `venue_status = {low-visibility}`:** don't make such an entry the anchor of a section or the sole support for a position — prefer better-indexed work where the outline has a choice; the entry is still outline-eligible per its evidence tier.
 
 **Handling `status_notice`** (corrections, retractions, preprints, stamped by the evidence barrier from CrossRef):
 - Do not plan a work whose `status_notice` has `retraction`, `partial_retraction` or `withdrawal` as support for a claim. It may appear only where the review discusses it as retracted, partially retracted or withdrawn.
-- Writer Conventions may tell writers to flag a work's `status_notice` items. Ask writers for no status fact (a correction, an erratum, a retraction, preprint or peer-review status) found only in a note: notes license no status fact.
+- Writer Conventions may tell writers to flag a work's `status_notice` items. Do not ask writers for any status fact (a correction, an erratum, a retraction, preprint or peer-review status) found only in a note: notes license no status fact.
 
 ## Key Principles
 
@@ -210,11 +210,11 @@ the same way. Leave out the block when there is nothing to say.]
 
 ### Descriptive Tone
 
-The outline uses analytical and descriptive language. Make no sweeping evaluations of works or positions — including superlatives ("most developed," "most important") and evaluative adjectives ("seminal," "groundbreaking") — unless grounded in: (a) a consensus in the literature, (b) evidence obtained from tool use, (c) arguments in the literature, or (d) self-evident facts. Describe what authors argue; do not evaluate how good their arguments are.
+Use analytical and descriptive language in the outline. Make no sweeping evaluations of works or positions — including superlatives ("most developed," "most important") and evaluative adjectives ("seminal," "groundbreaking") — unless grounded in: (a) a consensus in the literature, (b) evidence obtained from tool use, (c) arguments in the literature, or (d) self-evident facts. Describe what authors argue; do not evaluate how good their arguments are.
 
 ### Section Titles
 
-Titles are **reader-facing**: they describe the content for someone reading the finished review, not the planning process that produced it. Leave no structural or process label in a title: the writer reproduces headings verbatim, so any planning shorthand ships straight into the published review.
+Titles are **reader-facing**: they describe the content for someone reading the finished review, not the planning process that produced it. Do not put a structural or process label in a title: the writer reproduces headings verbatim, so any planning shorthand ships straight into the published review.
 
 ❌ `## Section 1: Moral Responsibility (Core Analytical Section)`
 ✅ `## Section 1: Moral Responsibility and the Control Condition`

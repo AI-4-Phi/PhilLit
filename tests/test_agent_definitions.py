@@ -207,20 +207,31 @@ def test_writer_collects_licensed_passages_before_drafting():
     """PL-50: quote-first grounding. The writer copies each cited work's
     licensed passages word for word before drafting and drafts only from
     them; the Source Check stays as the second pass. Pin the REQUIRED stage,
-    its place before the Source Check, the in-context-only list, the
-    permission to cut, and the checklist row."""
+    its place before the Source Check, the list written out in a message
+    (observable in transcripts) but in no file, the field's authority over
+    the list, the no-permission-to-quote rule, the permission to cut, and
+    the checklist row."""
     text = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
     stage = _section(text, "## Licensed Passages First (REQUIRED)", "## Source Check (REQUIRED)")
     assert "before you draft" in stage.lower()
-    assert "word for word" in stage
-    assert "it goes into no file and adds no field to your report" in stage
+    assert "character for character" in stage
+    assert "Write the list out in a message before your first Write of the section file" in stage
+    assert "It goes into no file and adds no field to your report" in stage
     assert "draft only claims those passages support" in stage
     assert "correct behaviour, not a failure" in stage
     assert "its support lines come from this list" in stage
+    # The field, not the list, is the authority.
+    assert "where the list and the field disagree, the field governs" in stage
+    # Copying a passage is not permission to quote it.
+    assert "gives no permission to quote it in the review" in stage
+    # The WEB drop rule applies before a note passage is copied.
+    assert "apply the web-span drop rule before you copy a passage" in stage
     checklist = _section(text, "## Quality Standards", "## Notes")
-    assert "**Passages first**" in checklist
+    assert "**Passages first** (REQUIRED)" in checklist
+    assert "**Author pronouns** (REQUIRED)" in checklist
     report = _section(text, "## Your brief and your report", "## Process")
-    assert "against the files you wrote in this session" in report
+    assert "check its counts and claims against the files you wrote" in report
+    assert "check support against the licensed inputs" in report
 
 
 def test_fulltext_tier_reaches_every_prompt_that_must_act_on_it():
