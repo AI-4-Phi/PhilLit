@@ -47,7 +47,8 @@ helper (`_pub_year`) serves ranking, retry, competition and audit; a
 CrossRef year from its `created` date is no publication year. Once identity
 holds, each field is `same`, `differs` (`{field, cited, record, source}`)
 or `unchecked` (missing on one side): title, first author, the author list
-(count and surnames, when the citation gives the whole list), year, venue
+(count and surnames, when the citation gives the whole list; only against a
+CrossRef record, since S2 and OpenAlex can list contributors), year, venue
 (journal, booktitle or publisher by entry type; `venue_key` compares
 journals; a publisher counts only when equal under `normalize_journal`,
 else it is `unchecked` with a note, since CrossRef runs places and imprints
@@ -395,6 +396,10 @@ def audit(c: dict, rec: dict, source: str, doi_doubt: str | None = None) -> dict
     rec_authors = rec.get("authors") or []
     if not c["authors"] or not rec_authors:
         unchecked.append("authors")
+    elif source != "crossref":
+        unchecked.append("authors")
+        notes.append(f"author list from {SOURCE_NAMES.get(source, source)}, not compared: "
+                     "these databases can list contributors who are not authors")
     elif not c["authors_complete"]:
         if len(c["authors"]) > 1 and (len(c["authors"]) > len(rec_authors) or not all(
                 bib_build._same_surname(_surname(a), _surname(b))

@@ -976,3 +976,15 @@ def test_the_skills_report_each_result_by_its_own_fields():
     assert "CrossRef's record" not in bib
     assert "first pass" in bib and "does not shrink" in bib
     assert "exists as described there" not in find
+
+
+def test_a_full_author_list_is_compared_only_against_crossref():
+    # Live: OpenAlex lists a commentator of Korsgaard's book as a co-author.
+    title = "The Sources of Normativity"
+    c = cc.cited_from_entry({"entry_type": "book", "key": "k", "raw": "", "fields": {
+        "author": "Korsgaard, Christine M.", "title": title, "year": "1996"}})
+    book = oa(title, 1996, authors=("Christine M. Korsgaard", "Onora O'Neill"))
+    r = check(c, Fake(openalex={title: [book]}))
+    assert r["verdict"] == "confirmed"
+    assert "authors" in r["unchecked"] and field(r, "authors") is None
+    assert any("author list from OpenAlex, not compared" in n for n in r["notes"])
