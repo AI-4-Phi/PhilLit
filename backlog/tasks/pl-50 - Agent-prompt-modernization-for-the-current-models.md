@@ -4,11 +4,13 @@ title: Agent prompt modernization for the current models
 status: To Do
 assignee: []
 created_date: '2026-11-25T21:20:00Z'
+updated_date: '2026-12-05T12:35:11Z'
 labels:
   - agents
   - test-run
 dependencies:
   - PL-13
+priority: high
 type: docs
 project: Accuracy
 ordinal: 1500

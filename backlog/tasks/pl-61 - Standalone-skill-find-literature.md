@@ -4,10 +4,12 @@ title: 'Standalone skill: find literature'
 status: To Do
 assignee: []
 created_date: '2026-11-30T14:56:00Z'
+updated_date: '2026-12-05T12:35:23Z'
 labels:
   - agents
 dependencies:
   - PL-43
+priority: high
 type: feature
 project: Delivery
 ordinal: 1300

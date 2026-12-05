@@ -1,12 +1,14 @@
 ---
 id: PL-75
 title: Review the criteria by which agents choose which found works to cite
-status: Later
+status: Needs Johannes
 assignee: []
 created_date: '2026-12-03T09:47:16Z'
+updated_date: '2026-12-05T12:38:51Z'
 labels:
   - agents
 dependencies: []
+priority: high
 type: decision
 project: Coverage
 ordinal: 5000

@@ -4,9 +4,11 @@ title: Configurable effort level for the literature finder
 status: To Do
 assignee: []
 created_date: '2026-12-03T09:47:16Z'
+updated_date: '2026-12-05T12:36:30Z'
 labels:
   - agents
 dependencies: []
+priority: high
 type: feature
 project: Coverage
 ordinal: 2200

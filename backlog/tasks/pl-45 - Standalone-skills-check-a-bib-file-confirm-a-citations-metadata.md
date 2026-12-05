@@ -4,11 +4,12 @@ title: 'Standalone skills: check a bib file, confirm a citation''s metadata'
 status: To Do
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-updated_date: '2026-11-30T14:56:00Z'
+updated_date: '2026-12-05T12:35:42Z'
 labels:
   - agents
 dependencies:
   - PL-13
+priority: medium
 type: feature
 project: Delivery
 ordinal: 1400

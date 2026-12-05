@@ -3,13 +3,15 @@ id: PL-73
 title: >-
   Review the review planner's instructions: how the topic is read and cut into
   domains
-status: To Do
+status: Needs Johannes
 assignee: []
 created_date: '2026-12-03T09:47:16Z'
+updated_date: '2026-12-05T12:39:08Z'
 labels:
   - agents
   - test-run
 dependencies: []
+priority: medium
 type: docs
 project: Coverage
 ordinal: 2300

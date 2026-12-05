@@ -1,11 +1,13 @@
 ---
 id: PL-76
 title: Verify books against Open Library
-status: To Do
+status: Later
 assignee: []
 created_date: '2026-12-03T12:27:52Z'
+updated_date: '2026-12-05T12:37:12Z'
 labels: []
 dependencies: []
+priority: high
 type: feature
 project: Coverage
 ordinal: 2500
