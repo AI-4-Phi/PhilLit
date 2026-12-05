@@ -1381,7 +1381,17 @@ def complete_unit(ctx, unit: str, attempt: str | None, *, state: dict | None = N
     a describe unit (``_complete_describe``), which charges its batch on
     every outcome and needs the run ``state`` (the caller's, under its
     lock). ``action``: the action the attempt belongs to; one without
-    ``protocol`` 2 (issued by the per-domain Research) is never adopted."""
+    ``protocol`` 2 (issued by the per-domain Research) is never adopted.
+
+    The inputs are hashed here, at completion, not at issue. That is sound
+    because no step runs while an attempt is out: the one worker per review
+    (an OS lock) returns without deciding while an ``agents`` action is
+    unsettled, and completes its units before ``decide`` can run a step
+    such as ``merge`` that rewrites a slice. So an input that differs from
+    the attempt's is a hand edit, outside the supported pipeline. (The
+    synthesis planner's shared-works digest is saved at issue for another
+    reason: the outline stays current only while the shared works its brief
+    listed are today's.)"""
     def reject(why: str) -> bool:
         ctx.store.journal("unit_rejected", unit=unit, attempt=attempt, reason=why)
         return False
