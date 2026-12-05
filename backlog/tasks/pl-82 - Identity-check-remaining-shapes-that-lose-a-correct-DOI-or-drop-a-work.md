@@ -4,7 +4,7 @@ title: 'Identity check: remaining shapes that lose a correct DOI or drop a work'
 status: To Do
 assignee: []
 created_date: '2026-12-04T02:20:17Z'
-updated_date: '2026-12-04T02:24:12Z'
+updated_date: '2026-12-05T04:21:36Z'
 labels: []
 dependencies: []
 type: bug
@@ -33,4 +33,10 @@ Dropped by Verify:
 
 <!-- SECTION:NOTES:BEGIN -->
 Still dropped as ambiguous after PL-81 (replay of run 8aee228e74da405c and the pl80 run): Song 'Structural epistemic remedy' (S2 gives 'Seung-Yong', CrossRef/OpenAlex 'Seunghyun'); Liveriero (two S2 records, one DOI: the same-source guard binds); Fleisher & Šešelja (a DOI-less 2020 preprint record vetoes the 2022 article).
+
+More shapes from the service's box run at 0.8.1 (review 499c641f26c944a5, 2026-12-05; the service keeps the stale dirs):
+- Middle initial in a braced family-only name (a miss in the PL-80 rule, confirmed here): bib_build.same_person_same_title('Timothy R. Levine', '{Timothy R. Levine}') is False, while '{Timothy Levine}' is True. The compound path rejects a one-letter extra word as an elided particle. levine2017mysteries (10.16935/ejss.2017.33.2.001) lost its DOI.
+- Title noise on the S2 side, CrossRef clean: kelp2018assertion '(epub ahead of print)' suffix; anderson2011democracy footnote digit 'Testimony1'; fricker1995critical 'Critical NoticeTelling and Trusting: ...' against CrossRef 'Critical Notice'.
+- A leading chapter number in a PhilPapers title: Harris '17 What do children learn from testimony?' (OpenAlex: Harris 2002, without the number).
+- Known: Radi, Bayruns García; no OpenAlex record: Hinchman, Potter, Rhee, Pozzi & Mazzarella; by design: Weiner's 'The assurance view of testimony' is credited to Schmitt in OpenAlex.
 <!-- SECTION:NOTES:END -->
