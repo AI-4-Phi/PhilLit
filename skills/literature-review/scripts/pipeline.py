@@ -552,11 +552,13 @@ NEXT_WAIT = 480.0
 NEXT_WAIT_ENV = "PHILLIT_NEXT_WAIT"
 NEXT_WAIT_RANGE = (30, 7200)
 # How hard the literature finders work: PHILLIT_FINDER_EFFORT, one of
-# FINDER_EFFORTS; unset or empty is the agent definition's own level (medium).
-# ``start`` stores it in ``launch`` and the finders' agents actions carry it.
+# FINDER_EFFORTS; unset or empty is FINDER_EFFORT_DEFAULT. ``start`` stores it
+# in ``launch``, every finder's agents action carries it (so the agent
+# definition's own effort never reaches a finder), and ``issue_units`` records
+# each level a finder was issued at in ``finder_efforts`` for the summary.
 FINDER_EFFORT_ENV = "PHILLIT_FINDER_EFFORT"
-FINDER_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-FINDER_EFFORT_DEFAULT = "medium"
+FINDER_EFFORTS = briefs.FINDER_EFFORTS
+FINDER_EFFORT_DEFAULT = briefs.FINDER_EFFORT_DEFAULT
 STEP_TIMEOUT_MARGIN = 80
 # The Bash tool's largest timeout: BASH_MAX_TIMEOUT_MS, else Claude Code's
 # standard 600 s. ``start`` refuses a wait whose timeout would exceed it. The
@@ -1143,6 +1145,11 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict | None:
         attempts[unit] = _int(attempts.get(unit)) + 1
         issued[unit] = max(_int(issued.get(unit)), 0) + 1
         out_attempts[unit] = f"{unit}-{issued[unit]}"
+        if spec.role == "finder":
+            used = state.get("finder_efforts")
+            used = used if isinstance(used, list) else []
+            effort = stored_finder_effort(state)
+            state["finder_efforts"] = used if effort in used else [*used, effort]
         if "broaden" in notes.get(unit, []) and unit not in broadened:
             broadened.append(unit)
             first_broaden.add(unit)

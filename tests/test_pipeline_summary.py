@@ -1420,3 +1420,19 @@ def test_summary_states_the_finder_effort_and_the_digest_only_when_not_medium(tm
     assert data["finder_effort"] == "high"
     assert "Literature finders ran at effort high." in md
     assert "Literature finders ran at effort high (see the full report)." in sm.render_digest(data, "x")
+
+
+def test_summary_finder_effort_reads_what_dispatch_used(tmp_path):
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    base = ctx.store.load_state()
+    # An invalid stored value is dispatched as medium, so it reads as medium.
+    ctx.store.save_state({**base, "launch": {"finder_effort": "ultra"}})
+    assert sm.compose_summary(ctx, outcome="ready", reason=None)[0]["finder_effort"] == "medium"
+    # The levels finders were issued at win over the last start's setting.
+    ctx.store.save_state({**base, "launch": {"finder_effort": "low"},
+                          "finder_efforts": ["medium", "high", "bogus"]})
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["finder_effort"] == "medium and high"
+    assert "Literature finders ran at effort medium and high." in md
+    assert "effort medium and high (see the full report)" in sm.render_digest(data, "x")

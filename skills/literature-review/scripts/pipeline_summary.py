@@ -475,10 +475,18 @@ def _describe_blocking_batches(ctx, state: dict) -> set[int] | None:
 
 
 def _finder_effort(state: dict) -> str:
-    """The effort level ``start`` stored for the finders (medium when none)."""
+    """The effort levels the finders were issued at (``finder_efforts``, in
+    issue order, joined with "and"). A state without that record (a review
+    started before it existed) falls back to the stored setting; any value
+    outside FINDER_EFFORTS reads as the default, as dispatch reads it."""
+    allowed = pipeline_briefs.FINDER_EFFORTS
+    used = state.get("finder_efforts")
+    used = [v for v in used if v in allowed] if isinstance(used, list) else []
+    if used:
+        return " and ".join(dict.fromkeys(used))
     launch = state.get("launch") if isinstance(state.get("launch"), dict) else {}
     value = launch.get("finder_effort")
-    return value if isinstance(value, str) and value else "medium"
+    return value if value in allowed else pipeline_briefs.FINDER_EFFORT_DEFAULT
 
 
 def _agents(ctx, state: dict) -> dict:

@@ -503,3 +503,9 @@ def validate_outline(data: object, markdown: str) -> list[str]:
             errors.append(f"section {i}: outline.json has heading "
                           f"{s['heading']!r}, the outline has {head!r}")
     return errors
+
+
+# The literature finders' effort levels (PHILLIT_FINDER_EFFORT, PL-72); here
+# because both pipeline.py (dispatch) and pipeline_summary.py (report) read them.
+FINDER_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+FINDER_EFFORT_DEFAULT = "medium"

@@ -973,8 +973,25 @@ def test_finder_entries_carry_the_stored_effort_and_other_roles_none(rv):
     for unit in ("find-1", "find-2"):
         finder(w, unit, a["attempts"][unit])
         assert pl.complete_unit(ctx, unit, a["attempts"][unit])
+    assert ctx.store.load_state()["finder_efforts"] == ["xhigh"]
     a = issue(ctx, ["annotate-1"])
     assert "effort" not in a["agents"][0]
+    assert ctx.store.load_state()["finder_efforts"] == ["xhigh"]
+
+
+def test_finder_efforts_records_each_level_a_finder_was_issued_at(rv):
+    # A continued review's start may change the setting: the summary must
+    # name every level a finder ran at, not only the last setting.
+    w, ws, run, ctx = rv
+    planned(ctx)
+    issue(ctx, ["find-1"])
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s["launch"] = {"finder_effort": "high"}
+        ctx.store.save_state(s)
+    a = issue(ctx, ["find-2"])
+    assert a["agents"][0]["effort"] == "high"
+    assert ctx.store.load_state()["finder_efforts"] == ["medium", "high"]
 
 
 def test_finder_entries_default_to_medium_without_a_stored_value(rv):
