@@ -1,10 +1,10 @@
 ---
 id: PL-74
 title: Tell users to name the domains and aspects they want reviewed in their prompt
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-03T09:47:16Z'
-updated_date: '2026-12-05T12:36:59Z'
+updated_date: '2026-12-05T12:47:36Z'
 labels: []
 dependencies: []
 priority: high
