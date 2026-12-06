@@ -631,7 +631,7 @@ def test_validate_outline_refuses_a_domain_no_section_lists():
     errors = pb.validate_outline(d, OUTLINE_MD, BIBS)
     assert len(errors) == 1
     assert "literature-domain-2.bib" in errors[0]
-    assert "list each in the bib_files of at least one section" in errors[0]
+    assert "list each in the `bib_files` of at least one section" in errors[0]
     # A domain whose bib holds no work is not demanded.
     assert pb.validate_outline(d, OUTLINE_MD, BIBS,
                                required_bibs={"literature-domain-1.bib"}) == []

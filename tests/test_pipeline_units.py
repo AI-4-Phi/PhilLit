@@ -264,6 +264,46 @@ def test_an_outline_naming_a_planner_view_in_bib_files_is_refused(rv):
                for unit, why in rejections(w) if unit == "outline")
 
 
+def test_a_refused_outlines_reason_reaches_the_retry_brief(rv):
+    """An outline that leaves a domain out is refused, and the retry brief
+    carries the refusal's reason as one line after the retry note."""
+    w, ws, run, ctx = rv
+    researched(ctx)
+    a = issue(ctx, ["outline"], "Outline")
+    synthesis_planner(w, a["attempts"]["outline"], domains=1)
+    assert not pl.complete_unit(ctx, "outline", a["attempts"]["outline"])
+    a2 = issue(ctx, ["outline"], "Outline", notes=[("outline", "retry")])
+    assert a2["attempts"] == {"outline": "outline-2"}
+    brief = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
+    line = next(x for x in brief.splitlines() if pb.RETRY_NOTE in x)
+    assert ("The pipeline's reason for refusing the earlier attempt: no section's "
+            "bib_files names literature-domain-2.bib") in line
+    # A retry of an attempt that was never refused carries the note alone.
+    issue(ctx, ["outline"], "Outline", notes=[("outline", "retry")])
+    brief = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
+    assert pb.RETRY_NOTE in brief and "reason for refusing" not in brief
+
+
+def test_the_refusal_note_is_one_bounded_line():
+    note = pb.refusal_note("bad heading '## A\nB'\t" + "x" * 2000)
+    assert "\n" not in note and "\t" not in note and "## A B'" in note
+    assert len(note) <= len(pb.REFUSAL_NOTE) + pb.REFUSAL_REASON_MAX and note.endswith("...")
+
+
+def test_an_outline_may_leave_out_a_domain_whose_bib_holds_no_work(rv):
+    """The completion wires required_bibs: an empty domain bib on disk is
+    not demanded, while its name stays a legal bib_files entry."""
+    w, ws, run, ctx = rv
+    researched(ctx)
+    a = issue(ctx, ["outline"], "Outline")
+    synthesis_planner(w, a["attempts"]["outline"], domains=1)
+    assert not pl.complete_unit(ctx, "outline", a["attempts"]["outline"])
+    # The same domain bib with no entry (written here, after the issue,
+    # because the brief needs current links).
+    write(w / "literature-domain-2.bib", "")
+    assert pl.complete_unit(ctx, "outline", a["attempts"]["outline"]), rejections(w)
+
+
 def test_the_section_view_is_rewritten_at_every_issue(rv):
     w, ws, run, ctx = rv
     steps = researched(ctx)

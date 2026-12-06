@@ -1178,6 +1178,10 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict | None:
         if spec.role == "synthesis-planner":
             state["outline_shared_sha256"] = {attempt: shared_digest(fields["shared_works"])}
         note = " ".join(NOTE_TEXT[k] for k in kinds if k in NOTE_TEXT)
+        if "retry" in kinds and issued[unit] > 1:
+            reason = _rejection_reason(ctx, unit, f"{unit}-{issued[unit] - 1}")
+            if reason:
+                note = f"{note} {briefs.refusal_note(reason)}"
         if spec.role == "assembler":
             fields["round_note"] = " ".join(x for x in (note, fields.get("round_note", "")) if x)
         else:
@@ -1195,6 +1199,26 @@ def issue_units(ctx, state: dict, decision: Decision) -> dict | None:
     return {"id": action_id, "kind": "agents", "phase": decision.phase, "protocol": PROTOCOL,
             "units": units, "attempts": {u: out_attempts[u] for u in units},
             "agents": agents, "settled": False}
+
+
+def _rejection_reason(ctx, unit: str, attempt: str) -> str | None:
+    """The reason of the last ``unit_rejected`` journal line of ``unit``'s
+    attempt ``attempt``; None when that attempt was not refused (it was
+    never completed) or the journal cannot be read."""
+    try:
+        lines = ctx.store.journal_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(e, dict) and e.get("event") == "unit_rejected"
+                and e.get("unit") == unit and e.get("attempt") == attempt
+                and isinstance(e.get("reason"), str) and e["reason"].strip()):
+            return e["reason"]
+    return None
 
 
 def _describe_needed(ctx) -> dict:

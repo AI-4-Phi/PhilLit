@@ -1599,3 +1599,41 @@ def test_positions_no_section_plans_are_reported(tmp_path):
     data, md = sm.compose_summary(ctx, outcome="blocked", reason="stopped early")
     assert data["positions_unplanned"] == []
     assert "Positions no section plans" not in md
+
+
+def test_a_position_is_planned_by_the_outline_markdown_and_a_same_work_partner(tmp_path):
+    """A section plans what the views give its writer by name: its works
+    and the citekeys in its part of the outline Markdown. A member counts
+    as planned when a same_work_group partner is planned, and an alias
+    member counts by its final key."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+
+    def pos(name, works):
+        return {"name": name, "summary": "s.", "works": works}
+    path = ctx.workdir / RES / "annotations-1.json"
+    ann = json.loads(path.read_text(encoding="utf-8"))
+    for w in ann["works"]:
+        if w["key"] == "smith1b":
+            w.update({"decision": "keep", "reason": "on topic"})
+    ann["positions"] = [pos("Alias group", ["smith1b"]), pos("Deference", ["lange1"])]
+    write_json(ctx, f"{RES}/annotations-1.json", ann)
+    path = ctx.workdir / RES / "annotations-2.json"
+    ann = json.loads(path.read_text(encoding="utf-8"))
+    ann["positions"] = [pos("Machine testimony", ["muller2"]), pos("Failed", ["wang2"]),
+                        pos("Epistemic", ["lange2"])]
+    write_json(ctx, f"{RES}/annotations-2.json", ann)
+    sm.locate(ctx, "literature-domain-2.bib").write_text(
+        "@article{lange2026epistemic, title={E}, year={2026},\n"
+        "  same_work_group = {lange2026deference, lange2026epistemic}}\n", encoding="utf-8")
+    write(ctx, "synthesis-outline.md",
+          "# Outline\n\n## Introduction\n\nWe start from muller2020trust.\n\n"
+          "## Trust in machines\n\nNotes.\n\n## Notes for Synthesis Writer\n\nwang2022failed\n")
+    write_json(ctx, f"{PIPE}/outline.json", {"sections": [
+        {"n": 1, "heading": "## Introduction", "bib_files": [], "works": []},
+        {"n": 2, "heading": "## Trust in machines", "bib_files": [],
+         "works": ["lange2026deference"]}]})
+    data, _md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["positions_unplanned"] == [
+        {"domain": 1, "position": "Alias group", "works": 1},
+        {"domain": 2, "position": "Failed", "works": 1}]

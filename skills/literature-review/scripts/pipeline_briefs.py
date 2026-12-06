@@ -47,6 +47,24 @@ OPTIONAL_FIELDS = {"attempt_note": "", "round_note": ""}
 RETRY_NOTE = ("An earlier attempt at this task ended without a valid report. "
               "Its files were set aside, so do the whole task again and write "
               "the report last.")
+# Added to RETRY_NOTE when the pipeline refused the earlier attempt's report
+# (a ``unit_rejected`` journal line): the reason, made one bounded line.
+REFUSAL_NOTE = "The pipeline's reason for refusing the earlier attempt: {reason}"
+REFUSAL_REASON_MAX = 600
+
+
+def refusal_note(reason: str) -> str:
+    """``REFUSAL_NOTE`` for ``reason``: control characters and line breaks
+    become spaces, runs of white space one space, and the text is cut at
+    ``REFUSAL_REASON_MAX`` characters. A reason is code-authored, but it may
+    quote a value an agent wrote (a heading, a bib name, an attempt id), so
+    it is always made one bounded line."""
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in reason).split())
+    if len(text) > REFUSAL_REASON_MAX:
+        text = text[:REFUSAL_REASON_MAX - 3].rstrip() + "..."
+    return REFUSAL_NOTE.format(reason=text)
+
+
 BROADEN_NOTE = ("An earlier round of this domain kept fewer than five works. The "
                 "pipeline keeps that round's candidates, slug file and report and "
                 "adds this round to them, so search more widely within the domain's "
@@ -528,8 +546,8 @@ def validate_outline(data: object, markdown: str, domain_bibs: set[str], *,
     missing = sorted((domain_bibs if required_bibs is None else required_bibs) - listed)
     if missing:
         errors.append(f"no section's bib_files names {', '.join(missing)}: list each in "
-                      "the bib_files of at least one section (every section whose "
-                      "positions or works it holds)")
+                      "the `bib_files` of at least one section (a section that treats "
+                      "its works or positions)")
     heads = [head for head, _lines in outline_blocks(markdown)]
     if not heads:
         return ["the outline has no '## ' section headings"]

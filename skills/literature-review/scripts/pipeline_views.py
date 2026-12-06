@@ -235,6 +235,22 @@ def section_works(section: dict, markdown: str, known_keys: set[str]) -> list[st
     return list(dict.fromkeys(found))
 
 
+def same_work_partners(path: Path) -> dict[str, set[str]]:
+    """``{key: the keys of its same_work_group, itself included}`` for each
+    entry of the bib at ``path`` that has the field; {} when the file
+    cannot be read."""
+    try:
+        b = _Bib(Path(path))
+    except (OSError, UnicodeDecodeError):
+        return {}
+    out: dict[str, set[str]] = {}
+    for key, _text, fields in b.entries:
+        group = {m.strip() for m in (fields.get("same_work_group") or "").split(",") if m.strip()}
+        if group:
+            out.setdefault(key, set()).update(group | {key})
+    return out
+
+
 def domain_bib_names(workdir: Path, domains) -> set[str]:
     """The names a section's ``bib_files`` may hold: the review's domain bibs
     on disk."""

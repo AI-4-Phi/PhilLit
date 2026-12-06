@@ -48,8 +48,9 @@ their bib keys shown under Build's survivor),
 the ``outline`` record's ``works_dropped`` (``{n, heading, keys}``: the
 keys of a section's ``works`` no domain bib held; absent in an older
 record), ``research/annotations-<n>.json`` ``positions`` (``{name, works}``,
-local keys; absent in an older shape) against ``outline.json``'s sections'
-``works``, the ``build`` record's ``key_remaps`` and ``key_refused``, the
+local keys; absent in an older shape) against the works each section names
+(``pipeline_views.section_works``, with the domain bibs' ``same_work_group``),
+the ``build`` record's ``key_remaps`` and ``key_refused``, the
 ``merge`` record's ``error``, the describe index
 (``research_describe.described``), ``state["describe_batches"]`` and
 ``state["describe_id_attempts"]``, and the find rounds'
@@ -955,24 +956,36 @@ def _domain(ctx, d: dict, res: dict, remaps: dict, refused: list) -> dict:
     return entry
 
 
-def _positions_unplanned(ctx, plan_domains: list[dict], res: dict,
-                         outline_dropped: list[dict]) -> list[dict]:
+def _positions_unplanned(ctx, plan_domains: list[dict], res: dict) -> list[dict]:
     """The position groups no section plans a work of: ``{domain, position,
     works}``, where ``works`` counts the group's members the domain kept and
     its bib holds (as ``research_bib._clean_groups`` counts them: a member
     already in an earlier group stays there), each by its final key
-    (``bib-<n>``'s ``final_keys`` and ``aliases``). A group none of whose
-    works is in the union of the sections' ``works`` in ``outline.json``,
-    after the keys no domain bib held (``outline_dropped``), is listed; a
-    group with no such member is left out, as KEY_POSITIONS leaves it out.
-    [] before an outline is accepted, and for annotations without
-    ``positions``. A report only: it blocks nothing."""
+    (``bib-<n>``'s ``final_keys`` and ``aliases``). A section plans the works
+    the views give its writer by name (``pipeline_views.section_works``: its
+    ``works`` a domain bib holds, plus the citekeys in its part of
+    ``synthesis-outline.md``); a member also counts as planned when a
+    ``same_work_group`` partner of it is planned. A group with no planned
+    member is listed; a group with no counted member is left out, as
+    KEY_POSITIONS leaves it out. [] before an outline is accepted, and for
+    annotations without ``positions``. A report only: it blocks nothing."""
     if _record(ctx, "outline") is None:
         return []
-    dropped = {k for x in outline_dropped for k in x["keys"]}
+    import pipeline_views  # noqa: PLC0415
+    bibs = {d["n"]: _result(ctx, f"bib-{d['n']}") or {} for d in plan_domains}
+    known = {w["key"] for w in res["works"] or []}
+    for bib in bibs.values():
+        for field in ("final_keys", "aliases"):
+            if isinstance(bib.get(field), dict):
+                known |= {k for k in bib[field].values() if isinstance(k, str)}
+    md = _read_text(locate(ctx, pipeline_views.OUTLINE_MD)) or ""
     planned = {k for s in _outline_sections(ctx)
-               for k in (s.get("works") if isinstance(s.get("works"), list) else [])
-               if isinstance(k, str)} - dropped
+               for k in pipeline_views.section_works(s, md, known)}
+    partners: dict[str, set[str]] = {}
+    for d in plan_domains:
+        for key, group in pipeline_views.same_work_partners(
+                locate(ctx, f"literature-domain-{d['n']}.bib")).items():
+            partners.setdefault(key, set()).update(group)
     out = []
     for d in plan_domains:
         n = d["n"]
@@ -981,7 +994,7 @@ def _positions_unplanned(ctx, plan_domains: list[dict], res: dict,
         if not isinstance(positions, list):
             continue
         kept = {k for k, w in (res["anns"].get(n) or {}).items() if w.get("decision") == "keep"}
-        bib = _result(ctx, f"bib-{n}") or {}
+        bib = bibs[n]
         finals = bib.get("final_keys") if isinstance(bib.get("final_keys"), dict) else None
         aliases = bib.get("aliases") if isinstance(bib.get("aliases"), dict) else {}
         placed: set[str] = set()
@@ -1001,7 +1014,8 @@ def _positions_unplanned(ctx, plan_domains: list[dict], res: dict,
                 if final:
                     placed.add(loc)
                     works.add(final)
-            if works and not works & planned:
+            reach = set(works).union(*(partners.get(k, set()) for k in works))
+            if works and not reach & planned:
                 out.append({"domain": n, "position": g["name"].strip(), "works": len(works)})
     return out
 
@@ -1029,7 +1043,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     text_drops, flag_raised = _bib_texts(ctx, plan_domains, remap_table)
     outline_dropped = [x for x in (_result(ctx, "outline") or {}).get("works_dropped") or []
                        if isinstance(x, dict) and isinstance(x.get("keys"), list)]
-    positions_unplanned = _positions_unplanned(ctx, plan_domains, res, outline_dropped)
+    positions_unplanned = _positions_unplanned(ctx, plan_domains, res)
 
     sections = []
     for s in _outline_sections(ctx):
