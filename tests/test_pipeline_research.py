@@ -276,9 +276,10 @@ def test_other_bib_text_under_unchanged_keys_and_ratings_stales_no_outline(rv):
     rec = ctx.store.read_record("bib-1")
     ctx.store.write_record("bib-1", inputs=rec["inputs"],
                            outputs=ps.manifest(w, list(rec["outputs"])), result=rec["result"])
+    links_before = steps.calls.count("links")
     units = _settle_and_run(ctx, run, steps)
     assert "outline" not in units and not any(u.startswith("write-") for u in units)
-    assert "links" in steps.calls
+    assert steps.calls.count("links") > links_before
 
 
 # --------------------------------------------------- describe kill windows
