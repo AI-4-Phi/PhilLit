@@ -40,8 +40,11 @@ and its ``records`` with outcome ``conflict`` (``key``, ``raw``, ``detail``),
 ``research/works.json`` (Merge: ``drops`` (``{domain, key, reason}``),
 ``works`` with ``members``, ``outcome``,
 ``detail``, ``raw``, ``disagreements`` and what ``research_describe.content_id``
-reads, which the summary recomputes), the ``bib-<n>`` records' ``final_keys``, ``aliases`` and
-``drops``, the ``build`` record's ``key_remaps`` and ``key_refused``, the
+reads, which the summary recomputes), the ``bib-<n>`` records' ``final_keys``, ``aliases``,
+``drops``, ``text_drops`` (the annotator's comments, position members and
+relation lines the bib step left out) and ``flag_raised`` (the keys the
+citation flag raised to High; both absent in an older review's records),
+the ``build`` record's ``key_remaps`` and ``key_refused``, the
 ``merge`` record's ``error``, the describe index
 (``research_describe.described``), ``state["describe_batches"]`` and
 ``state["describe_id_attempts"]``, and the find rounds'
@@ -580,10 +583,10 @@ def _research(ctx, domains: list[dict], state: dict) -> dict:
     while ``works.json`` is missing or unreadable), who holds each member,
     every domain's annotations by local key, and the names. ``per_domain``:
     the review was researched by the per-domain protocol (no ``works.json``,
-    no ``merge`` record, a state without today's ``research_version``, and a
+    no ``merge`` record, a state with no ``research_version``, and a
     ``bib-<n>`` record: a review whose Deliver began before the upgrade,
-    which ``pipeline_steps.retire_pre_merge_units`` leaves alone)."""
-    from pipeline_steps import RESEARCH_VERSION  # noqa: PLC0415
+    which ``pipeline_steps.retire_pre_merge_units`` leaves alone). A later
+    protocol's review always has a version, whichever one it is."""
     data = _read_json(locate(ctx, WORKS_PATH))
     works = [w for w in (data.get("works") if isinstance(data, dict) else None) or []
              if isinstance(w, dict) and isinstance(w.get("key"), str)] \
@@ -603,7 +606,7 @@ def _research(ctx, domains: list[dict], state: dict) -> dict:
             anns[d["n"]] = {w["key"]: w for w in ann["works"]
                             if isinstance(w, dict) and isinstance(w.get("key"), str)}
     per_domain = (works is None and _record(ctx, "merge") is None
-                  and state.get("research_version") != RESEARCH_VERSION
+                  and state.get("research_version") is None
                   and any(_record(ctx, f"bib-{d['n']}") is not None for d in domains))
     return {"works": works, "of_member": of_member, "merge_drops": merge_drops,
             "anns": anns, "per_domain": per_domain,
@@ -704,20 +707,39 @@ def _row_text(row: dict) -> str:
 _BUILD_WORDS = {"build_remap": "was joined into", "build_refused": "was kept under the key"}
 
 
-def _not_kept(rows: list[dict], bib: dict | None) -> dict:
+def _not_kept(rows: list[dict]) -> dict:
     """Domain n's candidates not kept, by disposition, each with its reason:
     Verify's drops, the annotator's (a domain drop), the bib step's, the
-    works Build joined into another; the candidates merged into a kept work;
-    and the kept works whose note basis changed (``basis_changed``)."""
+    works Build joined into another; and the candidates merged into a kept
+    work."""
     def pick(*names):
         return [_row_text(r) for r in rows if r["disposition"] in names]
-    basis = [f"{x.get('key')}: {x.get('reason')}" for x in (bib or {}).get("basis_changed") or []
-             if isinstance(x, dict)]
     return {"verify": pick("verify_drop"), "merge": pick("merge_drop"),
             "annotate": pick("domain_drop"),
             "bib": pick("bib_drop"), "build": pick("build_remap"),
-            "merged": pick("merged"), "untraced": pick("untraced"),
-            "basis_changed": basis}
+            "merged": pick("merged"), "untraced": pick("untraced")}
+
+
+def _bib_texts(ctx, domains: list[dict]) -> tuple[list[dict], list[str]]:
+    """(the annotator's text the bib step left out, the keys the citation
+    flag raised to High), from the ``bib-<n>`` records' ``text_drops`` and
+    ``flag_raised`` (absent in an older review's records), in domain order.
+    A shared work's drop is in every keeping domain's record: each is listed
+    once."""
+    drops: list[dict] = []
+    seen: set[str] = set()
+    raised: list[str] = []
+    for d in domains:
+        bib = _result(ctx, f"bib-{d['n']}") or {}
+        for x in bib.get("text_drops") or []:
+            sig = json.dumps(x, sort_keys=True)
+            if isinstance(x, dict) and sig not in seen:
+                seen.add(sig)
+                drops.append(x)
+        for k in bib.get("flag_raised") or []:
+            if isinstance(k, str) and k not in raised:
+                raised.append(k)
+    return drops, raised
 
 
 def _not_confirmed(ctx, n: int, bib: dict | None, res: dict) -> list[dict]:
@@ -907,7 +929,7 @@ def _domain(ctx, d: dict, res: dict, remaps: dict, refused: list) -> dict:
              "candidates": rep.get("sources") if rep else None,
              "sources": bib.get("entries") if accepted else None,
              "source_issues": issues if rep else [], "notable_gaps": None,
-             "dispositions": rows, "not_kept": _not_kept(rows, bib),
+             "dispositions": rows, "not_kept": _not_kept(rows),
              "not_confirmed": _not_confirmed(ctx, n, bib, res)}
     if accepted and not entry["source_issues"]:
         entry["notable_gaps"] = _notable_gaps(ctx, n)
@@ -934,6 +956,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     remap_table = {r[0]: r[1] for r in remaps if len(r) == 2}
     refused = [list(r) for r in (build or {}).get("key_refused") or []]
     domains = [_domain(ctx, d, res, remap_table, refused) for d in plan_domains]
+    text_drops, flag_raised = _bib_texts(ctx, plan_domains)
 
     sections = []
     for s in _outline_sections(ctx):
@@ -983,6 +1006,8 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "shared_works": _shared_works(res),
         "merge_disagreements": _disagreements(res),
         "not_described": _not_described(ctx, state, res),
+        "text_drops": text_drops,
+        "flag_raised": flag_raised,
         "build_joined": _build_joined(res, remap_table),
         "key_refusals": [list(r) for r in refused],
         "sections": sections,
@@ -1038,7 +1063,8 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "not_described": {k: len(v) for k, v in report["not_described"].items()},
         "build_joined": len(report["build_joined"]),
         "key_refusals": len(report["key_refusals"]),
-        "basis_changed": sum(len(d["not_kept"]["basis_changed"]) for d in domains),
+        "text_drops": len(text_drops),
+        "flag_raised": len(flag_raised),
         "not_confirmed": sum(len(d["not_confirmed"]) for d in domains),
         "sections": len(sections),
         "sections_source_checked": sum(1 for s in sections if s["source_checked"]),
@@ -1257,10 +1283,6 @@ def _md_not_kept(data: dict) -> list[str]:
             parts.append(f"Domain {d['name']}, candidates no record accounts for (a broken "
                          "record: report it):")
             parts.extend(_fence(x) for x in nk["untraced"])
-        if nk["basis_changed"]:
-            parts.append(f"Domain {d['name']}, kept works whose note was not written from "
-                         "the attested abstract:")
-            parts.extend(_fence(x) for x in nk["basis_changed"])
     return parts
 
 
@@ -1327,6 +1349,36 @@ def _md_not_described(data: dict) -> list[str]:
                 rows.append(f"{x['key']} ({x['work']}), kept by {_domain_list(x['domains'])}{tail}")
             parts.append(_fence("\n".join(rows)))
     return parts
+
+
+def _text_drop_line(x: dict, names: dict) -> str:
+    where = f"Domain {names.get(x.get('domain'), x.get('domain'))}"
+    named = ", ".join(str(k) for k in x.get("named") or [])
+    if x.get("kind") == "comment":
+        what = f"comment on {x.get('key')}" + (f" (it names {named})" if named else "")
+    elif x.get("kind") == "member":
+        what = f"member {named} of position '{x.get('position')}'"
+    else:
+        what = f"relation line of position '{x.get('position')}'" \
+            + (f" (it names {named})" if named else "")
+    return f"{where}, {what}: {x.get('reason')}"
+
+
+def _md_text_drops(data: dict) -> list[str]:
+    if not data["text_drops"]:
+        return []
+    names = {d["n"]: d["name"] for d in data["domains"]}
+    return [("The bib step left out these comments, position members and relation lines "
+             "the annotator wrote, each for the reason given:"),
+            *(_fence(_text_drop_line(x, names)) for x in data["text_drops"])]
+
+
+def _md_flag_raised(data: dict) -> list[str]:
+    if not data["flag_raised"]:
+        return []
+    return [("Kept works raised to High because their citation count is high for their "
+             "age (the annotator had rated them lower):"),
+            _fence("\n".join(data["flag_raised"]))]
 
 
 def _md_build_joined(data: dict) -> list[str]:
@@ -1529,6 +1581,8 @@ def render_markdown(data: dict) -> str:
                       ("Source issues during literature search", _md_sources),
                       ("Candidates not kept", _md_not_kept),
                       ("Not described", _md_not_described),
+                      ("Annotator text left out", _md_text_drops),
+                      ("Raised to High by citation count", _md_flag_raised),
                       ("Not confirmed by CrossRef", _md_not_confirmed),
                       ("Sections", _md_sections), ("Build", _md_build),
                       ("Build joined works Merge kept apart", _md_build_joined),
@@ -1684,9 +1738,12 @@ def render_digest(data: dict, summary_rel: str) -> str:
     if c["not_confirmed"]:
         lines.append(f"{_n(c['not_confirmed'], 'kept work')} not confirmed by CrossRef "
                      "(see Not confirmed by CrossRef).")
-    if c["basis_changed"]:
-        lines.append(f"{_n(c['basis_changed'], 'kept work')} with a note not written from the "
-                     "attested abstract (see Candidates not kept).")
+    if c["text_drops"]:
+        lines.append(f"{_n(c['text_drops'], 'comment or position line', 'comments or position lines')} "
+                     "of the annotator left out (see Annotator text left out).")
+    if c["flag_raised"]:
+        lines.append(f"{_n(c['flag_raised'], 'work')} raised to High by citation count "
+                     "(see Raised to High by citation count).")
     cut = sum(len(s["unsupported_cut"]) for s in data["sections"])
     narrowed = sum(len(s["narrowed"]) for s in data["sections"])
     if cut or narrowed:

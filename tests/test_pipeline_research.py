@@ -518,7 +518,8 @@ def _per_domain_review(ctx):
     return w
 
 
-RETIRED = {"annotate-1", "annotate-2", "bib-1", "bib-2", "bib", "gaps", "barrier", "outline",
+RETIRED = {"annotate-1", "annotate-2", "describe-1", "bib-1", "bib-2", "bib", "links", "gaps",
+           "barrier", "outline",
            "write-1", "write-2", "refs", "check", "assemble-1"}
 
 
@@ -543,7 +544,7 @@ def test_retirement_interrupted_midway_completes(rv, monkeypatch):
     dropped = st.retire_pre_merge_units(ctx)
     assert set(dropped) == RETIRED - set(calls[:2])
     s = state(w)
-    assert s["research_version"] == 2 and "retiring" not in s
+    assert s["research_version"] == st.RESEARCH_VERSION and "retiring" not in s
     assert not any(ps.Store(w).read_record(u) for u in RETIRED)
     assert st.retire_pre_merge_units(ctx) is None          # once
 
@@ -554,7 +555,7 @@ def test_a_leftover_retiring_flag_is_popped_after_the_version(rv):
         s = ctx.store.load_state()
         s["retiring"] = True
         ctx.store.save_state(s)
-    assert s["research_version"] == 2
+    assert s["research_version"] == st.RESEARCH_VERSION
     pl.init_run(w, ws, NAME)
     assert "retiring" not in state(w)
 
@@ -566,7 +567,7 @@ def test_part1_review_resumes_from_merge_with_broaden_history(rv):
     steps = FakeSteps()
     pl.run_worker(fake_ctx(w, ws), run2, steps=steps.table())
     s = state(w)
-    assert s["research_version"] == 2
+    assert s["research_version"] == st.RESEARCH_VERSION
     assert s["action"]["units"] == ["annotate-1", "annotate-2"] and s["phase"] == "Research"
     assert s["broadened"] == ["find-2"] and s["attempts"]["find-2"] == 2
     assert s["attempts"]["annotate-1"] == 1                   # issued afresh after the reset
@@ -619,7 +620,7 @@ def test_an_unsettled_v1_action_defers_retirement_until_it_settles(rv):
         ctx.store.save_state(s)
     pl.run_worker(fake_ctx(w, w.parent.parent), run, steps=FakeSteps().table())
     s = state(w)
-    assert s["research_version"] == 2
+    assert s["research_version"] == st.RESEARCH_VERSION
     assert [e for e in journal(w) if e["event"] == "pre_merge_units_retired"]
     rec = ps.Store(w).read_record("annotate-1")
     assert rec is None or rec["result"].get("attempt") != "a1-old"
@@ -688,6 +689,160 @@ def test_deliver_started_resumes_without_works_links_or_ids(rv):
     assert "research_version" not in s
     kept = sorted(p.name for p in (w / PIPE / "records").glob("*.json"))
     assert set(records) <= set(kept)
+
+
+
+# ------------------------------------------------- Research v2 -> v3
+
+
+def _drive(w, ws, run, steps, until=lambda s: bool(s.get("ready_to_publish")), rounds=14):
+    """Run the worker and the default agents until ``until(state)``."""
+    agents = default_agents()
+    for _ in range(rounds):
+        pl.run_worker(fake_ctx(w, ws), run, steps=steps.table())
+        s = state(w)
+        if until(s) or s.get("done"):
+            return s
+        for unit in s["action"]["units"]:
+            agents[unit.split("-")[0]](w, unit, s["action"]["attempts"][unit])
+        with ps.Store(w).state_lock():
+            s = state(w)
+            s["action"]["settled"] = True
+            ps.Store(w).save_state(s)
+    return state(w)
+
+
+def _as_v2(ctx):
+    """The review as Research v2 left it: version 2, Verify's and Merge's
+    records of their older versions, Describe's batch state."""
+    store = ctx.store
+    for unit in ("verify-1", "verify-2", "merge"):
+        rec = store.read_record(unit)
+        if rec is not None:
+            key = "merge_version" if unit == "merge" else "verify_version"
+            store.write_record(unit, inputs=rec["inputs"], outputs=rec["outputs"],
+                               result={**rec["result"], key: rec["result"][key] - 1})
+    with store.state_lock():
+        s = store.load_state()
+        s["research_version"] = 2
+        s.setdefault("describe_batches", {}).setdefault(
+            "9", {"ids": ["x" * 64], "manifest_sha256": "f" * 64, "attempts": 1,
+                  "report_failures": 0})
+        s["describe_id_attempts"] = {"x" * 64: 1}
+        if isinstance(s.get("action"), dict):
+            s["action"]["settled"] = True
+        store.save_state(s)
+
+
+V2_RETIRED_STATE = ("describe_batches", "describe_id_attempts", "fix_round", "step_counts")
+
+
+@pytest.mark.parametrize("stage", ["annotation", "outline", "build"])
+def test_a_v2_review_reruns_research_from_verify_and_merge(rv, stage):
+    """A review researched by Research v2 and stopped at annotation, after the
+    outline or after Build: its annotate, describe, bib, links and later
+    records and Describe's batch state go; Verify and Merge are stale by
+    their own versions; driven on, it reaches published."""
+    w, ws, _run, ctx = rv
+    steps = FakeSteps()
+    if stage == "annotation":
+        planned(ctx)
+        found(ctx)
+        steps.table()["verify"](ctx, {"n_domains": 2})
+        steps.table()["merge"](ctx, {"n_domains": 2})
+        annotated(ctx)
+    else:
+        researched(ctx, steps=steps)
+        if stage == "outline":
+            outlined(ctx)
+        else:
+            written(ctx)
+            steps.table()["build"](ctx, {"title": "T"})
+            for unit in ("gaps", "barrier", "refs", "check", "assemble-1"):
+                ctx.store.write_record(unit, inputs={}, outputs={}, result={"step_status": "ok"})
+            with ctx.store.state_lock():
+                s = ctx.store.load_state()
+                s["flags"] = {"build_done": True}
+                s.update(fix_round=1, step_counts={"refs": 1}, phase="Check")
+                ctx.store.save_state(s)
+    _as_v2(ctx)
+    before = {p.stem for p in (w / PIPE / "records").glob("*.json")}
+    dropped = set(st.retire_pre_merge_units(ctx))
+    assert dropped == {u for u in before if u.split("-")[0] in (
+        "annotate", "describe", "bib", "links", "gaps", "barrier", "overrides", "outline",
+        "write", "refs", "check", "assemble")}
+    assert {"annotate-1", "annotate-2"} <= dropped
+    if stage != "annotation":
+        assert {"describe-1", "links", "bib-1", "bib-2"} <= dropped
+    s = state(w)
+    assert s["research_version"] == st.RESEARCH_VERSION == 3 and s["phase"] == "Research"
+    assert not any(k in s for k in V2_RETIRED_STATE)
+    assert not s.get("flags", {}).get("build_done")
+    for unit in ("plan", "find-1", "find-2", "verify-1", "verify-2", "merge"):
+        assert ps.Store(w).read_record(unit) is not None, unit
+    assert st.retire_pre_merge_units(ctx) is None                   # once
+    run2 = pl.init_run(w, ws, NAME)
+    s = _drive(w, ws, run2, steps)
+    assert s.get("ready_to_publish") is True, s.get("done")
+    assert steps.calls.count("verify") >= 1 and "merge" in steps.calls
+    assert st.verify_current(ctx, 1) and st.merge_current(ctx, 2)
+    [e] = [e for e in journal(w) if e["event"] == "pre_merge_units_retired"]
+    assert set(e["dropped"]) == dropped
+
+
+def test_a_v2_review_past_deliver_finishes_on_its_old_files(rv):
+    """A v2 review whose Deliver had begun (its split flag): nothing is
+    retired, and it reaches the publish point on its records."""
+    w, ws, run, ctx = rv
+    steps = FakeSteps()
+    s = _drive(w, ws, run, steps, until=lambda s: bool(s.get("flags", {}).get("split_done")))
+    assert s["flags"].get("split_done")                             # Deliver has begun
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s["research_version"] = 2
+        s.pop("ready_to_publish", None)
+        s["flags"].pop("rendered_done", None)
+        ctx.store.save_state(s)
+    records = sorted(p.name for p in (w / PIPE / "records").glob("*.json"))
+    assert st.retire_pre_merge_units(ctx) is None
+    run2 = pl.init_run(w, ws, NAME)
+    s = _drive(w, ws, run2, steps)
+    assert "done" not in s and s["ready_to_publish"] is True
+    assert s["research_version"] == 2
+    assert set(records) <= {p.name for p in (w / PIPE / "records").glob("*.json")}
+    assert not [e for e in journal(w) if e["event"] == "pre_merge_units_retired"]
+
+
+def test_a_late_report_of_a_v2_annotate_attempt_is_not_adopted(rv):
+    """A v2 annotate action still out at the upgrade: retirement waits for it
+    to settle, then drops the action, so its report is never adopted."""
+    w, ws, run, ctx = rv
+    planned(ctx)
+    found(ctx)
+    FakeSteps().table()["verify"](ctx, {"n_domains": 2})
+    FakeSteps().table()["merge"](ctx, {"n_domains": 2})
+    a = issue(ctx, ["annotate-1", "annotate-2"])
+    _as_v2(ctx)
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s["action"]["settled"] = False
+        s["owner"] = run
+        ctx.store.save_state(s)
+    assert st.retire_pre_merge_units(ctx) is None                   # its agents are out
+    for unit in ("annotate-1", "annotate-2"):
+        annotator(w, unit, a["attempts"][unit])                     # the late reports
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s["action"]["settled"] = True
+        ctx.store.save_state(s)
+    pl.run_worker(fake_ctx(w, ws), run, steps=FakeSteps().table())
+    s = state(w)
+    assert s["research_version"] == st.RESEARCH_VERSION
+    for unit in ("annotate-1", "annotate-2"):
+        rec = ps.Store(w).read_record(unit)
+        assert rec is None or rec["result"].get("attempt") != a["attempts"][unit]
+    assert not [e for e in journal(w) if e["event"] == "unit_complete"
+                and e.get("attempt") in a["attempts"].values()]
 
 
 # ------------------------------------------------- the planner's brief

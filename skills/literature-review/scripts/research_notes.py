@@ -1,6 +1,7 @@
-"""Per-domain research notes: the `@comment` blocks researchers write at the
-head of each domain bib, turned into the `research-notes-<project>.md`
-deliverable.
+"""Per-domain research notes: the `@comment` blocks at the head of each
+domain bib, turned into the `research-notes-<project>.md` deliverable. The
+KEY_POSITIONS section lists each position's works by citation key;
+`split_delivery` delivers its key tokens before `render`.
 
 DECIDED, do not reopen: a LABEL is any ALL-CAPS `LABEL:` at the start of a
 line - alone on its line or followed by text, in the header block or the
@@ -249,10 +250,10 @@ def _withheld_line(e: UnknownLabel) -> str:
 
 def render(domains: list[DomainNotes], defs: dict[str, str], project: str) -> str:
     out = [f"# Research notes: {project}", "",
-           "Per-domain analysis the domain researchers recorded while searching: "
-           "the overview, the key positions, what was looked for and not found, "
-           "and their guidance for the synthesis. Each work's own reading notes "
-           "are in the annotated bibliography.", ""]
+           "Per-domain analysis recorded during the research: the overview, the "
+           "key positions with their works (by citation key, where listed), what "
+           "was looked for and not found, and guidance for the synthesis. Each "
+           "work's own reading notes are in the annotated bibliography.", ""]
     if not domains:
         out.append("No per-domain research notes were recorded.")
         return "\n".join(out) + "\n"

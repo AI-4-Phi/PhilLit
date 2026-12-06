@@ -278,6 +278,17 @@ def build_research(ctx):
     return {"smith": smith}
 
 
+# The bib step's text drops (research_bib.BuildResult.text_drops): a shared
+# work's comment drop is in every keeping domain's record.
+SHARED_DROP = {"domain": 1, "kind": "comment", "key": "smith2019deep",
+               "named": ["nobody1"], "reason": "names a work the domain did not keep"}
+MEMBER_DROP = {"domain": 1, "kind": "member", "position": "Trust as reliance",
+               "named": ["k1"], "reason": "not a kept work of the domain"}
+RELATION_DROP = {"domain": 2, "kind": "relation", "position": "Machine `testimony`",
+                 "named": ["[sic]"], "reason": "holds a bracket that is not a key of the "
+                                               "domain's works"}
+
+
 def build_rich(ctx, *, delivered=True):
     """A review folder after Deliver with something to report in every
     section of the summary."""
@@ -367,14 +378,15 @@ def build_rich(ctx, *, delivered=True):
     record(ctx, "bib-1", {"step_status": "ok", "entries": 12, "drops": drops_1,
                           "final_keys": {"smith1": "smith2019deep", "lange1": "lange2026deference"},
                           "aliases": {"smith1b": "smith2019deep"},
-                          "basis_changed": [{"key": "smith2019deep",
-                                             "reason": "no attested abstract"}]})
+                          "text_drops": [SHARED_DROP, MEMBER_DROP],
+                          "flag_raised": ["smith2019deep"]})
     record(ctx, "bib-2", {"step_status": "ok", "entries": 4,
                           "drops": [{"key": "smith2", "pointers": [ptr(2, 1)], "stage": "annotate",
                                      "reason": "off the domain's question"}],
                           "final_keys": {"lange2": "lange2026epistemic",
                                          "muller2": "muller2020trust", "wang2": "wang2022failed"},
-                          "aliases": {}, "basis_changed": []})
+                          "aliases": {}, "text_drops": [SHARED_DROP, RELATION_DROP],
+                          "flag_raised": ["muller2020trust"]})
     # an earlier find round of domain 1 (the broaden's copy) adds its issue
     write_json(ctx, f"{RES}/find-1.r1.report.json", {"source_issues": ["CORE:  no API key set"]})
     record(ctx, "write-1", {})
@@ -502,7 +514,6 @@ def test_candidates_not_kept_lists_each_stage_once_with_its_reason(tmp_path):
     assert nk["build"] == [
         "lange1 (intermediate_files/json/s2_1_main.json record 9): lange2026deference was "
         "joined into lange2026epistemic"]
-    assert nk["basis_changed"] == ["smith2019deep: no attested abstract"]
     assert data["domains"][1]["not_kept"]["annotate"] == [
         "smith2 (intermediate_files/json/s2_2_main.json record 1): off the domain's question"]
     assert data["counts"]["not_kept"] == {"verify": 2, "merge": 0, "annotate": 2, "bib": 1,
@@ -514,8 +525,6 @@ def test_candidates_not_kept_lists_each_stage_once_with_its_reason(tmp_path):
             "1 dropped by the bib step, 1 joined into another work by Build "
             "(see Candidates not kept).") in digest
     assert "1 candidate merged into a kept work (see Candidates not kept)." in digest
-    assert ("1 kept work with a note not written from the attested abstract "
-            "(see Candidates not kept).") in digest
     assert "## Candidates not kept" in md
 
 
@@ -559,7 +568,7 @@ def test_a_work_dropped_by_the_bib_step_traces_every_member(tmp_path):
     ctx = make_ctx(tmp_path)
     build_rich(ctx)
     ctx.store.write_record("bib-1", inputs={}, outputs={}, result={
-        "step_status": "ok", "entries": 0, "final_keys": {}, "aliases": {}, "basis_changed": [],
+        "step_status": "ok", "entries": 0, "final_keys": {}, "aliases": {},
         "drops": [{"key": "smith1", "pointers": [], "stage": "clean",
                    "reason": "cleaned entry fails validation", "detail": "a bad field"}]})
     data, _md = sm.compose_summary(ctx, outcome="blocked", reason="r")
@@ -693,8 +702,7 @@ def test_untraced_candidates_are_named_only_when_there_are_some(tmp_path):
     data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
     assert data["counts"]["untraced"] == 0 and "no traceable disposition" not in sm.render_digest(data, "x")
     ctx.store.write_record("bib-1", inputs={}, outputs={}, result={
-        "step_status": "ok", "entries": 1, "final_keys": {}, "aliases": {}, "drops": [],
-        "basis_changed": []})
+        "step_status": "ok", "entries": 1, "final_keys": {}, "aliases": {}, "drops": []})
     data, md = sm.compose_summary(ctx, outcome="blocked", reason="r")
     assert data["counts"]["untraced"] == 4
     assert ("4 candidates with no traceable disposition, which means a record is broken "
@@ -1182,7 +1190,7 @@ def _kept_conflicts(ctx):
         {"key": k, "decision": "keep" if k != "deng1" else "drop", "reason": "r"}
         for k in ("chen1", "deng1", "park1", "park1b", "smith1", "smith1b")]})
     ctx.store.write_record("bib-1", inputs={}, outputs={}, result={
-        "step_status": "ok", "entries": 3, "drops": [], "basis_changed": [],
+        "step_status": "ok", "entries": 3, "drops": [],
         "final_keys": {"chen1": "chen2026supportinga", "park1": "park2025alias",
                        "smith1": "smith2019deep"},
         "aliases": {"park1b": "park2025alias", "smith1b": "smith2019deep"}})
@@ -1445,3 +1453,45 @@ def test_summary_finder_effort_reads_what_dispatch_used(tmp_path):
     assert data["finder_effort"] == "medium and high"
     assert "Literature finders ran at effort medium and high." in md
     assert "effort medium and high (see the full report)" in sm.render_digest(data, "x")
+
+
+# ------------------------------------- annotator text left out, flag raises
+
+
+def test_text_drops_and_flag_raises_are_reported_once_each(tmp_path):
+    """The bib records' ``text_drops`` (a shared work's drop is in every
+    keeping domain's record: listed once) and ``flag_raised`` keys reach the
+    run report, the summary and the digest."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["text_drops"] == [SHARED_DROP, MEMBER_DROP, RELATION_DROP]
+    assert data["flag_raised"] == ["smith2019deep", "muller2020trust"]
+    assert data["counts"]["text_drops"] == 3 and data["counts"]["flag_raised"] == 2
+    assert "## Annotator text left out" in md
+    assert ("Domain Epistemic trust, comment on smith2019deep (it names nobody1): names a "
+            "work the domain did not keep") in md
+    assert ("Domain Epistemic trust, member k1 of position 'Trust as reliance': not a kept "
+            "work of the domain") in md
+    assert "```\nDomain Machine testimony, relation line of position 'Machine `testimony`'" in md
+    assert "## Raised to High by citation count" in md
+    assert "smith2019deep\nmuller2020trust" in md
+    digest = sm.render_digest(data, "x")
+    assert ("3 comments or position lines of the annotator left out "
+            "(see Annotator text left out).") in digest
+    assert "2 works raised to High by citation count (see Raised to High by citation count)." \
+        in digest
+
+
+def test_records_without_text_drops_or_flag_raises_report_none(tmp_path):
+    """A bib record of Research v2 has neither key: nothing is reported."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    for n in (1, 2):
+        rec = ctx.store.read_record(f"bib-{n}")
+        result = {k: v for k, v in rec["result"].items() if k not in ("text_drops", "flag_raised")}
+        ctx.store.write_record(f"bib-{n}", inputs={}, outputs={}, result=result)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["text_drops"] == [] and data["flag_raised"] == []
+    assert data["counts"]["text_drops"] == data["counts"]["flag_raised"] == 0
+    assert "Annotator text left out" not in md and "citation count" not in md

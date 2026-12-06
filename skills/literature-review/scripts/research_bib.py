@@ -781,6 +781,109 @@ def resolve_tokens(text: str, domain: int, kept_keys: dict[str, str]
     return resolved, list(dict.fromkeys(kept_keys[t] for t in found))
 
 
+
+# ------------------------------------------------------------- delivery
+
+# A part of a note `note_text` writes, located in the folded note.
+_NOTE_PART_RE = re.compile(r"CORE ARGUMENT:|POSITION:|COMMENT:|Domain \d+ \(.*?\):")
+_POSITION_LINE_RE = re.compile(r"^- (.*?): (\d+) works? - (.*)$")
+
+
+def _deliver_text(text: str, resolve) -> tuple[str | None, list[str], list[str]]:
+    """(`text` with each token printed bare under its delivered key, or None
+    when a token names no delivered work; the tokens it could not deliver;
+    the delivered keys it names)."""
+    found = tokens(text)
+    keys = {t: resolve(t) for t in dict.fromkeys(found)}
+    bad = [t for t, k in keys.items() if k is None]
+    if bad:
+        return None, bad, []
+    return _TOKEN_RE.sub(lambda m: keys[m.group(1)], text), [], list(dict.fromkeys(keys.values()))
+
+
+def deliver_note(note: str, own: str, resolve) -> tuple[str, list[dict]]:
+    """The delivered form of entry `own`'s note (`note_text`'s layout, folded
+    or not): each `COMMENT:` part's tokens printed bare under the key
+    `resolve(token)` gives, or the part removed when one gives None or names
+    `own`; a `Domain <n> (...)` header left with no part is removed too, so ""
+    means the note is empty. Other parts are never touched: a description or
+    an older layout (`RELEVANCE:`) may hold brackets that are no tokens.
+    Returns the note and one `{"named": [...], "reason"}` per removed part,
+    reason `absent` (the bibliography does not hold the named keys) or
+    `itself`."""
+    marks = list(_NOTE_PART_RE.finditer(note))
+    if not any(m.group(0) == "COMMENT:" for m in marks):
+        return note, []
+    head = note[:marks[0].start()]
+    parts = [(m.group(0), note[m.start():(marks[i + 1].start() if i + 1 < len(marks)
+                                          else len(note))])
+             for i, m in enumerate(marks)]
+    removed: list[dict] = []
+    kept: list[tuple[str, str]] = []
+    for label, text in parts:
+        if label == "COMMENT:":
+            new, bad, keys = _deliver_text(text, resolve)
+            if new is None:
+                removed.append({"named": bad, "reason": "absent"})
+                continue
+            if own in keys:
+                removed.append({"named": [own], "reason": "itself"})
+                continue
+            text = new
+        kept.append((label, text))
+    shown = [(label, text) for i, (label, text) in enumerate(kept)
+             if not (label.startswith("Domain ")
+                     and (i + 1 == len(kept) or kept[i + 1][0].startswith("Domain ")))]
+    return (head + "".join(t for _, t in shown)).strip(), removed
+
+
+def deliver_key_positions(text: str, resolve) -> tuple[str, list[dict]]:
+    """The delivered form of a KEY_POSITIONS section `key_positions_text`
+    wrote: each `Works:` key under `resolve(key)`, a key it gives None for
+    removed, a position left without works removed whole, and a `Relation:`
+    line printed with bare keys or removed when a token names no delivered
+    work. A section in any other shape (an older review's prose) is returned
+    unchanged. Returns the text and one `{"kind": "work" | "position" |
+    "relation", "position", "named"}` per removal (a removed position's
+    keys are named in its one record)."""
+    groups: list[list] = []
+    for line in text.split("\n"):
+        m = _POSITION_LINE_RE.match(line)
+        if m:
+            groups.append([m.group(1), m.group(3), None, None])
+        elif groups and line.startswith("  Works: ") and groups[-1][2] is None:
+            groups[-1][2] = [k.strip() for k in line[len("  Works: "):].split(",")]
+        elif groups and line.startswith("  Relation: ") and groups[-1][3] is None \
+                and groups[-1][2] is not None:
+            groups[-1][3] = line[len("  Relation: "):]
+        else:
+            return text, []
+    if not groups or any(g[2] is None for g in groups):
+        return text, []
+    removed: list[dict] = []
+    shown = []
+    for name, summary, keys, relation in groups:
+        out: list[str] = []
+        gone: list[str] = []
+        for k in keys:
+            final = resolve(k)
+            if final is None:
+                gone.append(k)
+            elif final not in out:
+                out.append(final)
+        if not out:
+            removed.append({"kind": "position", "position": name, "named": gone})
+            continue
+        removed += [{"kind": "work", "position": name, "named": [k]} for k in gone]
+        if relation is not None:
+            new, bad, _keys = _deliver_text(relation, resolve)
+            if new is None:
+                removed.append({"kind": "relation", "position": name, "named": bad})
+            relation = new
+        shown.append((name, summary, out, relation))
+    return key_positions_text(shown), removed
+
+
 def _names_author(text: str, work: dict) -> bool:
     """True when the first author's surname of `work` (as running text names
     it, `bib_identity.first_author_prose_surname`, braces stripped) occurs in
@@ -1368,33 +1471,3 @@ def stale_captures(workdir: Path, current_records) -> list[str]:
     found = sorted(f"intermediate_files/{CAPTURE_DIR}/{p.name}"
                    for p in base.glob("*.json") if p.is_file()) if base.is_dir() else []
     return [rel for rel in found if rel not in listed]
-
-
-# ---------------------------------------------------------- basis changes
-
-
-def basis_changes(kept: list[dict], ledger_entries: dict, bib_abstracts: dict) -> list[dict]:
-    """Kept works whose note basis is not the abstract enrichment attested.
-
-    The note's basis is Verify's abstract (its plain sha256); the ledger holds
-    `stamp_evidence.abstract_hash` of the attested text, so Verify's text is
-    hashed the same way before comparing. A work whose basis is its capture
-    (a web work) is not compared, nor is a work whose note holds no
-    description (a work with an abstract is not described). `bib_abstracts`:
-    final key -> whether the final bib entry holds an abstract (a ledger
-    record for an entry without one attests nothing)."""
-    from stamp_evidence import abstract_hash  # noqa: PLC0415
-
-    out = []
-    for k in kept:
-        if k["web"] or k["basis_sha256"] is None:
-            continue
-        rec = ledger_entries.get(k["key"]) if isinstance(ledger_entries, dict) else None
-        attested = (rec.get("abstract_sha256") if isinstance(rec, dict) else None) \
-            if bib_abstracts.get(k["key"]) else None
-        if not attested:
-            out.append({"key": k["key"], "reason": "no attested abstract"})
-        elif not k.get("abstract") or abstract_hash(k["abstract"]) != attested:
-            out.append({"key": k["key"], "reason": "the attested abstract differs from "
-                        "the one the note was written from"})
-    return out

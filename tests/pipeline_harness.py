@@ -394,8 +394,7 @@ class FakeSteps:
                                            "bib_version": st.BIB_VERSION,
                                            "entries": len(keys), "final_keys": final,
                                            "aliases": {},
-                                           "drops": self.bib_drops.get(n, []),
-                                           "basis_changed": []})
+                                           "drops": self.bib_drops.get(n, [])})
             recorded.append(n)
         ctx.store.write_record("bib", inputs={}, outputs={},
                                result={"step_status": "ok", "blocking": [], "recorded": recorded})

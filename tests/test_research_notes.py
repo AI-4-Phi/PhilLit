@@ -350,3 +350,19 @@ def test_a_title_joins_one_wrapped_line_only():
                              "skepticism about the framing\nrun id 9f3a2c, see FL9.9"))
     assert d.title == "8 -- Critical perspectives on deflationism and skepticism about the framing"
     assert "9f3a2c" not in rn.render([d], DEFS, "p")    # and the render does not raise
+
+
+def test_code_written_key_positions_render_with_their_works_line():
+    """The KEY_POSITIONS section the bib step writes (`- <name>: <n> works -
+    <summary>`, then an indented `Works:` and `Relation:` line) reaches the
+    notes file line for line: the indented lines are never labels."""
+    kp = ("KEY_POSITIONS:\n- Compatibilism: 2 works - Freedom fits determinism.\n"
+          "  Works: frankfurt1971freedom, jones2010luck\n"
+          "  Relation: The works here answer lewis2012agents.\n")
+    d = rn.parse_block(block(body=BODY.replace(
+        "KEY_POSITIONS:\n- Disaggregation: 3 papers - FL1.1 turns on it.\n", kp)))
+    md = rn.render([d], DEFS, "p")
+    assert ("### Key positions\n\n- Compatibilism: 2 works - Freedom fits determinism.\n"
+            "  Works: frankfurt1971freedom, jones2010luck\n"
+            "  Relation: The works here answer lewis2012agents.\n") in md
+    assert "by citation key" in md

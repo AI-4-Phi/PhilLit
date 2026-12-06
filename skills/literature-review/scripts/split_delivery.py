@@ -29,6 +29,20 @@ does not write is deleted if an older copy exists. Before the track record
 overwrites the merged bib (its only input), the merged bib is saved to
 `intermediate_files/literature-<project>-merged.bib`.
 
+Key tokens: a v3 note's `COMMENT:` parts and a KEY_POSITIONS section's
+`Works:` and `Relation:` lines name works by key (`[key]` in a comment or a
+relation line). In the annotated bib and the research notes each is printed
+bare under the key the delivered bibliography holds for it: the key itself,
+else Build's survivor (`--remap`, from the build record). A token that names
+no delivered work, or a refused key (`--refused`: one key, two works),
+removes its comment or relation line, a `Works:` key is removed (a position
+left without works goes whole), and a comment that comes to name its own
+entry is removed; each removal is a SPLIT-NOTICE naming keys only. Other
+text is never touched: a description or an older review's `RELEVANCE:` note
+and prose KEY_POSITIONS may hold brackets that are no tokens
+(`research_bib.deliver_note`, `deliver_key_positions`). The merged bib and
+its backup keep the tokens.
+
 Runs after generate_bibliography and check_evidence, which read year_suffix
 and the tiers from the merged bib.
 """
@@ -51,6 +65,7 @@ sys.path.pop(0)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bib_fields  # noqa: E402
 import fault_lines  # noqa: E402
+import research_bib  # noqa: E402
 import research_notes  # noqa: E402
 import stamp_evidence as se  # noqa: E402
 
@@ -121,7 +136,79 @@ def track_record_entry(chunk: str) -> str:
     return _rewrite(chunk, edit)
 
 
-def annotated_entry(chunk: str, defs: dict[str, str]) -> str:
+class KeyMap:
+    """What a key token of a note or a KEY_POSITIONS section names in the
+    delivered bibliography: the key itself when the bibliography holds it,
+    else Build's survivor for it (`remaps`, removed key -> survivor, chains
+    already followed), else nothing. A key Build refused to merge
+    (`refused`: one key, two works) names nothing."""
+
+    def __init__(self, keys, remaps=None, refused=()):
+        self.keys = set(keys)
+        self.remaps = dict(remaps or {})
+        self.refused = set(refused)
+
+    def __call__(self, key: str) -> str | None:
+        if key in self.refused:
+            return None
+        if key in self.keys:
+            return key
+        survivor = self.remaps.get(key)
+        return survivor if survivor in self.keys and survivor not in self.refused else None
+
+    def why(self, named) -> str:
+        absent = [k for k in named if k not in self.refused]
+        two = [k for k in named if k in self.refused]
+        bits = []
+        if absent:
+            bits.append(f"{', '.join(absent)}, which the bibliography does not hold")
+        if two:
+            bits.append(f"{', '.join(two)}, which "
+                        + ("names two works" if len(two) == 1 else "each name two works"))
+        return "it names " + "; and ".join(bits)
+
+
+def deliver_note(value: str, key: str, keys: KeyMap, notices: list[str], where: str) -> str:
+    """The note of entry `key` as delivered (`research_bib.deliver_note`),
+    one notice per removed comment."""
+    new, removed = research_bib.deliver_note(value, key, keys)
+    for r in removed:
+        why = (f"it names {key}, which is the entry itself" if r["reason"] == "itself"
+               else keys.why(r["named"]))
+        notices.append(f"{where}: removed a comment from the note of {key}: {why}")
+    return new
+
+
+def deliver_notes(d, keys: KeyMap, notices: list[str], where: str) -> None:
+    """Domain notes `d` with their KEY_POSITIONS section as delivered
+    (`research_bib.deliver_key_positions`), one notice per removal."""
+    sections = []
+    for label, text in d.sections:
+        if label == "KEY_POSITIONS":
+            text, removed = research_bib.deliver_key_positions(text, keys)
+            title = d.title or "(no DOMAIN: line)"
+            for r in removed:
+                pos = f"position '{r['position']}' in domain '{title}'"
+                if r["kind"] == "work":
+                    notices.append(f"{where}: removed {r['named'][0]} from the works of {pos}: "
+                                   + keys.why(r["named"]))
+                elif r["kind"] == "position":
+                    notices.append(f"{where}: removed {pos}: none of its works is in the "
+                                   "bibliography")
+                else:
+                    notices.append(f"{where}: removed the relation line of {pos}: "
+                                   + keys.why(r["named"]))
+            if not text.strip():
+                continue
+        sections.append((label, text))
+    d.sections = sections
+
+
+def annotated_entry(chunk: str, defs: dict[str, str], keys: KeyMap | None = None,
+                    notices: list[str] | None = None, where: str = "") -> str:
+    """The reference-manager form of one entry. With `keys`, the note's key
+    tokens are delivered (`deliver_note`), each removal noticed in
+    `notices`; a note left empty is removed."""
     undefined = set()
     for f in bib_fields.iter_fields(chunk):
         name = f.name.lower()
@@ -133,10 +220,18 @@ def annotated_entry(chunk: str, defs: dict[str, str]) -> str:
     if undefined:
         raise fault_lines.UndefinedFaultLine(undefined)
 
+    header = se.entry_header(chunk)
+
     def edit(f):
         name = f.name.lower()
         if name == "note":
-            return "{" + fault_lines.substitute(f.value, defs) + "}"
+            value = f.value
+            if keys is not None and header is not None:
+                value = deliver_note(value, header[1], keys,
+                                     notices if notices is not None else [], where)
+                if not value.strip():
+                    return None
+            return "{" + fault_lines.substitute(value, defs) + "}"
         if name == "keywords":
             kw = annotated_keywords(f.value)
             return "{" + kw + "}" if kw else None
@@ -176,7 +271,8 @@ def _write(path: Path, content: str) -> None:
         raise
 
 
-def split(bib_path: Path, plan_path: Path | None) -> dict:
+def split(bib_path: Path, plan_path: Path | None, remaps: dict[str, str] | None = None,
+          refused=()) -> dict:
     annotated_path, notes_path, backup_path, project = _outputs(bib_path)
     text = bib_path.read_text(encoding="utf-8")
     defs = (fault_lines.parse_definitions(plan_path.read_text(encoding="utf-8"))
@@ -186,7 +282,11 @@ def split(bib_path: Path, plan_path: Path | None) -> dict:
     notices: list[str] = []
     track, annotated, research, entries = [], [], [], 0
     undefined: set[str] = set()
-    for chunk in se.split_entries(text):
+    chunks = se.split_entries(text)
+    keys = KeyMap([h[1] for c in chunks if c.strip() and not is_verbatim_block(c)
+                   for h in [se.entry_header(c)] if h is not None], remaps, refused)
+    note_notices: list[str] = []
+    for chunk in chunks:
         if not chunk.strip():
             continue
         if research_notes.is_research_block(chunk):
@@ -206,7 +306,8 @@ def split(bib_path: Path, plan_path: Path | None) -> dict:
             entries += 1
             track.append(track_record_entry(chunk))
             try:
-                annotated.append(annotated_entry(chunk, defs))
+                annotated.append(annotated_entry(chunk, defs, keys, note_notices,
+                                                 annotated_path.name))
             except fault_lines.UndefinedFaultLine as e:
                 undefined.update(e.tags)
 
@@ -248,8 +349,15 @@ def split(bib_path: Path, plan_path: Path | None) -> dict:
                                 "before splitting again")
         errors.append(annotated_error)
 
+    if annotated_text is not None:
+        notices += note_notices
+
     notes_md = None
     domains = [research_notes.parse_or_withhold(chunk) for chunk in research]
+    block_notices: list[str] = []
+    for d in domains:
+        if d.withheld is None:
+            deliver_notes(d, keys, block_notices, notes_path.name)
     # The backup is written below whenever track_text is not None -- named
     # here too (mirroring the annotated-withheld addendum) so an operator
     # knows the research blocks survive even when their notes do not.
@@ -260,6 +368,7 @@ def split(bib_path: Path, plan_path: Path | None) -> dict:
     except fault_lines.UndefinedFaultLine as e:
         errors.append(f"{notes_path.name} not written: {e}" + kept_at)
     else:
+        notices += block_notices
         # Only for a file that IS written: a withheld block is analysis left
         # out of it. The summary names labels only (reader_summary), since
         # the pipeline's run summary shows this line to the user verbatim.
@@ -310,6 +419,11 @@ def main() -> int:
     parser.add_argument("bib", type=Path, help="the merged literature-<project>.bib")
     parser.add_argument("--plan", type=Path, default=None,
                         help="lit-review-plan.md, for FLn.n definitions")
+    parser.add_argument("--remap", nargs=2, action="append", default=[],
+                        metavar=("REMOVED", "SURVIVOR"),
+                        help="a key Build's dedupe removed and the key that absorbed it")
+    parser.add_argument("--refused", action="append", default=[], metavar="KEY",
+                        help="a key Build's dedupe refused to merge (it names two works)")
     args = parser.parse_args()
     if not args.bib.is_file():
         _say(f"SPLIT-ERROR: not a file: {args.bib}")
@@ -322,7 +436,7 @@ def main() -> int:
             return 1
         args.plan = moved
     try:
-        summary = split(args.bib, args.plan)
+        summary = split(args.bib, args.plan, dict(args.remap), args.refused)
     except AlreadySplit as e:
         _say(f"SPLIT-ERROR: {e}")
         return 2

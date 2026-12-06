@@ -345,3 +345,196 @@ def test_status_notice_is_kept_in_both_bibs():
     for out in (sd.track_record_entry(STATUS_ENTRY), sd.annotated_entry(STATUS_ENTRY, DEFS)):
         e = _entries(out)["waldron2020separation"].fields
         assert e["status_notice"] == "correction 10.1000/notice"
+
+
+# ------------------------------------------------ key tokens (annotations v3)
+#
+# A v3 note names other works as `[key]` tokens in its COMMENT: parts, and the
+# KEY_POSITIONS section lists each position's works by key. Delivery prints a
+# token without brackets when the delivered bibliography holds its key (after
+# Build's remap), and removes the comment, relation line or Works key when it
+# does not, with a notice.
+
+import re  # noqa: E402
+
+V3_COMMENT = f"""@comment{{
+{RULE}
+DOMAIN: Free will
+SEARCH_DATE: 2026-12-01
+PAPERS_FOUND: 3 total (High: 1, Medium: 1, Low: 1)
+SEARCH_SOURCES: S2
+{RULE}
+
+DOMAIN_OVERVIEW:
+Compatibilists and libertarians disagree.
+
+KEY_POSITIONS:
+- Compatibilism: 3 works - Freedom fits determinism.
+  Works: kane1999libertarian, gone2000missing, old2001removed
+  Relation: The works here answer [kane1999libertarian].
+- Libertarianism: 1 work - Choice is undetermined.
+  Works: gone2000missing
+- Skepticism: 1 work - Nobody is free.
+  Works: kane1999libertarian
+  Relation: The works here reject [gone2000missing].
+
+NOTABLE_GAPS:
+
+SYNTHESIS_GUIDANCE:
+
+RELEVANCE_TO_PROJECT:
+
+{RULE}
+}}
+"""
+
+
+def v3_entry(key, note=None):
+    note_line = f"  note = {{{note}}},\n" if note is not None else ""
+    return (f"@article{{{key},\n  author = {{Kane, Robert}},\n  title = {{T {key}}},\n"
+            f"  year = {{1999}},\n{note_line}  keywords = {{High, EVIDENCE-ABSTRACT}}\n}}\n")
+
+
+def _remap_cli(bib, plan, remaps=(), refused=()):
+    cmd = [sys.executable, str(SCRIPTS / "split_delivery.py"), str(bib), "--plan", str(plan)]
+    for old, new in remaps:
+        cmd += ["--remap", old, new]
+    for key in refused:
+        cmd += ["--refused", key]
+    return subprocess.run(cmd, capture_output=True, cwd=bib.parent)
+
+
+def _note(tmp_path, key):
+    text = (tmp_path / "literature-sop-annotated.bib").read_text(encoding="utf-8")
+    fields = _entries(text)[key].fields
+    return fields.get("note")
+
+
+_TOKEN = re.compile(r"\[[^\[\]\s]+\]")
+
+
+def _no_token_delivered(tmp_path):
+    for name in ("literature-sop.bib", "literature-sop-annotated.bib", "research-notes-sop.md"):
+        p = tmp_path / name
+        if p.exists():
+            assert not _TOKEN.search(p.read_text(encoding="utf-8")), name
+
+
+def test_a_v3_note_keeps_position_and_comment_and_prints_keys_bare(tmp_path):
+    note = ("Domain 1 (Free will): POSITION: Compatibilism COMMENT: Replies to "
+            "[kane1999libertarian] on FL1.1. Domain 2 (Moral luck): COMMENT: Fits the "
+            "luck question.")
+    bib, plan = _review(tmp_path, v3_entry("kane1999libertarian")
+                        + "\n" + v3_entry("smith2010luck", note))
+    r = _remap_cli(bib, plan)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "SPLIT-NOTICE" not in _out(r)
+    assert _note(tmp_path, "smith2010luck") == (
+        "Domain 1 (Free will): POSITION: Compatibilism COMMENT: Replies to "
+        "kane1999libertarian on the “one principle or three?” fault line. "
+        "Domain 2 (Moral luck): COMMENT: Fits the luck question.")
+    _no_token_delivered(tmp_path)
+
+
+def test_entries_without_a_note_split_with_a_v3_block(tmp_path):
+    bib, plan = _review(tmp_path, V3_COMMENT + "\n" + v3_entry("kane1999libertarian")
+                        + "\n" + v3_entry("smith2010luck"))
+    r = _remap_cli(bib, plan, remaps=[("old2001removed", "smith2010luck")])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _summary(r)["errors"] == []
+    assert _note(tmp_path, "smith2010luck") is None
+
+
+def test_a_comment_naming_a_remapped_key_shows_the_new_key(tmp_path):
+    note = "POSITION: Compatibilism COMMENT: Replies to [old2001removed]."
+    bib, plan = _review(tmp_path, v3_entry("kane1999libertarian", note)
+                        + "\n" + v3_entry("smith2010luck"))
+    r = _remap_cli(bib, plan, remaps=[("old2001removed", "smith2010luck")])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _note(tmp_path, "kane1999libertarian") == (
+        "POSITION: Compatibilism COMMENT: Replies to smith2010luck.")
+    _no_token_delivered(tmp_path)
+
+
+def test_a_comment_naming_an_absent_work_is_removed_with_a_notice(tmp_path):
+    note = ("Domain 1 (Free will): POSITION: Compatibilism COMMENT: Replies to "
+            "[gone2000missing]. Domain 2 (Moral luck): COMMENT: Answers [gone2000missing] "
+            "and [kane1999libertarian].")
+    bib, plan = _review(tmp_path, v3_entry("kane1999libertarian")
+                        + "\n" + v3_entry("smith2010luck", note))
+    r = _remap_cli(bib, plan)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _note(tmp_path, "smith2010luck") == "Domain 1 (Free will): POSITION: Compatibilism"
+    out = _out(r)
+    assert out.count("SPLIT-NOTICE:") == 2
+    assert ("SPLIT-NOTICE: literature-sop-annotated.bib: removed a comment from the note of "
+            "smith2010luck: it names gone2000missing, which the bibliography does not hold") in out
+    assert _summary(r)["notices"] and _summary(r)["errors"] == []
+    _no_token_delivered(tmp_path)
+
+
+def test_a_note_left_empty_is_removed(tmp_path):
+    note = "COMMENT: Replies to [gone2000missing]."
+    bib, plan = _review(tmp_path, v3_entry("smith2010luck", note))
+    r = _remap_cli(bib, plan)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _note(tmp_path, "smith2010luck") is None
+    assert "SPLIT-NOTICE:" in _out(r)
+
+
+def test_a_comment_naming_a_refused_key_or_its_own_entry_is_removed(tmp_path):
+    a = "COMMENT: Replies to [kane1999libertarian]."
+    b = "POSITION: P COMMENT: Extends [old2001removed]."
+    bib, plan = _review(tmp_path, v3_entry("kane1999libertarian")
+                        + "\n" + v3_entry("smith2010luck", a)
+                        + "\n" + v3_entry("jones2011luck", b))
+    r = _remap_cli(bib, plan, remaps=[("old2001removed", "jones2011luck")],
+                   refused=["kane1999libertarian"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _note(tmp_path, "smith2010luck") is None
+    assert _note(tmp_path, "jones2011luck") == "POSITION: P"
+    out = _out(r)
+    assert "names kane1999libertarian, which names two works" in out
+    assert "names jones2011luck, which is the entry itself" in out
+
+
+def test_works_and_relation_lines_are_sanitised_in_the_research_notes(tmp_path):
+    bib, plan = _review(tmp_path, V3_COMMENT + "\n" + v3_entry("kane1999libertarian")
+                        + "\n" + v3_entry("smith2010luck"))
+    r = _remap_cli(bib, plan, remaps=[("old2001removed", "smith2010luck")])
+    assert r.returncode == 0, r.stdout + r.stderr
+    notes = (tmp_path / "research-notes-sop.md").read_text(encoding="utf-8")
+    assert ("- Compatibilism: 2 works - Freedom fits determinism.\n"
+            "  Works: kane1999libertarian, smith2010luck\n"
+            "  Relation: The works here answer kane1999libertarian.\n"
+            "- Skepticism: 1 work - Nobody is free.\n"
+            "  Works: kane1999libertarian\n") in notes
+    assert "Libertarianism" not in notes and "reject" not in notes
+    out = _out(r)
+    assert out.count("SPLIT-NOTICE:") == 3
+    assert "removed gone2000missing from the works of position 'Compatibilism'" in out
+    assert "removed position 'Libertarianism'" in out
+    assert "removed the relation line of position 'Skepticism'" in out
+    _no_token_delivered(tmp_path)
+
+
+OLD_NOTE = ("CORE ARGUMENT: The author [sic] argues X. RELEVANCE: Central [see FL1.1]. "
+            "POSITION: Compatibilism [main].")
+OLD_KEY_POSITIONS = COMMENT.replace(
+    "SYNTHESIS_GUIDANCE:",
+    "KEY_POSITIONS:\n- Compatibilism [main]: 4 papers - see [Kane 1999].\n"
+    "  Works: [not, a, list]\n\nSYNTHESIS_GUIDANCE:")
+
+
+def test_an_old_format_review_is_delivered_unchanged(tmp_path):
+    """A review delivered on the v2 note layout: RELEVANCE notes and prose
+    KEY_POSITIONS keep every bracket; nothing is removed."""
+    bib, plan = _review(tmp_path, OLD_KEY_POSITIONS + "\n" + v3_entry("smith2010luck", OLD_NOTE))
+    r = _remap_cli(bib, plan, remaps=[("x", "smith2010luck")])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "SPLIT-NOTICE" not in _out(r)
+    assert _note(tmp_path, "smith2010luck") == OLD_NOTE.replace(
+        "FL1.1", "the “one principle or three?” fault line")
+    notes = (tmp_path / "research-notes-sop.md").read_text(encoding="utf-8")
+    assert ("- Compatibilism [main]: 4 papers - see [Kane 1999].\n"
+            "  Works: [not, a, list]") in notes

@@ -261,6 +261,19 @@ class TestSplit:
         assert (w / MERGED).read_text(encoding="utf-8") == TRACK_BIB
         assert (w / BACKUP).read_text(encoding="utf-8") == MERGED_BIB
 
+    def test_build_remaps_and_refusals_reach_the_split(self, ws, w):
+        """The split delivers key tokens through Build's remap: the build
+        record's ``key_remaps`` and the refused keys are its arguments."""
+        ctx, run = make_ctx(ws)
+        ctx.store.write_record("build", inputs={}, outputs={}, result={
+            "step_status": "ok", "key_remaps": [["a2000old", "b2001new"]],
+            "key_refused": [["literature-domain-2.bib", "c2002two", "c2002twoa"]]})
+        mark_clean(ctx)
+        assert st.step_split(ctx)["status"] == "ok"
+        assert run.calls[0][1] == [str(SCRIPTS / "split_delivery.py"), str(w / MERGED),
+                                   "--plan", str(w / "lit-review-plan.md"),
+                                   "--remap", "a2000old", "b2001new", "--refused", "c2002two"]
+
     def test_record_and_journal(self, ws, w):
         ctx, _ = make_ctx(ws)
         mark_clean(ctx)

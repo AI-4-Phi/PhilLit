@@ -159,12 +159,6 @@ Domain Epistemic trust, merged into a kept work (kept in that work's entry; the 
 smith1b (intermediate_files/json/s2_1_main.json record 5): merged into kept work smith2019deep
 ```
 
-Domain Epistemic trust, kept works whose note was not written from the attested abstract:
-
-```
-smith2019deep: no attested abstract
-```
-
 Domain Machine testimony, dropped by the annotator:
 
 ```
@@ -189,6 +183,31 @@ The describer gave no valid description (the review was blocked):
 
 ```
 wang2022failed (Wang 2022, "A Failed Batch"), kept by Machine testimony; batch 1, 2 failed attempt(s)
+```
+
+## Annotator text left out
+
+The bib step left out these comments, position members and relation lines the annotator wrote, each for the reason given:
+
+```
+Domain Epistemic trust, comment on smith2019deep (it names nobody1): names a work the domain did not keep
+```
+
+```
+Domain Epistemic trust, member k1 of position 'Trust as reliance': not a kept work of the domain
+```
+
+```
+Domain Machine testimony, relation line of position 'Machine `testimony`' (it names [sic]): holds a bracket that is not a key of the domain's works
+```
+
+## Raised to High by citation count
+
+Kept works raised to High because their citation count is high for their age (the annotator had rated them lower):
+
+```
+smith2019deep
+muller2020trust
 ```
 
 ## Sections

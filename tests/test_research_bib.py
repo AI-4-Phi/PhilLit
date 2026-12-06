@@ -707,9 +707,13 @@ def test_a_crash_leaves_no_record_and_the_rerun_records(workdir, monkeypatch, wh
         monkeypatch.setattr(st, "bib_check", lambda *a, **k: (_ for _ in ()).throw(
             OSError("killed")))
     elif where == "after-validation":
-        real = rb.basis_changes
-        monkeypatch.setattr(rb, "basis_changes", lambda *a, **k: (_ for _ in ()).throw(
-            OSError("killed")))
+        real = ps.Store.write_record
+
+        def killed(self, unit, **kw):
+            if unit == "bib-1":
+                raise OSError("killed")
+            return real(self, unit, **kw)
+        monkeypatch.setattr(ps.Store, "write_record", killed)
     res = st.step_bib(ctx, 1)
     assert res["status"] == "crashed" and "domain 1" in res["blocking"][0]
     assert ctx.store.read_record("bib-1") is None
@@ -717,7 +721,7 @@ def test_a_crash_leaves_no_record_and_the_rerun_records(workdir, monkeypatch, wh
     if where == "after-write":
         monkeypatch.setattr(st, "bib_check", real)
     elif where == "after-validation":
-        monkeypatch.setattr(rb, "basis_changes", real)
+        monkeypatch.setattr(ps.Store, "write_record", real)
     ctx = ctx_for(workdir, Runner(monkeypatch))
     assert st.step_bib(ctx, 1)["status"] == "ok"
     assert ctx.store.is_current("bib-1")
@@ -864,23 +868,9 @@ def test_a_work_with_an_abstract_has_no_note_basis_to_change(workdir, monkeypatc
         "frankfurt1971freedom": ABSTRACT, "smith2001other": other}))
     annotated(ctx, 1)
     assert st.step_bib(ctx, 1)["status"] == "ok"
-    assert ctx.store.read_record("bib-1")["result"]["basis_changed"] == []
     ledger = json.loads((workdir / J / "enrichment_ledger-literature-domain-1.json")
                         .read_text(encoding="utf-8"))
     assert ledger["entries"]["frankfurt1971freedom"]["abstract_sha256"] == abstract_hash(ABSTRACT)
-
-
-def test_basis_changes_compares_a_described_non_web_work_only():
-    kept = [{"key": "a", "basis_sha256": "x", "web": False, "abstract": "Text a."},
-            {"key": "b", "basis_sha256": "x", "web": False, "abstract": "Text b."},
-            {"key": "c", "basis_sha256": None, "web": False, "abstract": "Text c."},
-            {"key": "d", "basis_sha256": "x", "web": True, "abstract": None}]
-    ledger = {"a": {"abstract_sha256": abstract_hash("Text a.")},
-              "b": {"abstract_sha256": abstract_hash("Another.")},
-              "c": {"abstract_sha256": abstract_hash("Text c.")}}
-    got = rb.basis_changes(kept, ledger, {"a": True, "b": True, "c": True, "d": True})
-    assert got == [{"key": "b", "reason": "the attested abstract differs from the one the "
-                                          "note was written from"}]
 
 
 def test_a_stale_enrichment_ledger_never_survives_a_rebuild(workdir, monkeypatch):

@@ -710,17 +710,12 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
                               f"{BIB_CLEAN_PASSES} passes: " + "; ".join(errs))
 
     made = sorted([*built.captures, *built.raw])
-    bib = w / rb.bib_rel(n)
-    ledger = _read_json_dict(w / rb.enrichment_ledger_rel(n)) or {}
-    has_abstract = {e["key"]: bool((e["fields"].get("abstract") or "").strip())
-                    for e in read_bib_entries(bib)}
-    basis_changed = rb.basis_changes(built.kept, ledger.get("entries") or {}, has_abstract)
     outputs = [rb.bib_rel(n), rb.enrichment_ledger_rel(n), rb.cleaning_ledger_rel(n),
                rb.slug_file_rel(n), rb.source_ids_rel(n), *made]
     result = {"step_status": "ok", "blocking": [], "bib_version": BIB_VERSION,
               "entries": len(built.final_keys),
               "final_keys": built.final_keys, "aliases": built.aliases, "drops": built.drops,
-              "basis_changed": basis_changed, "materialised": made,
+              "materialised": made,
               "text_drops": built.text_drops,
               "flag_raised": [k["key"] for k in built.kept if k["flag_raised"]],
               "enrichment": {k: enrich[k] for k in ("total", "enriched", "incomplete",
@@ -766,17 +761,27 @@ def retire_pre_split_units(ctx: Ctx) -> list[str]:
     return [*dropped, *legacy]
 
 
-# Research's protocol (PL-43 Part 2): Merge, v2 annotations, Describe, the
-# shared bib build and links. A review whose state names another version
-# was researched by the per-domain protocol.
-RESEARCH_VERSION = 2
-# The records a review researched by the per-domain protocol must redo: the
-# annotations (v1), the bibs (built per domain, under per-domain keys) and
-# everything downstream of them.
-_RETIRED_STEPS = frozenset({"bib", "gaps", "barrier", "overrides", "outline", "refs", "check"})
-_RETIRED_UNIT_RE = re.compile(r"^(annotate|bib|write|assemble)-[0-9]+$")
+# Research's protocol: Merge, v3 annotations (positions and comments),
+# Describe for web works only, the shared bib build and links. A review
+# whose state names an older version (none: the per-domain protocol; 2:
+# annotations v2 and Describe for every work) re-runs Research.
+RESEARCH_VERSION = 3
+# The records an older review must redo: the annotations, the descriptions,
+# the bibs and links, and everything downstream of them.
+_RETIRED_STEPS = frozenset({"bib", "links", "gaps", "barrier", "overrides", "outline", "refs",
+                            "check"})
+_RETIRED_UNIT_RE = re.compile(r"^(annotate|describe|bib|write|assemble)-[0-9]+$")
 _RETIRED_STATE = ("fix_round", "fix_round_floor", "blocking_history", "checked_rounds",
-                  "step_counts", "yield_streak", "yielded_at", "action")
+                  "step_counts", "yield_streak", "yielded_at", "action", "describe_batches",
+                  "describe_id_attempts")
+
+
+def research_current(state: dict) -> bool:
+    """The review is researched by today's protocol (``RESEARCH_VERSION``) or a
+    newer one."""
+    version = state.get("research_version")
+    return isinstance(version, int) and not isinstance(version, bool) \
+        and version >= RESEARCH_VERSION
 
 
 def _retired(unit: str) -> bool:
@@ -800,30 +805,36 @@ def deliver_begun(ctx: Ctx, state: dict) -> bool:
 
 
 def retire_pre_merge_units(ctx: Ctx) -> list[str] | None:
-    """Move a review researched by the per-domain protocol onto Research v2,
-    once (``state["research_version"]``). Takes the state lock itself: call
-    it with the lock free (the worker's start).
+    """Move a review researched by an older Research protocol (the per-domain
+    one, or Research v2) onto today's (``RESEARCH_VERSION``), once
+    (``state["research_version"]``, older than today's or missing). Takes
+    the state lock itself: call it with the lock free (the worker's start).
 
     A review whose Deliver has begun is left alone: its delivered files
-    have moved, and ``decide`` never goes back from Deliver. A review with an
-    agents action still out waits: it is retired at a worker start after
-    the action settles. Otherwise, in
+    have moved, and ``decide`` never goes back from Deliver; it finishes on
+    its old files (the delivery code still reads a note with
+    ``RELEVANCE:``). A review with an agents action still out waits: it is
+    retired at a worker start after the action settles. Otherwise, in
     this order, each step saved: ``retiring`` is set and the phase reset to
-    Research; the records of ``annotate-*``, ``bib-*``, ``bib``, ``gaps``,
-    ``barrier``, ``overrides``, ``outline``, ``write-*``, ``refs``, ``check``
-    and ``assemble-*`` are dropped; ``build_done``, the fix loop's state,
-    the step counts, the yields, an agent action still out (its reports are
-    never adopted) and the retired units' attempt counts are cleared; then
-    the version is set; then ``retiring`` is popped. The find and verify
-    records, their attempts, ``broadened`` and ``issued`` are kept, so the
-    review resumes from Merge with its broaden history. Interrupted, it runs
-    again (idempotent); a ``retiring`` left after the version was set is
-    popped here and by ``init_run``. Returns the dropped units, or None when
-    nothing was retired."""
+    Research; the records of ``annotate-*``, ``describe-*``, ``bib-*``,
+    ``bib``, ``links``, ``gaps``, ``barrier``, ``overrides``, ``outline``,
+    ``write-*``, ``refs``, ``check`` and ``assemble-*`` are dropped;
+    ``build_done``, the fix loop's state, the step counts, the yields, an
+    agent action still out (its reports are never adopted: the worker
+    completes an action's units only after this ran), Describe's batch
+    state (``describe_batches``, ``describe_id_attempts``) and the retired
+    units' attempt counts are cleared; then the version is set; then
+    ``retiring`` is popped. The find, verify and merge records, their
+    attempts, ``broadened`` and ``issued`` are kept, so the review resumes
+    from Merge with its broaden history; Verify and Merge run again where
+    their own versions (``verify_version``, ``merge_version``) changed.
+    Interrupted, it runs again (idempotent); a ``retiring`` left after the
+    version was set is popped here and by ``init_run``. Returns the dropped
+    units, or None when nothing was retired."""
     store = ctx.store
     with store.state_lock():
         state = store.load_state()
-        if state.get("research_version") == RESEARCH_VERSION:
+        if research_current(state):
             if state.pop("retiring", None) is not None:
                 store.save_state(state)
             return None
@@ -860,7 +871,7 @@ def retire_pre_merge_units(ctx: Ctx) -> list[str] | None:
         state.pop("retiring", None)
         store.save_state(state)
         store.journal("pre_merge_units_retired", dropped=dropped,
-                      reason="Research v2: the review re-runs from Merge on")
+                      reason=f"Research v{RESEARCH_VERSION}: the review re-runs from Merge on")
     return dropped
 
 
@@ -892,9 +903,8 @@ def step_bib(ctx: Ctx, n_domains: int, *, current: Callable[[int], bool] | None 
     3. validates it (``bib_check``), runs ``enrich_bibliography.py`` and
        ``metadata_cleaner.py`` through ``ctx.run`` exactly as the
        researcher's stop hook did, and validates again, the ledgers included;
-    4. lists in ``basis_changed`` every kept work whose note basis is not the
-       abstract enrichment attested, and writes ``bib-<n>`` (inputs: what it
-       read, hashed before the build; outputs: everything it wrote).
+    4. writes ``bib-<n>`` (inputs: what it read, hashed before the build;
+       outputs: everything it wrote).
 
     Any failure is ``crashed`` for that domain and leaves no ``bib-<n>``: the
     rerun starts again from the inputs. With ``until`` (a call-bound
@@ -2361,7 +2371,10 @@ def _deliver_finish(ctx: Ctx, unit: str, *, before: str, outputs: dict, result: 
 
 
 def step_split(ctx: Ctx) -> StepResult:
-    """``split_delivery.py <merged bib> --plan <plan>``.
+    """``split_delivery.py <merged bib> --plan <plan>``, with the ``build``
+    record's ``key_remaps`` (``--remap``) and refused keys (``--refused``),
+    through which the split delivers the key tokens of notes and
+    KEY_POSITIONS.
 
     Bound to a clean check first. When the check is clean and current now,
     the record ``deliver-intent`` is (re)written (``write_intent``). When
@@ -2404,6 +2417,13 @@ def step_split(ctx: Ctx) -> StepResult:
 
     argv = [str(ctx.scripts / "split_delivery.py"), str(w / merged),
             "--plan", str(w / "lit-review-plan.md")]
+    build = (ctx.store.read_record("build") or {}).get("result") or {}
+    for r in build.get("key_remaps") or []:
+        if isinstance(r, list) and len(r) == 2:
+            argv += ["--remap", str(r[0]), str(r[1])]
+    for r in build.get("key_refused") or []:
+        if isinstance(r, list) and len(r) == 3:
+            argv += ["--refused", str(r[1])]
 
     def split_once() -> dict:
         name = _next_step_name(ctx, unit)

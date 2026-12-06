@@ -131,9 +131,10 @@ matches), ``flags`` (``build_done``, ``split_done``, ``cleanup_done``,
 streams), ``checked_rounds`` (``refs``, ``check``: the number of accepted
 assembler rounds when each last ran, so both run again after every round),
 ``ready_to_publish``, ``worker_active``, ``worker_restarts``,
-``last_next_at``, ``research_version`` (2: researched with Merge and
-Describe; ``pipeline_steps.retire_pre_merge_units`` moves an older review
-onto it at the worker's start, re-running it from Merge on) and
+``last_next_at``, ``research_version`` (3: researched with Merge,
+annotations v3 and Describe for web works only;
+``pipeline_steps.retire_pre_merge_units`` moves an older review, before
+Deliver, onto it at the worker's start, re-running it from Merge on) and
 ``retiring`` (set while that runs).
 
 Lock order: the worker lock first, then the state lock; the publish lock
@@ -1937,8 +1938,8 @@ def run_worker(ctx, run_id: str, *, steps: dict | None = None) -> None:
     table.update(steps or {})
     try:
         with pipeline_worker.hold_worker_lock(ctx.workdir):
-            # A review researched by the per-domain protocol moves onto
-            # Research v2 first (it takes the state lock itself).
+            # A review researched by an older Research protocol moves onto
+            # today's first (it takes the state lock itself).
             pipeline_steps.retire_pre_merge_units(ctx)
             _worker_loop(ctx, run_id, table)
     except (pipeline_worker.AlreadyRunning, _Superseded):
@@ -2256,9 +2257,9 @@ def _init_run_locked(workdir: Path, workspace: Path, name: str, *, topic, target
         _write_json_atomic(workdir / REQUEST_PATH, req)
 
         if not state.get("owner"):
-            # A new review: researched by Research v2 from the start.
+            # A new review: researched by today's Research from the start.
             state.setdefault("research_version", pipeline_steps.RESEARCH_VERSION)
-        if state.get("research_version") == pipeline_steps.RESEARCH_VERSION:
+        if pipeline_steps.research_current(state):
             # A retirement killed after setting the version (its last save).
             state.pop("retiring", None)
         # Describe's counters start again, like every agent unit's limit: a
