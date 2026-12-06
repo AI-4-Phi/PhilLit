@@ -2,7 +2,7 @@
 domain's annotations and Describe's index (PL-43).
 
 `build_shared_bib` reads Merge's `research/works.json`, every domain's slice
-`research/works-M.json` and v2 annotations `research/annotations-M.json`
+`research/works-M.json` and v3 annotations `research/annotations-M.json`
 (`validate_domain_annotations`), Describe's index, every Find round's report
 and slug file of the domain, the domain names in `plan.json`, the pick's
 provisional capture and Verify's raw records, and returns the bib text, the
@@ -10,7 +10,11 @@ files to materialise and the recorded drops. It writes nothing:
 `pipeline_steps.step_bib` writes, validates, enriches, cleans and records.
 A work several domains keep is one entry with one key (Merge's), the merged
 fields and one note (`note_text`), the same text in every keeping domain's
-bib.
+bib. The note holds a web work's description and each keeping domain's
+position group and comment; a comment or a group's relation line names
+other works only as `[key]` tokens, which the build writes as Merge's keys
+(`resolve_tokens`). The notes block's KEY_POSITIONS is code's, rendered from
+the domain's groups (`key_positions_text`).
 
 The accuracy rules it keeps:
 
@@ -35,9 +39,9 @@ The accuracy rules it keeps:
 * Annotate's text is checked by `validate_domain_annotations` (also the
   pipeline's semantic check of the annotator) for everything that would make
   the bib unwritable: unbalanced braces, LaTeX escapes, `,` in a tag, a
-  forged label (`forged_label_errors`), and an overview that does not
-  round-trip through `research_notes.parse_block` and
-  `bib_comments.comment_defects`. Find's `gaps`, `search_date` and
+  forged label (`forged_label_errors`), and an overview (with the rendered
+  KEY_POSITIONS) that does not round-trip through
+  `research_notes.parse_block` and `bib_comments.comment_defects`. Find's `gaps`, `search_date` and
   `search_sources` are written one line each and neutralised
   (`comment_safe`): Find's report check owns them, this is the backstop.
 
@@ -70,6 +74,7 @@ from pybtex.database import parse_string  # noqa: E402
 import research_notes  # noqa: E402
 from pipeline_store import loads_json  # noqa: E402
 from bib_comments import comment_defects  # noqa: E402
+from bib_identity import first_author_prose_surname as prose_surname  # noqa: E402
 from bib_validator import REQUIRED_FIELDS, check_latex_escapes  # noqa: E402
 from web_evidence import CAPTURE_DIR, SPAN_DELIM  # noqa: E402
 from web_evidence import _fold as span_fold  # noqa: E402
@@ -82,7 +87,13 @@ PLAN_JSON = "intermediate_files/pipeline/plan.json"
 DECISIONS = ("keep", "drop")
 IMPORTANCE = ("High", "Medium", "Low")
 FORBIDDEN_TAG_PARTS = ("EVIDENCE-", "INCOMPLETE", "METADATA_CLEANED")
-_TOP_KEYS = {"version", "domain", "works", "overview"}
+_TOP_KEYS = {"version", "domain", "works", "positions", "overview"}
+COMMENT_MAX_CHARS = 300
+# A position group's name that groups nothing in particular (compared
+# stripped and case-folded): a work that fits no position stays ungrouped.
+CATCH_ALL_NAMES = ("other", "miscellaneous", "various", "general")
+# The overview texts the annotator writes; code writes KEY_POSITIONS.
+OVERVIEW_LABELS = tuple(lb for lb in research_notes.IN_LABELS if lb != "KEY_POSITIONS")
 _FILL_KEYS = ("title", "authors", "date")
 # Verify's raw source name -> the cleaner's file-name prefix
 # (metadata_cleaner.detect_api_source reads the envelope's `source` first).
@@ -270,17 +281,19 @@ def comment_block(*, domain: str, search_date: str, papers_found: str,
     return "\n".join(lines) + "\n"
 
 
-def _overview_errors(overview: dict) -> list[str]:
-    """The overview must round-trip through the notes grammar unchanged."""
+def _overview_errors(overview: dict, key_positions: str = "") -> list[str]:
+    """The overview, with `key_positions` (the rendered KEY_POSITIONS text)
+    in its place, must round-trip through the notes grammar unchanged."""
     errs = []
-    for label in research_notes.IN_LABELS:
+    for label in OVERVIEW_LABELS:
         errs += text_errors(overview[label], f"overview {label}")
         if "@" in overview[label]:
             errs.append(f"overview {label} contains an `@` (it would end the notes block)")
     if errs:
         return errs
+    sections = {**overview, "KEY_POSITIONS": key_positions}
     block = comment_block(domain="x", search_date="x", papers_found="0", search_sources="x",
-                          sections=overview)
+                          sections=sections)
     defects = comment_defects(block)
     if defects:
         errs.append("the overview cannot be written into the notes block: " + "; ".join(defects))
@@ -293,12 +306,27 @@ def _overview_errors(overview: dict) -> list[str]:
                     + " (no line may start with an ALL-CAPS word and a colon, "
                       "and no line may be a run of `=`)")
         return errs
-    want = [(lb, overview[lb].strip()) for lb in research_notes.IN_LABELS
-            if overview[lb].strip()]
+    want = [(lb, sections[lb].strip()) for lb in research_notes.IN_LABELS
+            if sections[lb].strip()]
     if notes.sections != want:
         errs.append("the overview cannot be written into the notes block: a line in it "
                     "reads as a label or a rule")
     return errs
+
+
+def key_positions_text(groups) -> str:
+    """The KEY_POSITIONS text code writes: per group `(name, summary, keys,
+    relation or None)` the line `- <name>: <n> works - <summary>`, then
+    `  Works: <keys, comma-separated>` and, when there is one,
+    `  Relation: <relation>`. The indented lines never read as labels of the
+    notes block (`research_notes` reads a label only at column 0)."""
+    lines: list[str] = []
+    for name, summary, keys, relation in groups:
+        lines.append(f"- {name.strip()}: {len(keys)} works - {summary.strip()}")
+        lines.append("  Works: " + ", ".join(keys))
+        if relation:
+            lines.append(f"  Relation: {relation.strip()}")
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------- annotations
@@ -316,17 +344,21 @@ def _tag_errors(tags, where: str) -> list[str]:
                         f"({', '.join(FORBIDDEN_TAG_PARTS)})")
         if "," in t:
             errs.append(f"{where}: tag {t!r} contains a comma")
+        if t.strip().casefold() in {v.casefold() for v in IMPORTANCE}:
+            errs.append(f"{where}: tag {t!r} is an importance level (the pipeline writes "
+                        f"the importance itself)")
         errs += text_errors(t, f"{where}: tag {t!r}")
     return errs
 
 
-def _overview_field_errors(overview) -> list[str]:
-    labels = set(research_notes.IN_LABELS)
+def _overview_shape_errors(overview) -> list[str]:
+    labels = set(OVERVIEW_LABELS)
     if not isinstance(overview, dict) or set(overview) != labels \
             or not all(isinstance(overview[lb], str) for lb in labels):
         return ["overview must hold exactly the labels "
-                + ", ".join(research_notes.IN_LABELS) + ", each a string"]
-    return _overview_errors(overview)
+                + ", ".join(OVERVIEW_LABELS) + ", each a string (code writes KEY_POSITIONS "
+                "from positions)"]
+    return []
 
 
 def _str_list(v) -> bool:
@@ -357,30 +389,34 @@ def fill_errors(fill: dict, where: str) -> list[str]:
 
 # ---------------------------------------------------------- annotations
 
-ANNOTATIONS_V2 = 2
+ANNOTATIONS_VERSION = 3
 # `basis_sha256` is tolerated and never read (PL-93): the annotate record binds
-# the slice it read, which already names each work's text; a file an older
-# annotator wrote still carries the key.
-_WORK_KEYS_V2 = {"key", "decision", "reason", "relevance", "position", "importance", "tags",
-                 "basis_sha256"}
+# the slice it read, which already names each work's text.
+_WORK_KEYS = {"key", "decision", "reason", "importance", "tags", "comment", "basis_sha256"}
+_POSITION_KEYS = {"name", "summary", "works"}
+_POSITION_OPTIONAL = {"relation"}
 # research_notes' label grammar, the one owner of what reads as a label line
-# (an alias, not a copy): `CORE ARGUMENT:`, `RELEVANCE:`, `SEP (2020):`.
+# (an alias, not a copy): `CORE ARGUMENT:`, `COMMENT:`, `SEP (2020):`.
 _LABEL_LINE = research_notes._LABEL_RE
+# A work named in a comment or a relation line: `[<slice-local key>]` (local
+# keys hold no `]`).
+_TOKEN_RE = re.compile(r"\[([^\[\]]*)\]")
 
 
-# The labels code writes into a note (`note_text`). Agent text that holds
-# one anywhere would forge a part of the note: the bib folds the note onto
-# one line, so a line-start test alone protects nothing.
-FORGEABLE_LABELS = ("RELEVANCE:", "POSITION:", "CORE ARGUMENT:")
+# The labels code writes into a note (`note_text`), and `RELEVANCE:`, which
+# agent text must not hold either. Agent text that holds one anywhere would
+# forge a part of the note: the bib folds the note onto one line, so a
+# line-start test alone protects nothing.
+FORGEABLE_LABELS = ("RELEVANCE:", "POSITION:", "CORE ARGUMENT:", "COMMENT:")
 _DOMAIN_HEADER = re.compile(r"Domain \d+ \(")
 
 
 def forged_label_errors(text: str) -> list[str]:
     """Why `text` would forge a label of the note, or []: it holds, anywhere
-    and case-sensitively, `RELEVANCE:`, `POSITION:`, `CORE ARGUMENT:` or a
-    domain header `Domain <digits> (`. The one owner of this rule
-    (Annotate's and Describe's checks, plan acceptance's check of the domain
-    names, and the shared build's backstop)."""
+    and case-sensitively, `RELEVANCE:`, `POSITION:`, `CORE ARGUMENT:`,
+    `COMMENT:` or a domain header `Domain <digits> (`. The one owner of this
+    rule (Annotate's and Describe's checks and plan acceptance's check of the
+    domain names)."""
     found = [lb for lb in FORGEABLE_LABELS if lb in text]
     m = _DOMAIN_HEADER.search(text)
     if m:
@@ -402,26 +438,133 @@ def _label_line_errors(text: str, what: str) -> list[str]:
     return []
 
 
+def tokens(text: str) -> list[str]:
+    """The keys a comment or relation line names, `[key]` each, in order."""
+    return _TOKEN_RE.findall(text)
+
+
+def _token_errors(text: str, what: str, records) -> list[str]:
+    return [f"{what} names [{t}], which is not a record key of the works file (name "
+            f"another work only as [key], and write no other square brackets)"
+            for t in dict.fromkeys(tokens(text)) if t not in records]
+
+
+def _comment_errors(comment, key, records, where: str) -> list[str]:
+    if not isinstance(comment, str):
+        return [f"{where}: comment is not a string"]
+    if not comment.strip():
+        return [f"{where}: comment is empty (leave the key out when there is nothing to say)"]
+    errs: list[str] = []
+    if len(comment) > COMMENT_MAX_CHARS:
+        errs.append(f"{where}: comment is longer than {COMMENT_MAX_CHARS} characters")
+    errs += text_errors(comment, f"{where}: comment")
+    errs += _label_line_errors(comment, f"{where}: comment")
+    errs += [f"{where}: comment {e}" for e in forged_label_errors(comment)]
+    errs += _token_errors(comment, f"{where}: comment", records)
+    if isinstance(key, str) and key in tokens(comment):
+        errs.append(f"{where}: comment names the work itself ([{key}])")
+    return errs
+
+
+def _line_errors(value, what: str) -> list[str]:
+    """A position's name, summary or relation: one non-empty line the notes
+    block and a note can hold."""
+    if not isinstance(value, str) or not value.strip():
+        return [f"{what} is not a non-empty string"]
+    if len(value.strip().splitlines()) != 1:
+        return [f"{what} is not one line"]
+    errs = text_errors(value, what) + _label_line_errors(value, what)
+    errs += [f"{what} {e}" for e in forged_label_errors(value)]
+    if "@" in value:
+        errs.append(f"{what} contains an `@` (it would end the notes block)")
+    return errs
+
+
+def _position_errors(positions, kept: set[str], records) -> tuple[list[str], list]:
+    """(errors, the groups as `(name, summary, works, relation)`) of
+    `positions`: a list of objects with exactly `name`, `summary`, `works`
+    and optionally `relation`; no catch-all or repeated name; every member a
+    kept work, listed once, in at most one group."""
+    if not isinstance(positions, list):
+        return ["positions is not a list (write [] when the domain has no groups)"], []
+    errs: list[str] = []
+    groups = []
+    names: set[str] = set()
+    group_of: dict[str, str] = {}
+    for i, g in enumerate(positions):
+        where = f"positions[{i}]"
+        if not isinstance(g, dict):
+            errs.append(f"{where} is not an object")
+            continue
+        name = g.get("name")
+        if isinstance(name, str) and name.strip():
+            where = f"position {name.strip()!r}"
+        if not (_POSITION_KEYS <= set(g) <= _POSITION_KEYS | _POSITION_OPTIONAL):
+            errs.append(f"{where}: must have exactly the keys name, summary and works, "
+                        f"and optionally relation")
+        own = _line_errors(name, f"{where}: name")
+        own += _line_errors(g.get("summary"), f"{where}: summary")
+        if "relation" in g:
+            own += _line_errors(g["relation"], f"{where}: relation")
+            if isinstance(g["relation"], str):
+                own += _token_errors(g["relation"], f"{where}: relation", records)
+        if isinstance(name, str) and name.strip():
+            fold = name.strip().casefold()
+            if fold in CATCH_ALL_NAMES:
+                own.append(f"{where}: {name.strip()!r} is a catch-all name; leave a work "
+                           f"that fits no position ungrouped")
+            if fold in names:
+                own.append(f"{where}: the name is used twice")
+            names.add(fold)
+        members = g.get("works")
+        if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
+            own.append(f"{where}: works is not a list of keys")
+            members = []
+        elif not members:
+            own.append(f"{where}: has no works")
+        seen: set[str] = set()
+        for m in members:
+            if m in seen:
+                own.append(f"{where}: work {m} is listed twice")
+                continue
+            seen.add(m)
+            if m not in kept:
+                own.append(f"{where}: {m} is not a kept work of the domain")
+            elif m in group_of and group_of[m] != where:
+                own.append(f"{where}: {m} is in two groups ({group_of[m]} too); a work "
+                           f"belongs to at most one")
+            else:
+                group_of.setdefault(m, where)
+        errs += own
+        if not own:
+            groups.append((name.strip(), g["summary"].strip(), list(members),
+                           g["relation"].strip() if "relation" in g else None))
+    return errs, groups
+
+
 def validate_domain_annotations(ann, slice_) -> list[str]:
-    """Every reason Annotate's v2 file does not fit its slice `works-N.json`,
-    or [].
+    """Every reason Annotate's v3 file does not fit its slice `works-N.json`,
+    or []. Never raises: an agent writes the file, so any shape is an error.
 
     Keys equal the slice's record keys exactly, each once; `decision` keep or
-    drop; a non-empty `reason`; a kept work has `relevance` and `position`
-    (non-empty strings) and an `importance`; no unknown keys (so no `note`, `web_span` or `fill`: Describe
-    writes the work's part); no tag containing `EVIDENCE-`, `INCOMPLETE` or
-    `METADATA_CLEANED`, or a comma; `overview` holds exactly the five
-    `IN_LABELS`; no text the bib cannot hold. Neither text may
-    hold a line that reads as a label: code writes `RELEVANCE:` and
-    `POSITION:`."""
+    drop; a non-empty `reason`; a kept work has an `importance`; no unknown
+    keys (so no `relevance`, `position`, `note`, `web_span` or `fill`); no tag
+    containing `EVIDENCE-`, `INCOMPLETE` or `METADATA_CLEANED`, a comma, or an
+    importance level. An optional `comment` is a non-empty string of at most
+    `COMMENT_MAX_CHARS` that names other works only as `[key]` tokens of
+    record keys, never its own. `positions` (`_position_errors`) groups kept
+    works; `overview` holds exactly `OVERVIEW_LABELS`, and with KEY_POSITIONS
+    rendered from the groups it must round-trip through the notes block. No
+    text the bib cannot hold, and no text that holds a label code writes
+    (`forged_label_errors`) or a line that reads as a label."""
     if not isinstance(ann, dict):
         return ["the annotations file is not a JSON object"]
     errs: list[str] = []
-    unknown = sorted(set(ann) - _TOP_KEYS)
+    unknown = sorted(str(k) for k in set(ann) - _TOP_KEYS)
     if unknown:
         errs.append(f"unknown top-level keys: {', '.join(unknown)}")
-    if ann.get("version") != ANNOTATIONS_V2:
-        errs.append(f"version is not {ANNOTATIONS_V2}")
+    if ann.get("version") != ANNOTATIONS_VERSION:
+        errs.append(f"version is not {ANNOTATIONS_VERSION}")
     if isinstance(slice_, dict) and "domain" in slice_ and ann.get("domain") != slice_["domain"]:
         errs.append(f"domain is not {slice_['domain']}")
     records = {r["key"]: r for r in ((slice_ or {}).get("records") or []
@@ -432,6 +575,7 @@ def validate_domain_annotations(ann, slice_) -> list[str]:
         errs.append("works is not a list")
         works = []
     seen: set[str] = set()
+    kept: set[str] = set()
     for i, w in enumerate(works):
         where = f"works[{i}]"
         if not isinstance(w, dict):
@@ -440,7 +584,7 @@ def validate_domain_annotations(ann, slice_) -> list[str]:
         key = w.get("key")
         if isinstance(key, str):
             where = f"work {key}"
-        bad = sorted(set(w) - _WORK_KEYS_V2)
+        bad = sorted(str(k) for k in set(w) - _WORK_KEYS)
         if bad:
             errs.append(f"{where}: unknown keys: {', '.join(bad)}")
         if not isinstance(key, str) or key not in records:
@@ -455,22 +599,26 @@ def validate_domain_annotations(ann, slice_) -> list[str]:
         if not isinstance(w.get("reason"), str) or not w["reason"].strip():
             errs.append(f"{where}: reason is empty")
         errs += _tag_errors(w.get("tags", []), where)
+        if "comment" in w:
+            errs += _comment_errors(w["comment"], key, records, where)
         if decision != "keep":
             continue
-        for name in ("relevance", "position"):
-            text = w.get(name)
-            if not isinstance(text, str) or not text.strip():
-                errs.append(f"{where}: a kept work has no {name}")
-            else:
-                errs += text_errors(text, f"{where}: {name}")
-                errs += _label_line_errors(text, f"{where}: {name}")
-                errs += [f"{where}: {name} {e}" for e in forged_label_errors(text)]
+        if isinstance(key, str) and key in records:
+            kept.add(key)
         if w.get("importance") not in IMPORTANCE:
             errs.append(f"{where}: importance is not High, Medium or Low")
     for key in records:
         if key not in seen:
             errs.append(f"work {key}: missing (every record needs a decision)")
-    return errs + _overview_field_errors(ann.get("overview"))
+    pos_errs, groups = _position_errors(ann.get("positions"), kept, records)
+    errs += pos_errs
+    overview = ann.get("overview")
+    shape = _overview_shape_errors(overview)
+    if shape:
+        return errs + shape
+    if pos_errs:
+        groups = []                     # the overview is still checked on its own
+    return errs + _overview_errors(overview, key_positions_text(groups))
 
 
 # ------------------------------------------------------------------- build
@@ -484,10 +632,15 @@ class BuildResult:
     captures: dict[str, Path]           # rel output path -> provisional capture file
     raw: dict[str, Path]                # rel output path -> Verify's raw file
     inputs: list[str] = field(default_factory=list)
-    kept: list[dict] = field(default_factory=list)   # {key, provisional, basis_sha256, abstract, web}
+    # {key, provisional, basis_sha256, abstract, abstract_sha256, web,
+    #  importance, flag_raised}
+    kept: list[dict] = field(default_factory=list)
     # The shared build only: a domain's other local keys of one kept work ->
     # its final key (`final_keys` holds one local key per entry).
     aliases: dict[str, str] = field(default_factory=dict)
+    # Comments and relation lines left out (`build_shared_bib`): {"domain",
+    # "kind": "comment" | "relation", "key" | "position", "named", "reason"}.
+    text_drops: list[dict] = field(default_factory=list)
 
 
 def _domain_name(workdir: Path, n: int) -> str:
@@ -583,30 +736,81 @@ def _raw_rel(rel, n: int) -> str:
 #
 # After Merge, a work several domains keep is ONE entry, written with the
 # same text into every keeping domain's bib: the review-wide key Merge gave
-# it, the merged fields, and one note -- the work part Describe wrote (or a
-# fixed part code writes), then each keeping domain's relevance and position.
+# it, the merged fields, and one note -- the web work's description, then
+# each keeping domain's position group and comment.
 # `research_describe` and `research_merge` import this module, so both are
 # imported inside the functions that use them, never at the top.
 
 
-def note_text(work_part: str, parts: list[tuple[int, str, dict]]) -> str:
-    """The bib note of a work. `parts`: `(domain, domain name, annotation)`
-    of every keeping domain, any order. One keeping domain:
-    `CORE ARGUMENT: <work part>\\nRELEVANCE: <r>\\nPOSITION: <p>`; several:
-    the work part, then `\\n\\nDomain <n> (<name>):\\nRELEVANCE: <r>\\nPOSITION:
-    <p>` per domain in ascending order. (The bib writer folds each newline
-    run into a space.)"""
+def note_text(work_part: str | None,
+              parts: list[tuple[int, str, str | None, str | None]]) -> str:
+    """The bib note of a work, or "" when there is nothing to write (the
+    entry then has no `note`). `parts`: `(domain, domain name, position
+    name, comment)` of every keeping domain, any order. One keeping domain:
+    `CORE ARGUMENT: <work part>`, `POSITION: <name>`, `COMMENT: <text>`, one
+    per line, each only when present. Several: `CORE ARGUMENT: <work part>`
+    first when present, then per domain in ascending order that has a
+    position or a comment `Domain <n> (<name>):` and its lines, the blocks
+    apart by a blank line. (The bib writer folds each newline run into a
+    space.)"""
     parts = sorted(parts, key=lambda p: p[0])
     if not parts:
         raise ValueError("a note needs at least one keeping domain")
-    wp = work_part.strip()
 
-    def rp(a: dict) -> str:
-        return f"RELEVANCE: {a['relevance'].strip()}\nPOSITION: {a['position'].strip()}"
+    def lines(position, comment) -> list[str]:
+        out = []
+        if position and position.strip():
+            out.append(f"POSITION: {position.strip()}")
+        if comment and comment.strip():
+            out.append(f"COMMENT: {comment.strip()}")
+        return out
 
+    head = [f"CORE ARGUMENT: {work_part.strip()}"] if work_part and work_part.strip() else []
     if len(parts) == 1:
-        return f"CORE ARGUMENT: {wp}\n{rp(parts[0][2])}"
-    return wp + "".join(f"\n\nDomain {m} ({name}):\n{rp(a)}" for m, name, a in parts)
+        return "\n".join(head + lines(parts[0][2], parts[0][3]))
+    blocks = ["\n".join(head)] if head else []
+    for m, name, position, comment in parts:
+        own = lines(position, comment)
+        if own:
+            blocks.append("\n".join([f"Domain {m} ({name}):", *own]))
+    return "\n\n".join(blocks)
+
+
+def resolve_tokens(text: str, domain: int, kept_keys: dict[str, str]
+                   ) -> tuple[str | None, list[str]]:
+    """`text` (a comment or a relation line of `domain`) with each `[local]`
+    token written as `[<Merge key>]`, brackets kept, and the Merge keys it
+    names (in order, once each); or `(None, the tokens)` when any token names
+    a work `domain` did not keep (`kept_keys`: `domain`'s local keys of the
+    works it keeps -> Merge's key, `_kept_keys`).
+
+    A bracketed key is Merge's key. Resolution reads only the source
+    domain's annotations and `works.json`, so a shared work's text resolves
+    the same in every keeping domain's bib. A named work dropped later (the
+    bib step's own validation, Build's dedupe) or renamed by Build is
+    handled at delivery; until then the planner and writers may read a token
+    for a work their files do not hold: it is navigation text and licenses
+    nothing."""
+    found = tokens(text)
+    missing = [t for t in dict.fromkeys(found) if t not in kept_keys]
+    if missing:
+        return None, missing
+    resolved = _TOKEN_RE.sub(lambda m: f"[{kept_keys[m.group(1)]}]", text)
+    return resolved, list(dict.fromkeys(kept_keys[t] for t in found))
+
+
+def _names_author(text: str, work: dict) -> bool:
+    """True when the first author's surname of `work` (as running text names
+    it, `bib_identity.first_author_prose_surname`, braces stripped) occurs in
+    `text` as a whole word, case-insensitively. No surname never matches."""
+    fields = work.get("fields") if isinstance(work, dict) else None
+    author = (fields or {}).get("author")
+    surname = prose_surname(author if isinstance(author, str) else None)
+    surname = surname.replace("{", "").replace("}", "").strip()
+    if not surname:
+        return False
+    return re.search(rf"(?<!\w){re.escape(surname)}(?!\w)", text or "",
+                     re.IGNORECASE) is not None
 
 
 def _domain_names(workdir: Path) -> dict[int, str]:
@@ -673,6 +877,27 @@ def _kept_by(work: dict, kept: dict) -> dict[int, list[dict]]:
         if (m, local) in kept:
             out.setdefault(m, []).append(kept[(m, local)])
     return out
+
+
+def _kept_keys(works_obj, kept: dict) -> dict[int, dict[str, str]]:
+    """Per domain, its local keys of every work it keeps (any of its members
+    kept) -> the work's Merge key: what `resolve_tokens` resolves against.
+    From `works.json` members and the annotations alone."""
+    out: dict[int, dict[str, str]] = {}
+    for w in works_obj.get("works") or []:
+        locals_of: dict[int, list[str]] = {}
+        for mem in w.get("members") or []:
+            locals_of.setdefault(mem["domain"], []).append(mem["local"])
+        for m, locs in locals_of.items():
+            if any((m, loc) in kept for loc in locs):
+                for loc in locs:
+                    out.setdefault(m, {})[loc] = w["key"]
+    return out
+
+
+def _groups(ann: dict) -> list[dict]:
+    """A validated annotations file's position groups."""
+    return [g for g in ann.get("positions") or [] if isinstance(g, dict)]
 
 
 def _shared_inputs(workdir: Path, n: int, domains: list[int], works_obj, slices: dict,
@@ -788,12 +1013,13 @@ def _capture_rel(work: dict) -> str:
     return p.as_posix()
 
 
-def _work_part(work: dict, cid: str | None, entry: dict | None) -> tuple[str, dict | None]:
-    """(the note's work part, the description used or None)."""
+def _work_part(work: dict, cid: str | None, entry: dict | None
+               ) -> tuple[str | None, dict | None]:
+    """(the note's work part or None, the description used or None)."""
     import research_describe as rd  # noqa: PLC0415
 
     if cid is None:
-        return rd.NO_TEXT_WORK_PART, None
+        return None, None
     if entry is None:
         raise BibStepError(f"work {work['key']}: no description in the index for content id "
                            f"{cid} ({rd.index_rel(cid)}); Describe has not described it")
@@ -815,23 +1041,40 @@ def _work_part(work: dict, cid: str | None, entry: dict | None) -> tuple[str, di
 
 
 def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> BuildResult:
-    """Domain n's bib from Merge's `works.json`, every domain's slice and v2
+    """Domain n's bib from Merge's `works.json`, every domain's slice and v3
     annotations, and Describe's index; writes nothing.
 
-    Each work n keeps (any of n's members kept) is one entry under
-    the key Merge gave it, with the merged fields, `keywords` = the union of
-    every keeping domain's tags (domain order) and the highest importance any
-    gave, and `note_text` of the work part and every keeping domain's
-    relevance and position (a domain's first kept member in local-key order).
-    The work part is the indexed description, `NO_ARGUMENT_WORK_PART` when
-    it abstained, and `NO_TEXT_WORK_PART` when the work needs none
+    Each work n keeps (any of n's members kept) is one entry under the key
+    Merge gave it, with the merged fields, `keywords` = the union of every
+    keeping domain's tags (domain order) and the importance: the highest any
+    keeping domain gave, raised to High when Merge flagged the work
+    `highly_cited` (`kept[i]["flag_raised"]` says the flag did it). Its
+    `note` is `note_text` of the work part and, per keeping domain, the
+    position group of its first grouped kept member and the comment of its
+    first kept member with one (local-key order); no `note` when that is "".
+    The work part is the indexed description, `NO_ARGUMENT_WORK_PART` when it
+    abstained, and None when the work needs none
     (`research_describe.needs_description`); a needed description missing
-    from the index raises. A web work's fields, fills and drops are
-    `_web_entry`'s, from the pick's capture; its `web_span` is the
-    description's, and a web work without usable text gets neither fill nor
-    span. Raws and the capture are the pick's, materialised under n's
-    cleaner names and the work's key. So every keeping domain writes the
-    same entry text and the same drops for a work.
+    from the index raises.
+
+    A comment's tokens go through `resolve_tokens` with its own domain's
+    kept keys. A comment is left out when a token names a work its domain
+    did not keep, names the work itself, or names a work whose first
+    author's surname (`_names_author`) the commenting work's abstract (its
+    capture's text for a web work) does not hold. Each left-out text is
+    a `text_drops` record, written with the entry, so every keeping domain's
+    build records the same drops for a shared work.
+
+    KEY_POSITIONS in the notes block is code's (`key_positions_text`): n's
+    groups with the final keys of their members that reached this bib (a
+    group with none left is left out) and the relation line resolved like a
+    comment (an unresolved one is left out with a record; no surname check).
+
+    A web work's fields, fills and drops are `_web_entry`'s, from the pick's
+    capture; its `web_span` is the description's, and a web work without
+    usable text gets neither fill nor span. Raws and the capture are the
+    pick's, materialised under n's cleaner names and the work's key. So every
+    keeping domain writes the same entry text and the same drops for a work.
 
     `final_keys` maps one local key per entry (the first kept member);
     `aliases` maps n's other local keys of that work. `exclude`: local key ->
@@ -862,6 +1105,11 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
     inputs, need = _shared_inputs(workdir, n, domains, works_obj, slices, anns)
     held, locals_of = _held(works_obj, slices[n], n)
     kept_ann = _kept_annotations(anns)
+    kept_keys = _kept_keys(works_obj, kept_ann)
+    works_by_key = {w["key"]: w for w in works_obj["works"]}
+    group_of = {m: {loc: g["name"].strip() for g in _groups(anns[m]) for loc in g["works"]}
+                for m in domains}
+    text_drops: list[dict] = []
     slice_recs = {r["key"]: r for r in slices[n]["records"]}
     index = rd.described(workdir, need.values())
     entries: list[str] = []
@@ -899,6 +1147,7 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
         spans = [s.strip() for s in use.get("web_span") or []]
         fields = {k: v for k, v in work["fields"].items() if k != "abstract"}
         entry_type = work.get("entry_type") or "misc"
+        capture = None
         if cap_rel is not None:
             try:
                 data = (workdir / cap_rel).read_bytes()
@@ -915,20 +1164,33 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
             fields = web
         else:
             spans = []
-        parts = [(m, names.get(m, str(m)), by[m][0]) for m in by]
-        for m, _name, a in parts:
-            for name in ("relevance", "position"):
-                forged = forged_label_errors(a[name])
-                if forged:
-                    raise BibStepError(f"work {key}: domain {m}'s {name} " + forged[0])
+        own_text = (capture.get("text") if isinstance(capture, dict) else work.get("abstract"))
+        parts, work_drops = [], []
+        for m in by:
+            position = next((group_of[m][a["key"]] for a in by[m] if a["key"] in group_of[m]),
+                            None)
+            comment = None
+            said = next((a["comment"] for a in by[m] if isinstance(a.get("comment"), str)
+                         and a["comment"].strip()), None)
+            if said is not None:
+                comment, why, named = _resolve_comment(said, m, key, kept_keys.get(m, {}),
+                                                       works_by_key, own_text)
+                if why:
+                    work_drops.append({"domain": m, "kind": "comment", "key": key,
+                                       "named": named, "reason": why})
+            parts.append((m, names.get(m, str(m)), position, comment))
         anns_all = [a for m in by for a in by[m]]
-        importance = min((a["importance"] for a in anns_all), key=IMPORTANCE.index)
+        given = min((a["importance"] for a in anns_all), key=IMPORTANCE.index)
+        flag_raised = work.get("highly_cited") is True and given != "High"
+        importance = "High" if flag_raised else given
         tags: list[str] = []
         for a in anns_all:
             for t in a.get("tags") or []:
                 if t.strip() not in tags:
                     tags.append(t.strip())
-        fields["note"] = note_text(work_part, parts)
+        note = note_text(work_part, parts)
+        if note:
+            fields["note"] = note
         fields["keywords"] = ", ".join(tags + [importance])
         if spans:
             fields["web_span"] = f" {SPAN_DELIM} ".join(spans)
@@ -965,15 +1227,19 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
             if src not in RAW_PREFIX:
                 raise BibStepError(f"work {key}: unknown raw source {src!r}")
             raw[raw_out_rel(n, key, src)] = workdir / rel
+        text_drops += work_drops
         kept.append({"key": key, "provisional": rep,
                      "basis_sha256": desc.get("basis_sha256") if desc else None,
                      "abstract": work.get("abstract"),
                      "abstract_sha256": work.get("abstract_sha256"),
-                     "web": bool(work.get("web")), "importance": importance})
+                     "web": bool(work.get("web")), "importance": importance,
+                     "flag_raised": flag_raised})
     counts = {lvl: sum(1 for k in kept if k["importance"] == lvl) for lvl in IMPORTANCE}
     papers = (f"{len(kept)} total (High: {counts['High']}, Medium: {counts['Medium']}, "
               f"Low: {counts['Low']})")
     sections = dict(anns[n]["overview"])
+    sections["KEY_POSITIONS"] = _key_positions(anns[n], n, kept_keys.get(n, {}),
+                                               set(final_keys.values()), text_drops)
     gap_lines = "\n".join(f"- {g}" for g in gaps)
     own = sections.get("NOTABLE_GAPS", "").strip()
     sections["NOTABLE_GAPS"] = "\n".join(p for p in (own, gap_lines) if p)
@@ -981,7 +1247,45 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
                           search_sources=", ".join(sources) or "none", sections=sections)
     text = block + "".join("\n" + e for e in entries)
     return BuildResult(text=text, final_keys=final_keys, drops=drops, captures=captures,
-                       raw=raw, inputs=inputs, kept=kept, aliases=aliases)
+                       raw=raw, inputs=inputs, kept=kept, aliases=aliases,
+                       text_drops=text_drops)
+
+
+def _resolve_comment(comment: str, m: int, key: str, kept_keys: dict[str, str],
+                     works_by_key: dict, own_text) -> tuple[str | None, str | None, list[str]]:
+    """(the comment to write, None, its named keys) or (None, why it is left
+    out, the keys it names: local tokens when unresolved, else Merge keys)."""
+    text, named = resolve_tokens(comment, m, kept_keys)
+    if text is None:
+        return None, "names a work the domain did not keep", named
+    if key in named:
+        return None, "names the work itself", named
+    if not all(_names_author(own_text or "", works_by_key.get(k)) for k in named):
+        return None, "the named work's first author is not in the work's text", named
+    return text, None, named
+
+
+def _key_positions(ann: dict, n: int, kept_keys: dict[str, str], built: set[str],
+                   text_drops: list[dict]) -> str:
+    """Domain n's KEY_POSITIONS text (`key_positions_text`): each group with
+    the final keys of its members that reached the bib, once each; a group
+    with none left is left out; an unresolved relation is left out and
+    recorded in `text_drops`."""
+    groups = []
+    for g in _groups(ann):
+        keys = list(dict.fromkeys(kept_keys[loc] for loc in g["works"]
+                                  if kept_keys.get(loc) in built))
+        if not keys:
+            continue
+        relation = g.get("relation")
+        if relation is not None:
+            relation, named = resolve_tokens(relation, n, kept_keys)
+            if relation is None:
+                text_drops.append({"domain": n, "kind": "relation",
+                                   "position": g["name"].strip(), "named": named,
+                                   "reason": "names a work the domain did not keep"})
+        groups.append((g["name"], g["summary"], keys, relation))
+    return key_positions_text(groups)
 
 
 # ------------------------------------------------------- shared captures

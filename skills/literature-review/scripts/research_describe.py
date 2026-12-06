@@ -126,15 +126,11 @@ from research_bib import _FILL_KEYS as FILL_KEYS  # noqa: E402
 from research_bib import fill_errors, forged_label_errors, text_errors  # noqa: E402
 from web_evidence import MAX_SPANS, SPAN_DELIM, span_shape_error  # noqa: E402
 
-DESCRIBE_CONTRACT = 5
+DESCRIBE_CONTRACT = 6
 
-# Written by code as a work's description when it has none to give. Plain text:
-# one line, no braces, backslashes, pipes or percent signs (the bib step writes
-# it into a `note`).
-NO_TEXT_WORK_PART = (
-    "No abstract or usable page text was available for this work, so its "
-    "argument is not described."
-)
+# Written by code as the description of a web work whose describer abstained.
+# Plain text: one line, no braces, backslashes, pipes or percent signs (the bib
+# step writes it into a `note`).
 NO_ARGUMENT_WORK_PART = (
     "The available text does not state the work's argument."
 )
@@ -428,18 +424,17 @@ def _basis_sha(work: dict) -> str | None:
 
 
 def manifest(works_by_id: dict, ids, k: int) -> dict:
-    """Batch k's manifest: the payload of each id, sorted by id. Raises
-    KeyError for an id the work map lacks (no longer derivable)."""
+    """Batch k's manifest: the payload of each id (a web work, as every
+    needed work is), sorted by id. Raises KeyError for an id the work map
+    lacks (no longer derivable)."""
     entries = []
     for cid in sorted(set(ids)):
         work = works_by_id[cid]
-        web = None
-        if _is_web(work):
-            web = {"url": work["web"].get("url"),
-                   "capture_path": work["web"].get("capture_path"),
-                   "capture_sha256": work.get("capture_sha256"),
-                   "meta": work["web"].get("meta"),
-                   "missing": sorted(work["web"].get("missing") or [])}
+        web = {"url": work["web"].get("url"),
+               "capture_path": work["web"].get("capture_path"),
+               "capture_sha256": work.get("capture_sha256"),
+               "meta": work["web"].get("meta"),
+               "missing": sorted(work["web"].get("missing") or [])}
         entries.append({"id": cid, "entry_type": work.get("entry_type"),
                         "fields": work.get("fields") or {},
                         "basis_sha256": _basis_sha(work), "web": web})
@@ -569,11 +564,8 @@ def _desc_errors(d: dict, entry: dict, where: str, workdir) -> list[str]:
             errs.append(f"{where}: an abstaining description has a web_span")
         if fill:
             errs.append(f"{where}: an abstaining description has a fill")
-    if web is None:
-        if spans:
-            errs.append(f"{where}: web_span on a work that is not a web work")
-        if fill:
-            errs.append(f"{where}: fill on a work that is not a web work")
+    if not isinstance(web, dict):       # a manifest names only web works
+        errs.append(f"{where}: the manifest names no capture for this work")
         return errs
     if not spans and abstained is False:
         errs.append(f"{where}: a web work's description has no web_span")

@@ -182,11 +182,11 @@ def test_dropped_everywhere_needs_none():
     assert rd.needs_description(web(), set(), load_capture=loader()) is False
 
 
-def test_fixed_work_parts_are_safe_single_lines():
-    for part in (rd.NO_TEXT_WORK_PART, rd.NO_ARGUMENT_WORK_PART):
-        assert part and part == part.strip() and "\n" not in part
-        assert not any(c in part for c in "{}\\|%")
-    assert rd.NO_TEXT_WORK_PART != rd.NO_ARGUMENT_WORK_PART
+def test_the_fixed_work_part_is_a_safe_single_line():
+    part = rd.NO_ARGUMENT_WORK_PART
+    assert part and part == part.strip() and "\n" not in part
+    assert not any(c in part for c in "{}\\|%")
+    assert not hasattr(rd, "NO_TEXT_WORK_PART")
 
 
 def test_ids_unique_refuses_one_digest_for_two_payloads(monkeypatch):
@@ -807,3 +807,18 @@ def test_a_description_note_forging_a_label_fails_that_id(tmp_path):
     report, per_id = rd.check_descriptions(out_for(man, works=descs), man, workdir=tmp_path)
     assert report == [] and list(per_id) == [bad]
     assert "RELEVANCE:" in per_id[bad][0]
+
+
+@pytest.mark.parametrize("web", [None, "x", []])
+def test_a_manifest_entry_without_a_web_record_fails_its_id_closed(tmp_path, web):
+    """Only web works are described; a manifest entry without its web record
+    (a damaged file) fails that id and never raises."""
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
+    by_id, man, _sha_ = issued(tmp_path, works)
+    descs = [good_desc(e) for e in man["works"]]
+    bad = man["works"][0]["id"]
+    man = json.loads(json.dumps(man))
+    man["works"][0]["web"] = web
+    report, per_id = rd.check_descriptions(out_for(man, works=descs), man, workdir=tmp_path)
+    assert report == [] and list(per_id) == [bad]
+    assert "names no capture" in per_id[bad][0]

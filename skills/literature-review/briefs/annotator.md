@@ -2,7 +2,7 @@ You work unattended: nobody can answer a question while you run, so make every d
 {attempt_note}
 ## Objective
 
-Decide which of one domain's verified works belong in the review, and write a relevance, a position, an importance and tags for each work you keep, and the domain's overview, in the annotations file below. Judge every work from the text the record gives you, its abstract or, for a web work, its capture, because the later agents describe each work from your texts, and a text that says more than its source puts words into an author's mouth.
+Decide which of one domain's verified works belong in the review, rate each kept work's importance, sort the kept works into the domain's position groups, add a comment where a work's text leaves a connection unsaid, and write the domain's overview, in the annotations file below. Judge every work from the text the record gives you, its abstract or, for a web work, its capture. Never describe a work: its abstract sits beside your text in the bibliography, and a text that says more than its source puts words into an author's mouth.
 
 ## Inputs
 
@@ -32,7 +32,7 @@ The capture of each web work is at its `web.capture_path`, relative to the worki
 
 Write two files with the Write tool, in this order.
 
-1. Your annotations file, to `{annotations_path}`, in the shape your agent definition gives: one decision for every record of the works file, each key exactly once, and the five overview texts.
+1. Your annotations file, to `{annotations_path}`, in the shape your agent definition gives (version 3): one decision for every record of the works file, each key exactly once, the position groups, and the four overview texts.
 
 2. Your report, last, to `{report_path}`, in exactly this JSON shape:
 
@@ -47,5 +47,6 @@ Write the report only after the annotations file is saved. It is how the pipelin
 ## Boundaries
 
 - Write only your annotations file and your report. The works file and the captures are the pipeline's evidence; a change to them would break the check that ties each note to its text.
+- Name another work only as `[key]`, with a key of your works file, and state a relation between two works only when this work's abstract or capture names the other work's author.
 - Never correct a record's metadata. If you doubt it (a wrong edition, a review mistaken for the book), drop the work and say why: nothing doubtful is kept on a flag.
 - Keep to your domain. A work that matters to your key questions stays even when it also fits another domain.

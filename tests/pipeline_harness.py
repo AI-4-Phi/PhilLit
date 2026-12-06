@@ -31,7 +31,7 @@ import research_describe as rd  # noqa: E402
 
 RESEARCH = "intermediate_files/research"
 JSON_DIR = "intermediate_files/json"
-OVERVIEW = {"DOMAIN_OVERVIEW": "Overview.", "KEY_POSITIONS": "- A: b.",
+OVERVIEW = {"DOMAIN_OVERVIEW": "Overview.",
             "NOTABLE_GAPS": "Gaps.", "SYNTHESIS_GUIDANCE": "Guide.",
             "RELEVANCE_TO_PROJECT": "Relevant."}
 NAME = "autonomy-ai"
@@ -136,8 +136,9 @@ def finder(w, unit, attempt, works=6, issues=()):
 
 def annotator(w, unit, attempt, drop=()):
     """Keep every record of the domain's works slice (but the keys in
-    ``drop``), with a relevance and a position whose basis is the record's
-    abstract (annotations v2)."""
+    ``drop``), High, with one position group holding the first kept work
+    and, when the slice has a second record, a comment on the first kept work
+    naming it by token (annotations v3)."""
     n = int(unit.split("-")[1])
     slice_ = json.loads((w / RESEARCH / f"works-{n}.json").read_text(encoding="utf-8"))
     works = []
@@ -146,11 +147,17 @@ def annotator(w, unit, attempt, drop=()):
             works.append({"key": rec["key"], "decision": "drop", "reason": "off topic"})
             continue
         works.append({"key": rec["key"], "decision": "keep", "reason": "on topic",
-                      "relevance": "It bears on the question.", "position": "A view.",
-                      "importance": "High", "tags": ["autonomy"],
-                      "basis_sha256": rec["abstract_sha256"] or rec["capture_sha256"]})
+                      "importance": "High", "tags": ["autonomy"]})
+    kept_keys = [x["key"] for x in works if x["decision"] == "keep"]
+    others = [r["key"] for r in slice_["records"] if kept_keys and r["key"] != kept_keys[0]]
+    if kept_keys and others:
+        works[[x["key"] for x in works].index(kept_keys[0])]["comment"] = (
+            f"Answered by [{others[0]}] on the domain's first question.")
+    positions = [{"name": "Autonomy views", "summary": "Autonomy is self-rule.",
+                  "works": kept_keys[:1]}] if kept_keys else []
     apath = w / RESEARCH / f"annotations-{n}.json"
-    write_json(apath, {"version": 2, "domain": n, "works": works, "overview": dict(OVERVIEW)})
+    write_json(apath, {"version": 3, "domain": n, "works": works, "positions": positions,
+                       "overview": dict(OVERVIEW)})
     kept = sum(1 for x in works if x["decision"] == "keep")
     report(w, unit, {"attempt": attempt, "annotations_path": str(apath), "kept": kept,
                      "dropped": len(works) - kept})

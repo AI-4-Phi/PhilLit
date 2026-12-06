@@ -400,22 +400,35 @@ def test_an_annotator_attempt_is_checked_against_the_works_slice(rv):
     assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
     rec = ps.Store(w).read_record("annotate-1")
     assert rec["result"]["kept"] == 5 and rec["result"]["dropped"] == 1
-    assert rec["result"]["annotations_version"] == 2
+    assert rec["result"]["annotations_version"] == 3
     assert set(rec["inputs"]) == {"intermediate_files/briefs/annotate-1.md",
                                   f"{RESEARCH}/works-1.json",
                                   f"{RESEARCH}/captures-1/web6.json"}   # the slice's web work
     assert pl.annotate_current(ctx, 1)
-    # A v1 file (a note, no relevance) is refused.
-    v1 = json.loads(json.dumps(good))
-    v1["version"] = 1
-    v1["works"][0] = {k: v for k, v in v1["works"][0].items()
-                      if k not in ("relevance", "position")} | {"note": "CORE ARGUMENT: x."}
+    accepted = json.loads(path.read_text(encoding="utf-8"))
+    assert "[" in accepted["works"][0]["comment"] and accepted["positions"][0]["works"]
+    # A v2 file (relevance and position per work, KEY_POSITIONS written) is refused.
+    v2 = json.loads(json.dumps(good))
+    v2["version"] = 2
+    v2.pop("positions")
+    v2["overview"]["KEY_POSITIONS"] = "- A: 1 works - b."
+    v2["works"][0] = {k: v for k, v in v2["works"][0].items() if k != "comment"} | {
+        "relevance": "It bears on it.", "position": "A view."}
     a = issue(ctx, ["annotate-1"])
-    write_json(path, v1)
+    write_json(path, v2)
     report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
                              "annotations_path": str(path), "kept": 5, "dropped": 1})
     assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
-    assert "version is not 2" in rejections(w)[-1][1]
+    assert "version is not 3" in rejections(w)[-1][1]
+    # A v3 file whose comment names a work the slice does not hold is refused.
+    bad = json.loads(json.dumps(good))
+    bad["works"][0]["comment"] = "Answers [nobody2000x]."
+    a = issue(ctx, ["annotate-1"])
+    write_json(path, bad)
+    report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
+                             "annotations_path": str(path), "kept": 5, "dropped": 1})
+    assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
+    assert "[nobody2000x]" in rejections(w)[-1][1]
 
 
 def test_an_annotation_without_a_basis_is_accepted_and_stales_with_its_slice(rv):
@@ -433,7 +446,7 @@ def test_an_annotation_without_a_basis_is_accepted_and_stales_with_its_slice(rv)
     data = json.loads(path.read_text(encoding="utf-8"))
     for x in data["works"]:
         x.pop("basis_sha256", None)
-    data["works"][0]["relevance"] = "First paragraph.@@Second paragraph."
+    data["overview"]["DOMAIN_OVERVIEW"] = "First paragraph.@@Second paragraph."
     # A raw (unescaped) paragraph break inside the string, as the box run saw.
     path.write_text(json.dumps(data, indent=2).replace("@@", "\n\n"), encoding="utf-8")
     assert "First paragraph.\n\nSecond" in path.read_text(encoding="utf-8")
@@ -458,11 +471,11 @@ def test_an_annotate_record_binds_the_captures_its_web_records_name(rv):
     write(w / RESEARCH / "captures-1" / "unrelated.json", "{}")
     a = issue(ctx, ["annotate-1"])
     apath = w / RESEARCH / "annotations-1.json"
-    write_json(apath, {"version": 2, "domain": 1, "overview": {
-        "DOMAIN_OVERVIEW": "O.", "KEY_POSITIONS": "K.", "NOTABLE_GAPS": "G.",
-        "SYNTHESIS_GUIDANCE": "S.", "RELEVANCE_TO_PROJECT": "R."}, "works": [
-        {"key": "webx", "decision": "keep", "reason": "r", "relevance": "n.", "position": "p.",
-         "importance": "Low", "tags": [], "basis_sha256": "c" * 64}]})
+    write_json(apath, {"version": 3, "domain": 1, "overview": {
+        "DOMAIN_OVERVIEW": "O.", "NOTABLE_GAPS": "G.",
+        "SYNTHESIS_GUIDANCE": "S.", "RELEVANCE_TO_PROJECT": "R."}, "positions": [],
+        "works": [{"key": "webx", "decision": "keep", "reason": "r",
+                   "importance": "Low", "tags": [], "basis_sha256": "c" * 64}]})
     report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
                              "annotations_path": str(apath), "kept": 1, "dropped": 0})
     assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"]), rejections(w)

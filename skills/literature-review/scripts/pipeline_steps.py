@@ -662,9 +662,10 @@ def _bib_pass(ctx: Ctx, n: int, built, pointed: set, previous: list[str],
 
 def _bib_domain(ctx: Ctx, n: int) -> dict:
     """Build (``research_bib.build_shared_bib``: Merge's works, every
-    domain's v2 annotations, Describe's index), write, validate, enrich,
+    domain's annotations, Describe's index), write, validate, enrich,
     clean and validate domain n's bib; write ``bib-<n>`` (``bib_version``
-    ``BIB_VERSION``, with the build's ``aliases``). An entry the cleaner leaves invalid is
+    ``BIB_VERSION``, with the build's ``aliases``, its ``text_drops`` and the
+    keys whose importance the citation flag raised, ``flag_raised``). An entry the cleaner leaves invalid is
     dropped and the bib rebuilt without it (``BIB_CLEAN_PASSES``). Raises on
     any other failure (no record then)."""
     rb = _research_bib(ctx)
@@ -720,6 +721,8 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
               "entries": len(built.final_keys),
               "final_keys": built.final_keys, "aliases": built.aliases, "drops": built.drops,
               "basis_changed": basis_changed, "materialised": made,
+              "text_drops": built.text_drops,
+              "flag_raised": [k["key"] for k in built.kept if k["flag_raised"]],
               "enrichment": {k: enrich[k] for k in ("total", "enriched", "incomplete",
                                                     "incomplete_keys")},
               "cleaner": clean["summary"]}

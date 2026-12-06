@@ -19,7 +19,6 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "skills" / "literature-review" / "scripts"))
 sys.path.insert(0, str(ROOT / "skills" / "philosophy-research" / "scripts"))
 import research_bib  # noqa: E402
-import research_notes  # noqa: E402
 
 AGENTS = ROOT / "agents"
 BRIEFS = ROOT / "skills" / "literature-review" / "briefs"
@@ -140,8 +139,9 @@ def test_finder_names_verbatim_fetchers_the_barrier_accepts():
 
 def test_annotator_names_every_overview_label_and_copies_no_hash():
     text = _agent("literature-annotator")
-    for label in research_notes.IN_LABELS:
+    for label in research_bib.OVERVIEW_LABELS:
         assert f"`{label}`" in text, label
+    assert "Write no `KEY_POSITIONS`" in text      # code renders it from the groups
     # PL-93: the pipeline knows each work's text; the annotator copies no hash.
     assert "basis_sha256" not in text and "basis_sha256" not in _brief("annotator")
 
@@ -152,14 +152,52 @@ def test_annotator_states_the_validation_rules():
         assert marker in text, marker
     for value in research_bib.IMPORTANCE:
         assert f"`{value}`" in text, value
-    assert "`relevance`" in text and "`position`" in text
+    for name in research_bib.CATCH_ALL_NAMES:
+        assert f"`{name.capitalize()}`" in text, name
     # The labels the pipeline writes are forbidden in the annotator's texts.
-    for label in ("`RELEVANCE:`", "`POSITION:`", "`CORE ARGUMENT:`", "`Domain <n> (`"):
+    for label in ("`RELEVANCE:`", "`POSITION:`", "`COMMENT:`", "`CORE ARGUMENT:`",
+                  "`Domain <n> (`"):
         assert label in text, label
-    assert "No kept work has a `note`, `web_span` or `fill`" in text
-    assert "Claim nothing the text does not show" in text
+    assert f"at most {research_bib.COMMENT_MAX_CHARS} characters" in text
+    assert "No kept work has a `note`, `web_span`, `fill`, `relevance` or `position`" in text
     assert "A doubt about metadata is always a drop" in text
     assert "verified file" not in text
+
+
+def test_annotator_states_its_role_and_never_describes():
+    text = _agent("literature-annotator")
+    brief = _brief("annotator")
+    assert "You never describe a work" in text and "Never describe a work" in brief
+    # The D3 criteria, verbatim from the design.
+    for line in (
+        "**High, the review should cite it.** One of: it states or defends a position a "
+        "key question of the domain turns on, or is the main objection to one; it is the "
+        "origin or standard reference of a position; it addresses the user's research "
+        "idea directly; it has a high citation count for its age.",
+        "**Medium, cite where a section needs it.** It develops, applies, tests or answers "
+        "a High work, or is a recent work that moves the debate.",
+        "**Low, bibliography only.** It bears on the domain but adds no position or "
+        "evidence a High or Medium work does not carry.",
+        "Guide: 10-20 High works per domain, before the citation-count criterion adds its own.",
+        "High is a priority, not a mandate",
+        "The evidence tier is not a criterion."):
+        assert line in text, line
+    # The slice signals, the comment rule and the old texts gone.
+    assert "`stage` is `sep`" in text and "unverified hint" in text
+    assert "only when this work's own abstract or capture names the other work's author" in text
+    assert "`[key]`" in text and "`[key]`" in brief
+    for gone in ("`relevance`:", "`position`:", "relevance and its position",
+                 "same abstract or capture"):
+        assert gone not in text and gone not in brief, gone
+
+
+def test_every_annotator_stage_is_required_with_a_checklist_row():
+    text = _agent("literature-annotator")
+    checklist = text.split("## Before you write the report", 1)[1]
+    for n in (1, 2, 3, 4):
+        assert f"## Stage {n}:" in text and "(REQUIRED" in text.split(f"## Stage {n}:", 1)[1] \
+            .split("\n", 1)[0], n
+        assert f"- [ ] Stage {n}:" in checklist, n
 
 
 def test_annotator_example_validates_against_a_matching_works_slice():
@@ -168,13 +206,10 @@ def test_annotator_example_validates_against_a_matching_works_slice():
     block = text.split("## The annotations file", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
     ann = json.loads(block)
     abstract_sha, capture_sha = "a" * 64, "c" * 64
-    for w in ann["works"]:
-        for name in ("relevance", "position"):
-            if w.get(name) == "...":
-                w[name] = "It bears on the competence question."
     api = {"abstract_sha256": abstract_sha, "capture_sha256": None, "web": None}
     slice_ = {"version": 1, "domain": 3, "records": [
         dict(api, key="sosa2007virtue"),
+        dict(api, key="greco2010achieving"),
         {"key": "webpositionpaper3f2a1c", "abstract_sha256": None,
          "capture_sha256": capture_sha,
          "web": {"url": "https://example.org/post", "capture_path": "web_captures/x.json",
@@ -185,7 +220,10 @@ def test_annotator_example_validates_against_a_matching_works_slice():
         if v == "...":
             ann["overview"][k] = "Text."
     assert research_bib.validate_domain_annotations(ann, slice_) == []
-    for key in research_bib._WORK_KEYS_V2 - {"basis_sha256"}:     # tolerated, never asked
+    assert ann["version"] == research_bib.ANNOTATIONS_VERSION
+    for key in research_bib._WORK_KEYS - {"basis_sha256"}:     # tolerated, never asked
+        assert f'"{key}"' in block, key
+    for key in research_bib._POSITION_KEYS | research_bib._POSITION_OPTIONAL:
         assert f'"{key}"' in block, key
 
 

@@ -1292,7 +1292,7 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
         if errors:
             return errors
         works = ann["works"]
-        result["annotations_version"] = rb.ANNOTATIONS_V2
+        result["annotations_version"] = rb.ANNOTATIONS_VERSION
         result["kept"] = sum(1 for x in works if x["decision"] == "keep")
         result["dropped"] = len(works) - result["kept"]
         return []
@@ -1611,12 +1611,13 @@ def bib_current(ctx, n: int, barrier_outputs: dict | None = None,
 
 
 def annotate_current(ctx, n: int) -> bool:
-    """``annotate-<n>`` is current and holds v2 annotations: the one rule for
+    """``annotate-<n>`` is current and holds annotations of today's
+    ``research_bib.ANNOTATIONS_VERSION``: the one rule for
     ``gather_facts`` and the bib step (``step_bib(annotated=...)``)."""
     rb = pipeline_steps._research_bib(ctx)
     return (_unit_current(ctx, f"annotate-{n}")
             and _result(_record(ctx, f"annotate-{n}")).get("annotations_version")
-            == rb.ANNOTATIONS_V2)
+            == rb.ANNOTATIONS_VERSION)
 
 
 def describe_plan(ctx, state: dict, domains) -> DescribePlan:

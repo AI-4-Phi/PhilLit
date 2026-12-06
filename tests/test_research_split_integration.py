@@ -97,7 +97,7 @@ def _annotate(ctx, n):
     w = ctx.workdir
     ndom = len(json.loads((w / P / "plan.json").read_text(encoding="utf-8"))["domains"])
     assert st.step_merge(ctx, ndom)["status"] == "ok"
-    _annotate_v2(w, n)
+    _annotate_v3(w, n)
     _record_annotate(ctx, n)
     anns = {m: json.loads((w / rb.annotations_rel(m)).read_text(encoding="utf-8"))
             for m in range(1, ndom + 1) if (w / rb.annotations_rel(m)).is_file()}
@@ -109,7 +109,8 @@ def _record_annotate(ctx, n):
     w = ctx.workdir
     ctx.store.write_record(f"annotate-{n}",
                            inputs=ps.manifest(w, [rm.slice_rel(n), rb.annotations_rel(n)]),
-                           outputs={}, result={"step_status": "ok", "annotations_version": 2})
+                           outputs={}, result={"step_status": "ok",
+                                               "annotations_version": rb.ANNOTATIONS_VERSION})
 
 
 class Runner:
@@ -380,6 +381,7 @@ def test_a_domain_whose_every_work_is_dropped_gets_an_empty_bib(tmp_path, monkey
     ann = json.loads(ann_path.read_text(encoding="utf-8"))
     ann["works"] = [{"key": r["key"], "decision": "drop", "reason": "a review"}
                     for r in v["records"]]
+    ann["positions"] = []
     wj(w, f"{R}/annotations-1.json", ann)
     _record_annotate(ctx, 1)
     res = st.step_bib(ctx, 1)
@@ -457,7 +459,7 @@ def test_a_review_without_legacy_records_keeps_its_outline(tmp_path, monkeypatch
 
 # ============================================ shared entries (PL-43 Part 2)
 #
-# Merge -> v2 annotations and Describe's index (written here) -> the shared
+# Merge -> v3 annotations and Describe's index (written here) -> the shared
 # build through `pipeline_steps._bib_pass` (the real enrichment with faked
 # lookups, the real cleaner) -> the barrier (faked network) -> the real
 # dedupe.
@@ -468,7 +470,7 @@ import research_describe as rd  # noqa: E402
 import research_merge as rm  # noqa: E402
 from bib_build import _NEWLINE_RUN_RE  # noqa: E402
 
-OVERVIEW = {"DOMAIN_OVERVIEW": "Overview.", "KEY_POSITIONS": "- A: b.",
+OVERVIEW = {"DOMAIN_OVERVIEW": "Overview.",
             "NOTABLE_GAPS": "Gaps.", "SYNTHESIS_GUIDANCE": "Guide.",
             "RELEVANCE_TO_PROJECT": "Relevant."}
 NAMES = {1: "Free will", 2: "Moral luck"}
@@ -499,19 +501,29 @@ class SharedRunner(Runner):
         return super().__call__(step, argv)
 
 
-def _annotate_v2(w, n, drop=()):
+SILENT_TITLE = "Moral Luck Revisited"     # no group, no comment: its entry has no note
+
+
+def _annotate_v3(w, n, drop=()):
+    """Keep every record (but `drop`), High; the first kept record is the
+    domain's one position group; every kept record but the silent one gets
+    a comment."""
     sl = json.loads((w / rm.slice_rel(n)).read_text(encoding="utf-8"))
     works = []
     for rec in sl["records"]:
         if rec["key"] in drop:
             works.append({"key": rec["key"], "decision": "drop", "reason": "off topic"})
             continue
-        works.append({"key": rec["key"], "decision": "keep", "reason": "on topic",
-                      "relevance": f"Relevance of {rec['key']} to domain {n}.",
-                      "position": f"Position of {rec['key']} in domain {n}.",
-                      "importance": "High", "tags": [f"tag-{n}"],
-                      "basis_sha256": rec["abstract_sha256"] or rec["capture_sha256"]})
-    ann = {"version": 2, "domain": n, "works": works, "overview": OVERVIEW}
+        work = {"key": rec["key"], "decision": "keep", "reason": "on topic",
+                "importance": "High", "tags": [f"tag-{n}"]}
+        if rec["fields"].get("title") != SILENT_TITLE:
+            work["comment"] = f"Comment on {rec['key']} in domain {n}."
+        works.append(work)
+    kept = [x["key"] for x in works if x["decision"] == "keep"]
+    positions = [{"name": f"Views {n}", "summary": "One line.", "works": kept[:1]}] \
+        if kept else []
+    ann = {"version": 3, "domain": n, "works": works, "positions": positions,
+           "overview": OVERVIEW}
     wj(w, rb.annotations_rel(n), ann)
     return ann
 
@@ -535,7 +547,7 @@ def _shared_bibs(ctx, n_domains=2, drop=None):
     through the bib step's write-enrich-clean pass, in domain order."""
     w = ctx.workdir
     rm.write_merge(w, n_domains)
-    anns = {n: _annotate_v2(w, n, (drop or {}).get(n, ())) for n in range(1, n_domains + 1)}
+    anns = {n: _annotate_v3(w, n, (drop or {}).get(n, ())) for n in range(1, n_domains + 1)}
     works = _describe_all(w, anns)
     builds, cleans = {}, {}
     for n in range(1, n_domains + 1):
@@ -621,17 +633,20 @@ def test_shared_work_keeps_the_whole_note(tmp_path, monkeypatch, case):
         assert "abstract" in e1 and "abstract" not in e2
         assert e1["pages"] == "5-20" and "pages" not in e2
         assert "pages=5-20" in cleans[2]["summary"]["cleaned_entries"][key]
-    parts = [(n, NAMES[n], next(a for a in anns[n]["works"] if a["key"] == "frankfurt1971freedom"))
-             for n in (1, 2)]
-    # a work with an abstract is not described: its work part is the fixed sentence
-    whole = _flat(rb.note_text(rd.NO_TEXT_WORK_PART, parts))
+    # a work with an abstract is not described: the note holds only the domains' parts
+    whole = ("Domain 1 (Free will): POSITION: Views 1 COMMENT: Comment on "
+             "frankfurt1971freedom in domain 1. Domain 2 (Moral luck): POSITION: Views 2 "
+             "COMMENT: Comment on frankfurt1971freedom in domain 2.")
     assert e1["note"] == e2["note"] == whole
-    assert "Domain 1 (Free will)" in whole and "Domain 2 (Moral luck)" in whole
+    # a work with nothing to say reaches the bib, the barrier and Build without a note
+    silent = next(x["key"] for x in works["works"] if x["fields"]["title"] == SILENT_TITLE)
+    assert "note" not in _entry(w, 2, silent)
     report = _barrier(ctx, monkeypatch)
     assert report["status"] == "complete", report.get("degraded_by") or report
     merged, parsed, _out = _build_dedupe(ctx)
     assert merged[key]["note"] == whole
     assert parsed["key_remaps"] == []
+    assert silent in merged and "note" not in merged[silent]
     if case != "symmetric":            # Build kept the copy with the abstract
         assert "abstract" in merged[key]
 
@@ -873,9 +888,9 @@ def test_a_raw_newline_in_the_annotations_file_reaches_the_bib(tmp_path, monkeyp
     ctx = _verified_review(tmp_path, monkeypatch)
     w = ctx.workdir
     rm.write_merge(w, 2)
-    anns = {n: _annotate_v2(w, n) for n in (1, 2)}
-    _raw_newline(w, rb.annotations_rel(1), "Relevance of frankfurt1971freedom to domain 1.",
-                 "Relevance of frankfurt1971freedom to domain 1.\n\nA second paragraph.")
+    anns = {n: _annotate_v3(w, n) for n in (1, 2)}
+    _raw_newline(w, rb.annotations_rel(1), "Comment on frankfurt1971freedom in domain 1.",
+                 "Comment on frankfurt1971freedom in domain 1.\n\nA second paragraph.")
     for read in (pipeline._read_json, st._read_json_dict, pipeline_summary._read_json):
         got = read(w / rb.annotations_rel(1))
         assert isinstance(got, dict) and "A second paragraph." in json.dumps(got)
@@ -889,7 +904,7 @@ def test_a_raw_newline_in_the_annotations_file_reaches_the_bib(tmp_path, monkeyp
     assert errs == [], errs
     key = next(x["key"] for x in json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
                if x["fields"].get("doi") == FRANKFURT_DOI)
-    assert "to domain 1. A second paragraph." in _flat(_entry(w, 1, key)["note"])
+    assert "in domain 1. A second paragraph." in _flat(_entry(w, 1, key)["note"])
 
 
 def test_a_raw_newline_in_an_agent_report_is_read(tmp_path):

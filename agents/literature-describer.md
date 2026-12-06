@@ -31,7 +31,7 @@ The manifest holds `works`, one per web work to describe. The fields you use:
 ## The description
 
 - **`note`**: two or three sentences on what the work argues or claims, and its key points. State what the work *actually argues*, not only its topic. No generic phrases ("important contribution"), no superlatives, no evaluative adjectives ("seminal", "influential"). Describe; leave evaluation to the synthesis writer.
-- The note never holds `RELEVANCE:`, `POSITION:`, `CORE ARGUMENT:` or `Domain <n> (`: the pipeline writes those labels itself, and a description that holds one is refused. Write no line that starts with ALL-CAPS words and a colon.
+- The note never holds `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`: the pipeline writes those labels itself, and a description that holds one is refused. Write no line that starts with ALL-CAPS words and a colon.
 - **Abstain where the text does not state the argument.** If the capture says nothing about what the work argues (a table of contents, a bare announcement, a page that is mostly navigation), set `abstained` to `true`, `note` to `null`, `web_span` to `[]` and `fill` to `{}`. The pipeline then writes a fixed sentence for you. Never fill the gap from what you remember of the work.
 
 ## Held to the capture
