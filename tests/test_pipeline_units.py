@@ -420,15 +420,20 @@ def test_an_annotator_attempt_is_checked_against_the_works_slice(rv):
                              "annotations_path": str(path), "kept": 5, "dropped": 1})
     assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
     assert "version is not 3" in rejections(w)[-1][1]
-    # A v3 file whose comment names a work the slice does not hold is refused.
+    # A v3 structure error (a catch-all group) is refused; a content slip (a
+    # bracket naming no work of the slice) is not: the bib step drops it.
+    slip = json.loads(json.dumps(good))
+    slip["works"][0]["comment"] = "Answers [nobody2000x]."
+    assert pl.pipeline_steps._research_bib(ctx).validate_domain_annotations(
+        slip, json.loads((w / RESEARCH / "works-1.json").read_text(encoding="utf-8"))) == []
     bad = json.loads(json.dumps(good))
-    bad["works"][0]["comment"] = "Answers [nobody2000x]."
+    bad["positions"][0]["name"] = "Other"
     a = issue(ctx, ["annotate-1"])
     write_json(path, bad)
     report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
                              "annotations_path": str(path), "kept": 5, "dropped": 1})
     assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
-    assert "[nobody2000x]" in rejections(w)[-1][1]
+    assert "catch-all" in rejections(w)[-1][1]
 
 
 def test_an_annotation_without_a_basis_is_accepted_and_stales_with_its_slice(rv):

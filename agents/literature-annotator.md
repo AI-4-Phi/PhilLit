@@ -66,11 +66,11 @@ Write `positions`: the domain's position groups. Each group is an object with:
 - `name`: the position, in a few words ("Competence views").
 - `summary`: one line on what the works of the group hold.
 - `works`: the keys of its member works, each a kept work.
-- `relation` (optional): one line on how the group stands to other groups or how its members differ. Word it as your analysis of the domain ("the works in this group reject the reliabilist reading of [key]"), never as what one named author says about another.
+- `relation` (optional): one line on how the group stands to other groups or how its members differ. Word it as your analysis of the domain ("The works in this group reject the reading of luck in [key]."), never as what one named work says about another, and attribute nothing to a web page. Omit the key when there is none.
 
 Rules:
 
-- Put a work in at most one group, or in none. Leave a work that fits no position ungrouped.
+- Put only works you keep in a group, each once. Put a work in at most one group, or in none. Leave a work that fits no position ungrouped.
 - Write no catch-all group: never a group named `Other`, `Miscellaneous`, `Various` or `General`.
 - Write `[]` when the domain has no position groups.
 
@@ -80,17 +80,18 @@ The pipeline writes the domain's `KEY_POSITIONS` from your groups, with each gro
 
 Go through the kept works once more and decide for each whether it needs a `comment`. Most works get none: leave the key out.
 
-A comment is at most one sentence (at most 300 characters) and says only what the work's abstract or capture does not say:
+A comment is one sentence on one line (at most 300 characters) and says only what the work's abstract or capture does not say:
 
 - a relation to another work of your domain (it replies to, criticises, extends or tests that work), or
 - a particular fit, good or bad, to one of the domain's key questions, or, failing both, to the review's research idea.
 
 Rules:
 
-- **Name another work only as its key in square brackets**, `[key]`, with a key of your works file. The pipeline writes the final citekey in its place. Write no other square brackets.
+- **Name another work only as its key in square brackets**, `[key]`: one key per bracket, the key of a work you keep. The pipeline writes the final citekey in its place. Write no other square brackets anywhere in a comment or relation line (no `[sic]`, no `[1]`): the pipeline leaves out a comment or relation line that holds one.
 - **State a relation between two works only when this work's own abstract or capture names the other work's author.** The pipeline checks that the named work's first author's surname occurs in this work's text and drops the comment otherwise. A relation you know from memory but the text does not show belongs in no comment; express it through the groups.
 - **Never summarise the work** ("Argues that ...", "Finds ..."): the abstract does that. A comment that summarises is a defect.
 - Never name the work itself.
+- Omit the `comment` key when a work gets none.
 
 ## Web works: held to the capture
 
@@ -105,7 +106,7 @@ The `overview` object holds the domain's notes, exactly these four keys, each a 
 - `SYNTHESIS_GUIDANCE`: one or two sentences of suggestions for the synthesis.
 - `RELEVANCE_TO_PROJECT`: two or three sentences on how the domain connects to the research idea.
 
-Write no `KEY_POSITIONS`: the pipeline writes it from `positions`.
+Write no `KEY_POSITIONS`: the pipeline writes it from `positions`. Name works in the overview by author and year ("Sosa 2007"), never as `[key]`: the pipeline does not rewrite the overview.
 
 These texts are written into the domain's notes block, so the block's grammar binds them: no line may start with an ALL-CAPS word or phrase and a colon (write sub-labels as bullets: `- For: ...`, never `FOR: ...`), no line may be a run of `=`, and the text contains no `@`. Base the overview on the works you keep.
 
@@ -117,8 +118,8 @@ The pipeline writes your text into a BibTeX file and into each work's note, so t
 - No backslash escapes: write the Unicode letter (`é`, not `\'e`).
 - No comma inside a tag.
 - No `@` in the overview or in a group's name, summary or relation.
-- A group's name, summary and relation are one line each.
-- No text holds `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`, and no line starts with ALL-CAPS words and a colon: the pipeline writes the note's labels itself.
+- A comment and a group's name, summary and relation are one line each.
+- No text holds `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`: the pipeline writes the note's labels itself.
 
 ## The annotations file
 
@@ -141,7 +142,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
   "positions": [
     {"name": "Competence views", "summary": "Knowledge is success from the agent's competence.",
      "works": ["sosa2007virtue", "greco2010achieving"],
-     "relation": "The works in this group answer the luck objection that the policy paper [webpositionpaper3f2a1c] leaves open."}
+     "relation": "The works in this group reject the reading of luck in [webpositionpaper3f2a1c]."}
   ],
   "overview": {
     "DOMAIN_OVERVIEW": "...",
@@ -158,10 +159,10 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
 
 - [ ] Stage 1: every record of the works file has one decision with a reason; no key twice, no key that is not a record's.
 - [ ] Stage 2: every kept work has an importance and tags; no tag is `High`, `Medium` or `Low`; High goes by the criteria, about 10-20 per domain.
-- [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; each relation line is your analysis.
-- [ ] Stage 4: every comment is one sentence that says what the abstract does not, names other works only as `[key]`, and states a relation only when this work's text names the other author; no comment summarises the work.
+- [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; each relation line is your analysis and attributes nothing to a named work or a page.
+- [ ] Stage 4: every comment is one sentence on one line that says what the abstract does not, names other works only as `[key]` of works you keep, holds no other square brackets, and states a relation only when this work's text names the other author; no comment summarises the work.
 - [ ] No kept work has a `note`, `web_span`, `fill`, `relevance` or `position`.
-- [ ] The overview has the four keys, no `KEY_POSITIONS`, and no line in it starts with an ALL-CAPS label or holds an `@`.
+- [ ] The overview has the four keys, no `KEY_POSITIONS`, names works by author and year (never `[key]`), and no line in it starts with an ALL-CAPS label or holds an `@`.
 - [ ] The report is your last write, with `kept` and `dropped` counted from the file you wrote.
 
 **If any check fails, fix it before you write the report.**

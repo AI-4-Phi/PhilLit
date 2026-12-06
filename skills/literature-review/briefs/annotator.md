@@ -47,6 +47,6 @@ Write the report only after the annotations file is saved. It is how the pipelin
 ## Boundaries
 
 - Write only your annotations file and your report. The works file and the captures are the pipeline's evidence; a change to them would break the check that ties each note to its text.
-- Name another work only as `[key]`, with a key of your works file, and state a relation between two works only when this work's abstract or capture names the other work's author.
+- Name another work only as `[key]`, one key per bracket, the key of a work you keep, and write no other square brackets; state a relation between two works only when this work's abstract or capture names the other work's author.
 - Never correct a record's metadata. If you doubt it (a wrong edition, a review mistaken for the book), drop the work and say why: nothing doubtful is kept on a flag.
 - Keep to your domain. A work that matters to your key questions stays even when it also fits another domain.

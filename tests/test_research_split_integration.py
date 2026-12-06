@@ -882,15 +882,17 @@ def _raw_newline(w, rel, old, new):
 
 def test_a_raw_newline_in_the_annotations_file_reaches_the_bib(tmp_path, monkeypatch):
     """PL-94: every reader of the annotations file takes a raw newline inside a
-    string, the bib step builds, and the note holds the folded text."""
+    string, the bib step builds, and the notes block holds the paragraphs."""
     import pipeline
     import pipeline_summary
+    import research_notes
+    from stamp_evidence import split_entries
     ctx = _verified_review(tmp_path, monkeypatch)
     w = ctx.workdir
     rm.write_merge(w, 2)
     anns = {n: _annotate_v3(w, n) for n in (1, 2)}
-    _raw_newline(w, rb.annotations_rel(1), "Comment on frankfurt1971freedom in domain 1.",
-                 "Comment on frankfurt1971freedom in domain 1.\n\nA second paragraph.")
+    _raw_newline(w, rb.annotations_rel(1), '"DOMAIN_OVERVIEW": "Overview."',
+                 '"DOMAIN_OVERVIEW": "Overview.\n\nA second paragraph."')
     for read in (pipeline._read_json, st._read_json_dict, pipeline_summary._read_json):
         got = read(w / rb.annotations_rel(1))
         assert isinstance(got, dict) and "A second paragraph." in json.dumps(got)
@@ -902,9 +904,10 @@ def test_a_raw_newline_in_the_annotations_file_reaches_the_bib(tmp_path, monkeyp
     generation = ps.sha256_file(w / rm.WORKS_REL)
     _enrich, _clean, errs = st._bib_pass(ctx, 1, built, set(), [], generation, [])
     assert errs == [], errs
-    key = next(x["key"] for x in json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))["works"]
-               if x["fields"].get("doi") == FRANKFURT_DOI)
-    assert "in domain 1. A second paragraph." in _flat(_entry(w, 1, key)["note"])
+    notes = research_notes.parse_block(next(
+        c for c in split_entries((w / rb.bib_rel(1)).read_text(encoding="utf-8"))
+        if research_notes.is_research_block(c)))
+    assert dict(notes.sections)["DOMAIN_OVERVIEW"] == "Overview.\n\nA second paragraph."
 
 
 def test_a_raw_newline_in_an_agent_report_is_read(tmp_path):

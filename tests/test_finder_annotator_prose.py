@@ -186,6 +186,12 @@ def test_annotator_states_its_role_and_never_describes():
     assert "`stage` is `sep`" in text and "unverified hint" in text
     assert "only when this work's own abstract or capture names the other work's author" in text
     assert "`[key]`" in text and "`[key]`" in brief
+    assert "one key per bracket, the key of a work you keep" in text
+    assert "one key per bracket" in brief and "no other square brackets" in brief
+    assert "Omit the `comment` key" in text and "Omit the key when there is none" in text
+    assert "by author and year" in text
+    # the example's relation line is the annotator's analysis of its group
+    assert '"relation": "The works in this group reject' in text
     for gone in ("`relevance`:", "`position`:", "relevance and its position",
                  "same abstract or capture"):
         assert gone not in text and gone not in brief, gone

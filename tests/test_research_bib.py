@@ -324,15 +324,13 @@ def _pos(a):
     (lambda a: a["works"][0].update(tags=["x", "low"]), "importance"),
     (lambda a: a["works"][0].update(tags=["Medium"]), "importance"),
     (lambda a: a["works"][0].update(importance="Top"), "importance"),
-    (lambda a: a["works"][0].update(comment=3), "comment is not a string"),
-    (lambda a: a["works"][0].update(comment="  "), "comment is empty"),
+    (lambda a: a["works"][0].update(comment=3), "comment is not a non-empty string"),
     (lambda a: a["works"][0].update(comment="x" * 301), "longer than 300"),
     (lambda a: a["works"][0].update(comment="It fits. COMMENT: forged."), "label"),
-    (lambda a: a["works"][0].update(comment="It fits.\nNOTE: forged."), "label"),
+    (lambda a: a["works"][0].update(comment="It fits.\nNOTE: forged."), "one line"),
+    (lambda a: a["works"][0].update(comment="One.\nTwo."), "one line"),
+    (lambda a: a["works"][0].update(comment=["x"]), "comment is not a non-empty string"),
     (lambda a: a["works"][0].update(comment="unbalanced {brace"), "unbalanced braces"),
-    (lambda a: a["works"][0].update(comment="Replies to [nobody2000x]."), "nobody2000x"),
-    (lambda a: a["works"][0].update(comment="Replies to [frankfurt1971freedom]."),
-     "the work itself"),
     (lambda a: a.pop("positions"), "positions is not a list"),
     (lambda a: a.update(positions={"name": "x"}), "positions is not a list"),
     (lambda a: a["positions"].append("Compatibilism"), "not an object"),
@@ -342,12 +340,12 @@ def _pos(a):
     (lambda a: _pos(a).update(name=["x"]), "name"),
     (lambda a: _pos(a).update(name="Two\nlines"), "one line"),
     (lambda a: _pos(a).update(summary="x @ y"), "`@`"),
+    (lambda a: _pos(a).update(relation="x @ y"), "`@`"),
+    (lambda a: _pos(a).update(relation=3), "relation"),
+    (lambda a: _pos(a).update(summary=None), "summary"),
     (lambda a: _pos(a).update(summary="CORE ARGUMENT: x"), "label"),
     (lambda a: _pos(a).update(summary="unbalanced {brace"), "unbalanced braces"),
-    (lambda a: _pos(a).update(relation=""), "relation"),
-    (lambda a: _pos(a).update(relation=None), "relation"),
     (lambda a: _pos(a).update(relation="Line.\nRELEVANCE: x"), "relation"),
-    (lambda a: _pos(a).update(relation="Against [nobody2000x]."), "nobody2000x"),
     (lambda a: _pos(a).update(name="Other"), "catch-all"),
     (lambda a: _pos(a).update(name=" miscellaneous "), "catch-all"),
     (lambda a: _pos(a).update(name="VARIOUS"), "catch-all"),
@@ -356,13 +354,6 @@ def _pos(a):
                                       "works": [a["works"][1]["key"]]}), "twice"),
     (lambda a: _pos(a).update(works="frankfurt1971freedom"), "works is not a list"),
     (lambda a: _pos(a).update(works=[3]), "works is not a list"),
-    (lambda a: _pos(a).update(works=[]), "no works"),
-    (lambda a: _pos(a)["works"].append("frankfurt1971freedom"), "listed twice"),
-    (lambda a: _pos(a)["works"].append("nobody2000x"), "not a kept work"),
-    (lambda a: (a["works"].__setitem__(2, {"key": "smith2001other", "decision": "drop",
-                                            "reason": "off"})), "not a kept work"),
-    (lambda a: a["positions"].append({"name": "Libertarianism", "summary": "s",
-                                      "works": ["frankfurt1971freedom"]}), "two groups"),
     (lambda a: a["overview"].update(KEY_POSITIONS="- A: b."), "overview must hold"),
     (lambda a: a["overview"].pop("NOTABLE_GAPS"), "overview must hold"),
     (lambda a: a["overview"].update(NOTABLE_GAPS=3), "overview must hold"),
@@ -376,6 +367,34 @@ def test_each_annotation_error(workdir, mutate, needle):
     mutate(ann)
     errs = rb.validate_domain_annotations(ann, slice_)
     assert any(needle in e for e in errs), errs
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda a: a["works"][0].update(comment=None),
+    lambda a: a["works"][0].update(comment="  "),
+    lambda a: a["works"][0].update(comment="Replies to [nobody2000x]."),
+    lambda a: a["works"][0].update(comment="Replies to [frankfurt1971freedom]."),
+    lambda a: a["works"][0].update(comment="As quoted [sic] in [1] and [a, b]."),
+    lambda a: _pos(a).update(relation=None),
+    lambda a: _pos(a).update(relation=""),
+    lambda a: _pos(a).update(relation="Against [nobody2000x] [sic]."),
+    lambda a: _pos(a).update(works=[]),
+    lambda a: _pos(a)["works"].append("frankfurt1971freedom"),
+    lambda a: _pos(a)["works"].append("nobody2000x"),
+    lambda a: a["works"].__setitem__(2, {"key": "smith2001other", "decision": "drop",
+                                         "reason": "off"}),
+    lambda a: a["positions"].append({"name": "Libertarianism", "summary": "s",
+                                     "works": ["frankfurt1971freedom"]}),
+    lambda a: _pos(a).update(name="AI: the agency view"),
+    lambda a: _pos(a).update(summary="NOTE: a leading caps word reads mid-line."),
+    lambda a: a["works"][0].update(comment="AI: fits the second question."),
+], ids=lambda f: "")
+def test_content_slips_are_no_validation_error(workdir, mutate):
+    """What a comment or relation names and which works a group holds are
+    content: the build leaves a slip out with a record, never fails the file."""
+    _, _, slice_, ann = _pair(workdir)
+    mutate(ann)
+    assert rb.validate_domain_annotations(ann, slice_) == []
 
 
 _GARBAGE = [None, 3, [], {}, [[1]], {"a": [None]}]
@@ -406,7 +425,9 @@ def test_malformed_shapes_give_errors_never_raise(workdir, where, value):
         ann["overview"] = value
     errs = rb.validate_domain_annotations(ann, slice_)
     assert isinstance(errs, list) and all(isinstance(e, str) for e in errs)
-    assert errs or (where in ("tags", "positions") and value == [])   # both may be empty
+    valid = {("tags", "[]"), ("positions", "[]"), ("members", "[]"), ("comment", "None"),
+             ("relation", "None")}
+    assert errs or (where, repr(value)) in valid
 
 
 @pytest.mark.parametrize("basis", ["absent", None, "0" * 64, "c88aa8c9" + "0" * 56, [], 3])
@@ -1355,6 +1376,57 @@ def test_a_web_work_s_comment_is_checked_against_its_capture(workdir, names_him)
             "the named work's first author is not in the work's text"]
 
 
+@pytest.mark.parametrize("comment, reason, named", [
+    ("Answers [l1] as quoted [sic].", "holds a bracket that is not a key of the domain's works",
+     ["sic"]),
+    ("Answers [nobody2000x].", "holds a bracket that is not a key of the domain's works",
+     ["nobody2000x"]),
+    ("Answers [j1].", "names the work itself", None),
+])
+def test_a_comment_with_a_stray_bracket_is_dropped_at_build(workdir, comment, reason, named):
+    works = _three(workdir, decisions={1: {"j1": {"comment": comment}}})
+    jkey = work_key(works, JONES["title"])
+    built = build(workdir, 1)
+    assert "note" not in bib_fields.parse_entry_fields(chunk(built.text, jkey))
+    assert built.text_drops == [{"domain": 1, "kind": "comment", "key": jkey,
+                                 "named": named or [jkey], "reason": reason}]
+
+
+def test_group_members_are_cleaned_at_build(workdir):
+    """A member the domain dropped or that is no record key is left out with
+    a record, a repeat counts once silently, a work already in an earlier
+    group stays there, a group left empty is omitted, and a relation with a
+    stray bracket is left out with a record."""
+    works = _three(workdir, decisions={1: {"l1": "drop"}}, positions={1: [
+        group("Compatibilism", "f1", "f1", "l1", "nobody2000x", relation="See [1]."),
+        group("Luck views", "f1", "j1"),
+        group("Empty views", "l1")]})
+    fkey, jkey = work_key(works, FRANK_TITLE), work_key(works, JONES["title"])
+    built = build(workdir, 1)
+    want = (f"- Compatibilism: 1 work - One line.\n  Works: {fkey}\n"
+            f"- Luck views: 1 work - One line.\n  Works: {jkey}")
+    assert dict(research_notes.parse_block(block_text(built)).sections)["KEY_POSITIONS"] == want
+    member = [d for d in built.text_drops if d["kind"] == "member"]
+    assert member == [
+        {"domain": 1, "kind": "member", "position": "Compatibilism", "named": ["l1"],
+         "reason": "not a kept work of the domain"},
+        {"domain": 1, "kind": "member", "position": "Compatibilism", "named": ["nobody2000x"],
+         "reason": "not a kept work of the domain"},
+        {"domain": 1, "kind": "member", "position": "Luck views", "named": ["f1"],
+         "reason": "already in another position"},
+        {"domain": 1, "kind": "member", "position": "Empty views", "named": ["l1"],
+         "reason": "not a kept work of the domain"}]
+    assert [d for d in built.text_drops if d["kind"] == "relation"] == [
+        {"domain": 1, "kind": "relation", "position": "Compatibilism", "named": ["1"],
+         "reason": "holds a bracket that is not a key of the domain's works"}]
+    assert bib_fields.parse_entry_fields(chunk(built.text, fkey))["note"] == \
+        "POSITION: Compatibilism"
+    # domain 2 holds Jones too: domain 1's cleaned group reaches its note, no record in bib 2
+    b2 = build(workdir, 2)
+    assert chunk(b2.text, jkey) == chunk(built.text, jkey)
+    assert b2.text_drops == []
+
+
 def test_key_positions_rendered_by_code(workdir):
     """Members that did not reach the bib are left out (Lewis lacks its
     journal), a group left empty is left out, a relation's tokens become
@@ -1384,7 +1456,7 @@ def test_key_positions_rendered_by_code(workdir):
     want = (f"- Compatibilism: 2 works - Freedom fits determinism.\n"
             f"  Works: {fkey}, {jkey}\n"
             f"  Relation: The works here answer [{lkey}].\n"
-            f"- Libertarianism: 1 works - Choice is undetermined.\n"
+            f"- Libertarianism: 1 work - Choice is undetermined.\n"
             f"  Works: {kkey}")
     notes = research_notes.parse_block(block_text(built))
     assert dict(notes.sections)["KEY_POSITIONS"] == want
@@ -1486,7 +1558,7 @@ def test_round_trip_cannot_inject_a_field_or_entry(workdir):
     refused = [("comment", "a } b"), ("comment", "{"), ("tags", ["x}"]),
                ("tags", ["a,b"]), ("comment", "CORE ARGUMENT: x"),
                ("comment", "fine\nRELEVANCE: x"), ("comment", "x\r  POSITION: y"),
-               ("comment", "x\n DOMAIN OVERVIEW (A): y")]
+               ("comment", "x\n DOMAIN OVERVIEW (A): y"), ("comment", "two\nlines")]
     for name, value in refused:
         bad = {**ann, "works": [{**base, name: value}]}
         assert rb.validate_domain_annotations(bad, sl), (name, value)
@@ -1498,10 +1570,10 @@ def test_round_trip_cannot_inject_a_field_or_entry(workdir):
                 assert rb.validate_domain_annotations(bad, sl) == [], (name, value)
             else:
                 assert rb.validate_domain_annotations(bad, sl), (name, value)
-    for ok in ("SEP entries are thin here.", "As NASA puts it: fine.", "x\n" + EVIL):
+    for ok in ("SEP entries are thin here.", "As NASA puts it: fine.", EVIL):
         good = {**ann, "works": [{**base, "comment": ok}]}
         assert rb.validate_domain_annotations(good, sl) == [], ok
-    evil = {**base, "comment": "r\n" + EVIL,
+    evil = {**base, "comment": "r " + EVIL,
             "tags": ["t {title = {x}} @article{e}", "@comment{c}"]}
     wj(workdir, rb.annotations_rel(1), {**ann, "works": [evil]})
     works = json.loads((workdir / rm.WORKS_REL).read_text(encoding="utf-8"))
