@@ -431,6 +431,13 @@ def test_annotator_keeps_a_work_without_text_on_its_metadata_only():
 
 def test_annotator_says_which_mistakes_cost_the_text_and_which_the_file():
     text = _agent("literature-annotator")
-    assert ("A slip in what a comment, a relation line or a group's members name costs only "
-            "that text: the pipeline leaves it out and reports it.") in text
+    assert ("A slip in what a comment, a relation line or a group's members name (a key, a "
+            "bracket, an author the text does not show) costs only that text: the pipeline "
+            "leaves it out and reports it.") in text
+    assert "a comment longer than 300 characters or on more than one line" in text
+    checklist = text.split("## Before you write the report", 1)[1]
+    assert "no name contains `: <n> works - `" in checklist
+    assert "a work without an abstract or usable text has no comment" in checklist
+    assert "holds no `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`" \
+        in checklist
     assert "A broken structure refuses the whole file, and the task runs again:" in text

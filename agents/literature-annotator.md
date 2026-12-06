@@ -128,7 +128,7 @@ The pipeline writes your text into a BibTeX file and into each work's note, so t
 
 ## What a mistake costs
 
-A slip in what a comment, a relation line or a group's members name costs only that text: the pipeline leaves it out and reports it. A broken structure refuses the whole file, and the task runs again: a record missing, listed twice or not in the works file; an unknown key; a missing decision, reason or importance; a tag the rules above forbid; a group with a catch-all or repeated name, or a name or summary with a square bracket; any text that breaks the text rules above; an overview that breaks the notes grammar. Spend your care on these first.
+A slip in what a comment, a relation line or a group's members name (a key, a bracket, an author the text does not show) costs only that text: the pipeline leaves it out and reports it. A broken structure refuses the whole file, and the task runs again: a record missing, listed twice or not in the works file; an unknown key; a missing decision, reason or importance; a tag the rules above forbid; a comment longer than 300 characters or on more than one line; a group with a catch-all or repeated name, or a name or summary with a square bracket; any text that breaks the text rules above; an overview that breaks the notes grammar. Spend your care on these first.
 
 ## The annotations file
 
@@ -170,10 +170,10 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
 
 - [ ] Stage 1: every record of the works file has one decision with a reason; no key twice, no key that is not a record's.
 - [ ] Stage 2: every kept work has an importance and tags; no tag is `High`, `Medium` or `Low`; High goes by the criteria, about 10-20 per domain.
-- [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; no name is used twice; no name or summary holds a square bracket; each relation line is worded as your analysis, never as what one named work says about another, and attributes nothing to a page.
-- [ ] Stage 4: every comment is one sentence on one line that says what the abstract does not, names other works only as `[key]` of works you keep, holds no other square brackets, and states a relation only when this work's text names the other author; no comment summarises the work.
+- [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; no name is used twice; no name or summary holds a square bracket; no name contains `: <n> works - `; each relation line is worded as your analysis, never as what one named work says about another, and attributes nothing to a page.
+- [ ] Stage 4: every comment is one sentence on one line that says what the abstract does not, names other works only as `[key]` of works you keep, holds no other square brackets, and states a relation only when this work's text names the other author; no comment summarises the work; a work without an abstract or usable text has no comment and is in a position only when its title or venue alone places it.
 - [ ] No kept work has a `note`, `web_span`, `fill`, `relevance` or `position`.
-- [ ] The overview has the four keys, no `KEY_POSITIONS`, names works by author and year (never `[key]`), and no line in it starts with an ALL-CAPS label or holds an `@`.
+- [ ] The overview has the four keys, no `KEY_POSITIONS`, names works by author and year (never `[key]`), holds no `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`, and no line in it starts with an ALL-CAPS label or holds an `@`.
 - [ ] The report is your last write, with `kept` and `dropped` counted from the file you wrote.
 
 **If any check fails, fix it before you write the report.**

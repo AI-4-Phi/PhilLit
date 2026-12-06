@@ -950,28 +950,35 @@ def deliver_key_positions(text: str, resolve) -> tuple[str, list[dict]]:
     return key_positions_text(shown), removed
 
 
-# A key-shaped bracket in an overview section: lowercase ASCII, a letter
-# first, at least one digit (`[smith2020virtue]`; never `[sic]`, `[1]` or
-# `[Kane 1999]`).
-_OVERVIEW_KEY_RE = re.compile(r"\[([a-z][a-z0-9_]*[0-9][a-z0-9_]*)\]")
+# One bracketed token in an overview section, and the key shape a token
+# without a delivered key must have to lose its brackets: lowercase ASCII, a
+# letter first, at least one digit (`[smith2020virtue]`; never `[sic]`, `[1]`).
+_OVERVIEW_TOKEN_RE = re.compile(r"\[([^\[\]\s]+)\]")
+_OVERVIEW_KEY_RE = re.compile(r"[a-z][a-z0-9_]*[0-9][a-z0-9_]*")
 
 
 def deliver_overview(text: str, resolve) -> tuple[str, int]:
     """An overview section (any notes section but KEY_POSITIONS) as
     delivered, and how many brackets it unwrapped. The overview names works
-    by author and year; a `[x]` whose content is key-shaped (lowercase ASCII,
-    a letter first, a digit in it) is printed bare: as `resolve(x)` when it
-    names a delivered work, else as `x`. Every other bracket text (`[sic]`,
-    `[1]`, `[Kane 1999]`, a key without a digit) is left alone, so no
-    bracketed citekey with a year reaches a delivered file."""
+    by author and year, and the build resolves no token in it. A one-token
+    `[x]` is printed bare as `resolve(x)` when that names a delivered work
+    (a key without a year, `[smithndvirtue]`, included); otherwise, when `x`
+    is key-shaped (lowercase ASCII, a letter first, a digit in it), as `x`.
+    Every other bracket text (`[sic]`, `[1]`, `[Kane 1999]`) is left alone.
+    A key without a digit that names no delivered work stays bracketed
+    (accepted: it names nothing the reader can look up either way)."""
     count = 0
 
     def bare(m: re.Match) -> str:
         nonlocal count
+        token = m.group(1)
+        final = resolve(token)
+        if final is None and not _OVERVIEW_KEY_RE.fullmatch(token):
+            return m.group(0)
         count += 1
-        return resolve(m.group(1)) or m.group(1)
+        return final or token
 
-    return _OVERVIEW_KEY_RE.sub(bare, text), count
+    return _OVERVIEW_TOKEN_RE.sub(bare, text), count
 
 
 def _names_author(text: str, work: dict) -> bool:

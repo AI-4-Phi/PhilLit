@@ -39,9 +39,10 @@ removes its comment or relation line, a `Works:` key is removed (a position
 left without works goes whole; a key Build joined into one an earlier
 position lists is listed there only), and a comment that comes to name its
 own entry is removed; each removal is a SPLIT-NOTICE naming keys only. In
-the other notes sections (the overview), a key-shaped bracket is printed
-bare, under its delivered key when it names one, with one SPLIT-NOTICE for
-the file (`research_bib.deliver_overview`: `[sic]` and `[1]` stay). Other
+the other notes sections (the overview), a one-token bracket that names a
+delivered work is printed bare under its delivered key, and any other
+key-shaped bracket without its brackets, with one SPLIT-NOTICE for the file
+(`research_bib.deliver_overview`: `[sic]` and `[1]` stay). Other
 text is never touched: a description or an older review's `RELEVANCE:` note
 and prose KEY_POSITIONS may hold brackets that are no tokens
 (`research_bib.deliver_note`, `deliver_key_positions`). The track record

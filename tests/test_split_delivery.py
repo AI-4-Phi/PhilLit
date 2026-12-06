@@ -581,7 +581,7 @@ def test_a_track_record_entry_carries_no_note_and_so_no_key_token():
 OVERVIEW_TOKENS = V3_COMMENT.replace(
     "Compatibilists and libertarians disagree.",
     "Compatibilists [kane1999libertarian] and [old2001removed] disagree with "
-    "[gone2000missing] [sic] [1] [Kane 1999] [ibid].").replace(
+    "[gone2000missing] [sic] [1] [Kane 1999] [ibid] [smithndvirtue] [oldndx].").replace(
     "NOTABLE_GAPS:\n", "NOTABLE_GAPS:\nNobody answers [kane1999libertarian].\n")
 
 
@@ -590,15 +590,16 @@ def test_a_bracketed_key_in_an_overview_section_is_printed_bare(tmp_path):
     other key-shaped token (lowercase, a digit) without its brackets; other
     bracket text is left alone. One notice for the file."""
     bib, plan = _review(tmp_path, OVERVIEW_TOKENS + "\n" + v3_entry("kane1999libertarian")
-                        + "\n" + v3_entry("smith2010luck"))
-    r = _remap_cli(bib, plan, remaps=[("old2001removed", "smith2010luck")])
+                        + "\n" + v3_entry("smith2010luck") + "\n" + v3_entry("smithndvirtue"))
+    r = _remap_cli(bib, plan, remaps=[("old2001removed", "smith2010luck"),
+                                      ("oldndx", "smithndvirtue")])
     assert r.returncode == 0, r.stdout + r.stderr
     notes = (tmp_path / "research-notes-sop.md").read_text(encoding="utf-8")
     assert ("Compatibilists kane1999libertarian and smith2010luck disagree with "
-            "gone2000missing [sic] [1] [Kane 1999] [ibid].") in notes
+            "gone2000missing [sic] [1] [Kane 1999] [ibid] smithndvirtue smithndvirtue.") in notes
     assert "Nobody answers kane1999libertarian." in notes
     out = _out(r)
-    assert out.count("SPLIT-NOTICE: research-notes-sop.md: printed 4 bracketed citekeys in "
+    assert out.count("SPLIT-NOTICE: research-notes-sop.md: printed 6 bracketed citekeys in "
                      "the domain notes without brackets") == 1
     assert out.count("SPLIT-NOTICE: research-notes-sop.md: printed") == 1
     assert not re.search(r"\[[a-z][a-z0-9]*[0-9][a-z0-9]*\]", notes)
