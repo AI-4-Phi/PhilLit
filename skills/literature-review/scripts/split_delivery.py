@@ -20,8 +20,8 @@ stripped BY NAME from the annotated bib (WORKFLOW_MARKERS, cleaning_marker),
 never by shape, since an ALL-CAPS topical keyword (XCONST, POLCON, ...)
 shares that shape; the track record keeps them all. Each output is computed
 whole in memory; the track record is always written unless it fails to
-parse; the annotated bib is withheld when a note or keyword carries an
-undefined fault-line tag; a domain's research block is withheld alone (a
+parse; the annotated bib is withheld when a note as delivered or a keyword
+carries an undefined fault-line tag; a domain's research block is withheld alone (a
 SPLIT-NOTICE, its place named in the notes file) on an unrecognised label
 or unlabelled text, and the notes file only on an undefined tag in the
 text it would deliver; a file this run
@@ -208,29 +208,32 @@ def annotated_entry(chunk: str, defs: dict[str, str], keys: KeyMap | None = None
                     notices: list[str] | None = None, where: str = "") -> str:
     """The reference-manager form of one entry. With `keys`, the note's key
     tokens are delivered (`deliver_note`), each removal noticed in
-    `notices`; a note left empty is removed."""
+    `notices`; a note left empty is removed. The fault-line scan reads the
+    note as delivered: a tag in a removed comment is never written."""
+    header = se.entry_header(chunk)
+    notes: dict[int, str] = {}      # value_start -> the note as delivered
     undefined = set()
     for f in bib_fields.iter_fields(chunk):
-        name = f.name.lower()
-        if name == "note":
-            undefined.update(t for t in fault_lines.tags_in(f.value) if t not in defs)
-        elif name == "keywords":
-            undefined.update(t for t in _split_keywords(f.value)[0]
-                             if fault_lines.TAG_RE.fullmatch(t) and t not in defs)
-    if undefined:
-        raise fault_lines.UndefinedFaultLine(undefined)
-
-    header = se.entry_header(chunk)
-
-    def edit(f):
         name = f.name.lower()
         if name == "note":
             value = f.value
             if keys is not None and header is not None:
                 value = deliver_note(value, header[1], keys,
                                      notices if notices is not None else [], where)
-                if not value.strip():
-                    return None
+            notes[f.value_start] = value
+            undefined.update(t for t in fault_lines.tags_in(value) if t not in defs)
+        elif name == "keywords":
+            undefined.update(t for t in _split_keywords(f.value)[0]
+                             if fault_lines.TAG_RE.fullmatch(t) and t not in defs)
+    if undefined:
+        raise fault_lines.UndefinedFaultLine(undefined)
+
+    def edit(f):
+        name = f.name.lower()
+        if name == "note":
+            value = notes[f.value_start]
+            if keys is not None and header is not None and not value.strip():
+                return None
             return "{" + fault_lines.substitute(value, defs) + "}"
         if name == "keywords":
             kw = annotated_keywords(f.value)

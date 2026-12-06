@@ -1483,6 +1483,35 @@ def test_text_drops_and_flag_raises_are_reported_once_each(tmp_path):
         in digest
 
 
+def test_text_drops_and_flag_raises_show_the_delivered_key(tmp_path):
+    """Where Build joined a work into another, the bib step's key is shown as
+    the key the delivered bibliography holds. Slice-local keys and bracket
+    texts in ``named`` are not bib keys and stay as written."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    old, new = KEY_REMAP
+    rec = ctx.store.read_record("bib-1")
+    result = dict(rec["result"])
+    result["text_drops"] = [
+        {"domain": 1, "kind": "comment", "key": old, "named": [old],
+         "reason": "names the work itself"},
+        {"domain": 1, "kind": "comment", "key": "smith2019deep", "named": [old],
+         "reason": "the named work's first author is not in the work's text"},
+        {"domain": 1, "kind": "comment", "key": old, "named": [old],
+         "reason": "names a work the domain did not keep"}]
+    result["flag_raised"] = [old, new]
+    ctx.store.write_record("bib-1", inputs={}, outputs={}, result=result)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["text_drops"][:3] == [
+        {"domain": 1, "kind": "comment", "key": new, "named": [new],
+         "reason": "names the work itself"},
+        {"domain": 1, "kind": "comment", "key": "smith2019deep", "named": [new],
+         "reason": "the named work's first author is not in the work's text"},
+        {"domain": 1, "kind": "comment", "key": new, "named": [old],
+         "reason": "names a work the domain did not keep"}]
+    assert data["flag_raised"][0] == new and old not in data["flag_raised"]
+
+
 def test_records_without_text_drops_or_flag_raises_report_none(tmp_path):
     """A bib record of Research v2 has neither key: nothing is reported."""
     ctx = make_ctx(tmp_path)

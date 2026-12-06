@@ -465,8 +465,9 @@ def _comment_errors(comment, where: str) -> list[str]:
 def _position_errors(positions) -> tuple[list[str], list]:
     """(errors, the groups as `(name, summary, works, relation or None)`) of
     `positions`: a list of objects with exactly `name`, `summary`, `works`
-    and optionally `relation`; `name` and `summary` one line each (no `@`),
-    `relation` absent or one line (no `@`); no catch-all or repeated name;
+    and optionally `relation`; `name` and `summary` one line each (no `@`,
+    no square bracket: delivery resolves no token there), `relation` absent
+    or one line (no `@`); no catch-all or repeated name;
     `works` a list of strings. Which members count is the build's
     (`_clean_groups`): a member that is not a kept work, a repeat and a work
     already in another group are content, never a validation error."""
@@ -495,6 +496,9 @@ def _position_errors(positions) -> tuple[list[str], list]:
             own += _line_errors(value, f"{where}: {label}")
             if isinstance(value, str) and "@" in value:
                 own.append(f"{where}: {label} contains an `@` (it would end the notes block)")
+            if label != "relation" and isinstance(value, str) and ("[" in value or "]" in value):
+                own.append(f"{where}: {label} contains a square bracket; name and summary "
+                           f"name no work")
         if isinstance(name, str) and name.strip():
             fold = name.strip().casefold()
             if fold in CATCH_ALL_NAMES:
@@ -614,14 +618,15 @@ class BuildResult:
     captures: dict[str, Path]           # rel output path -> provisional capture file
     raw: dict[str, Path]                # rel output path -> Verify's raw file
     inputs: list[str] = field(default_factory=list)
-    # {key, provisional, basis_sha256, abstract, abstract_sha256, web,
-    #  importance, flag_raised}
+    # {key, provisional, importance, flag_raised}
     kept: list[dict] = field(default_factory=list)
     # The shared build only: a domain's other local keys of one kept work ->
     # its final key (`final_keys` holds one local key per entry).
     aliases: dict[str, str] = field(default_factory=dict)
-    # Comments and relation lines left out (`build_shared_bib`): {"domain",
-    # "kind": "comment" | "relation", "key" | "position", "named", "reason"}.
+    # Comments, position members and relation lines left out
+    # (`build_shared_bib`): {"domain", "kind": "comment" | "member" |
+    # "relation", "key" (comment) | "position" (member, relation), "named",
+    # "reason"}.
     text_drops: list[dict] = field(default_factory=list)
 
 
@@ -994,7 +999,8 @@ def _clean_groups(ann: dict, m: int, kept: dict) -> tuple[list[tuple], list[dict
     """Domain m's position groups as `(name, summary, members, relation or
     None)`, file order, and the member drops. A member counts when it is a
     local key m kept (`kept`: `_kept_annotations`); a repeat within a group
-    counts once, silently; a work already in an earlier group stays there.
+    is skipped silently, whatever became of its first mention; a work
+    already in an earlier group stays there.
     Each member left out is a `text_drops` record of kind `member`. A group
     may end up empty (the caller leaves it out)."""
     groups, drops = [], []
@@ -1002,9 +1008,11 @@ def _clean_groups(ann: dict, m: int, kept: dict) -> tuple[list[tuple], list[dict
     for g in ann.get("positions") or []:
         name = g["name"].strip()
         members: list[str] = []
+        seen: set[str] = set()
         for loc in g["works"]:
-            if loc in members:
+            if loc in seen:
                 continue
+            seen.add(loc)
             if (m, loc) not in kept:
                 why = "not a kept work of the domain"
             elif loc in placed:
@@ -1357,11 +1365,7 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
                 raise BibStepError(f"work {key}: unknown raw source {src!r}")
             raw[raw_out_rel(n, key, src)] = workdir / rel
         text_drops += work_drops
-        kept.append({"key": key, "provisional": rep,
-                     "basis_sha256": desc.get("basis_sha256") if desc else None,
-                     "abstract": work.get("abstract"),
-                     "abstract_sha256": work.get("abstract_sha256"),
-                     "web": bool(work.get("web")), "importance": importance,
+        kept.append({"key": key, "provisional": rep, "importance": importance,
                      "flag_raised": flag_raised})
     counts = {lvl: sum(1 for k in kept if k["importance"] == lvl) for lvl in IMPORTANCE}
     papers = (f"{len(kept)} total (High: {counts['High']}, Medium: {counts['Medium']}, "

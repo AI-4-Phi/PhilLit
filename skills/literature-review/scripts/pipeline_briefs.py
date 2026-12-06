@@ -457,7 +457,7 @@ def validate_plan(data: object, markdown: str) -> list[str]:
         if d["name"].strip() != name:
             errors.append(f"domain {n}: plan.json names it {d['name']!r}, "
                           f"the plan names it {name!r}")
-        # The name reaches every note as `Domain n (<name>):`.
+        # The name reaches a shared work's note as `Domain n (<name>):`.
         errors += [f"domain {n}: its name {e}" for e in forged_label_errors(comment_safe(d["name"].strip()))]
     return errors
 

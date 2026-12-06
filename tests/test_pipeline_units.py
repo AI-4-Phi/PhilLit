@@ -503,6 +503,22 @@ def test_an_annotator_attempt_is_checked_against_the_works_slice(rv):
                              "annotations_path": str(path), "kept": 5, "dropped": 1})
     assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
     assert "catch-all" in rejections(w)[-1][1]
+    # A square bracket in a group's name or summary is refused: delivery
+    # writes both as they stand. The fixed file is then accepted.
+    for part in ("name", "summary"):
+        bad = json.loads(json.dumps(good))
+        bad["positions"][0][part] = "Views of [nobody2000x]"
+        a = issue(ctx, ["annotate-1"])
+        write_json(path, bad)
+        report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
+                                 "annotations_path": str(path), "kept": 5, "dropped": 1})
+        assert not pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
+        assert f"{part} contains a square bracket" in rejections(w)[-1][1]
+    a = issue(ctx, ["annotate-1"])
+    write_json(path, good)
+    report(w, "annotate-1", {"attempt": a["attempts"]["annotate-1"],
+                             "annotations_path": str(path), "kept": 5, "dropped": 1})
+    assert pl.complete_unit(ctx, "annotate-1", a["attempts"]["annotate-1"])
 
 
 def test_an_annotation_without_a_basis_is_accepted_and_stales_with_its_slice(rv):

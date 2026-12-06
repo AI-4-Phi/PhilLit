@@ -340,6 +340,10 @@ def _pos(a):
     (lambda a: _pos(a).update(name=["x"]), "name"),
     (lambda a: _pos(a).update(name="Two\nlines"), "one line"),
     (lambda a: _pos(a).update(summary="x @ y"), "`@`"),
+    (lambda a: _pos(a).update(name="Views of [frankfurt1971freedom]"), "square bracket"),
+    (lambda a: _pos(a).update(name="a ] b"), "square bracket"),
+    (lambda a: _pos(a).update(summary="As in [frankfurt1971freedom]."), "square bracket"),
+    (lambda a: _pos(a).update(summary="Quoted [sic]."), "square bracket"),
     (lambda a: _pos(a).update(relation="x @ y"), "`@`"),
     (lambda a: _pos(a).update(relation=3), "relation"),
     (lambda a: _pos(a).update(summary=None), "summary"),
@@ -1224,10 +1228,6 @@ def test_an_abstained_web_work_keeps_its_fixed_part_and_others_get_none(workdir)
     assert page["note"] == f"CORE ARGUMENT: {rd.NO_ARGUMENT_WORK_PART}"
     assert "note" not in smith and "note" not in frank
     assert not hasattr(rd, "NO_TEXT_WORK_PART")
-    kept = {k["key"]: k for k in built.kept}
-    assert kept["smith2005moral"]["basis_sha256"] is None
-    assert kept[work_key(works, FRANK_TITLE)]["basis_sha256"] is None
-    assert kept[work_key(works, FULL_META["title"])]["basis_sha256"] == web["capture_sha256"]
 
 
 def test_a_missing_description_fails_closed(workdir):
@@ -1241,7 +1241,8 @@ def test_a_work_with_an_abstract_builds_without_a_description(workdir):
     assert not (workdir / rd.DESCRIBE_DIR).exists()
     built = build(workdir, 1)
     assert built.final_keys == {"frankfurt1971freedom": work_key(works, FRANK_TITLE)}
-    assert built.kept[0]["basis_sha256"] is None
+    assert "note" not in bib_fields.parse_entry_fields(chunk(built.text,
+                                                             work_key(works, FRANK_TITLE)))
 
 
 # ------------------------------------------------- comments and positions
@@ -1417,6 +1418,39 @@ def test_group_members_are_cleaned_at_build(workdir):
     assert b2.text_drops == []
 
 
+def test_a_repeated_member_gives_one_drop_record(workdir):
+    """A member repeated within one group is recorded once, whether it is
+    not a kept work or already sits in an earlier group."""
+    works = _three(workdir, decisions={1: {"l1": "drop"}}, positions={1: [
+        group("Compatibilism", "f1", "l1", "l1", "l1"),
+        group("Luck views", "j1", "f1", "f1")]})
+    built = build(workdir, 1)
+    assert [d for d in built.text_drops if d["kind"] == "member"] == [
+        {"domain": 1, "kind": "member", "position": "Compatibilism", "named": ["l1"],
+         "reason": "not a kept work of the domain"},
+        {"domain": 1, "kind": "member", "position": "Luck views", "named": ["f1"],
+         "reason": "already in another position"}]
+    assert work_key(works, FRANK_TITLE) in block_text(built)
+
+
+def test_a_position_name_with_a_colon_renders_mid_line_and_round_trips(workdir):
+    works = _three(workdir, positions={1: [
+        group("AI: the agency view", "f1", summary="Agents: what counts.")]})
+    fkey = work_key(works, FRANK_TITLE)
+    built = build(workdir, 1)
+    assert bib_fields.parse_entry_fields(chunk(built.text, fkey))["note"] == \
+        "POSITION: AI: the agency view"
+    sections = dict(research_notes.parse_block(block_text(built)).sections)
+    assert sections["KEY_POSITIONS"] == (f"- AI: the agency view: 1 work - Agents: what counts.\n"
+                                         f"  Works: {fkey}")
+
+
+def test_kept_records_carry_only_what_is_read(workdir):
+    _frank_both(workdir)
+    built = build(workdir, 1)
+    assert set(built.kept[0]) == {"key", "provisional", "importance", "flag_raised"}
+
+
 def test_key_positions_rendered_by_code(workdir):
     """Members that did not reach the bib are left out (Lewis lacks its
     journal), a group left empty is left out, a relation's tokens become
@@ -1527,7 +1561,6 @@ def test_web_without_verbatim_text_kept_with_no_fill_span_or_claim(workdir):
     assert "web_span" not in fields
     assert "note" not in fields           # no accepted capture: nothing describes it
     assert fields["title"] == "Luck and the Problem of Moral Responsibility"
-    assert built.kept[0]["basis_sha256"] is None and built.kept[0]["web"] is True
 
 
 EVIL = "a {b} title = {x} @article{evil, title = {y}} @comment{z} done"

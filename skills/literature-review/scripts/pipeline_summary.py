@@ -43,7 +43,8 @@ and its ``records`` with outcome ``conflict`` (``key``, ``raw``, ``detail``),
 reads, which the summary recomputes), the ``bib-<n>`` records' ``final_keys``, ``aliases``,
 ``drops``, ``text_drops`` (the annotator's comments, position members and
 relation lines the bib step left out) and ``flag_raised`` (the keys the
-citation flag raised to High; both absent in an older review's records),
+citation flag raised to High; both absent in an older review's records;
+their bib keys shown under Build's survivor),
 the ``build`` record's ``key_remaps`` and ``key_refused``, the
 ``merge`` record's ``error``, the describe index
 (``research_describe.described``), ``state["describe_batches"]`` and
@@ -720,11 +721,19 @@ def _not_kept(rows: list[dict]) -> dict:
             "merged": pick("merged"), "untraced": pick("untraced")}
 
 
-def _bib_texts(ctx, domains: list[dict]) -> tuple[list[dict], list[str]]:
+# The text-drop reasons whose ``named`` holds bib keys; under the others it
+# holds slice-local keys or bracket texts (``research_bib``).
+_NAMED_ARE_BIB_KEYS = ("names the work itself",
+                       "the named work's first author is not in the work's text")
+
+
+def _bib_texts(ctx, domains: list[dict], remap: dict) -> tuple[list[dict], list[str]]:
     """(the annotator's text the bib step left out, the keys the citation
     flag raised to High), from the ``bib-<n>`` records' ``text_drops`` and
     ``flag_raised`` (absent in an older review's records), in domain order.
-    A shared work's drop is in every keeping domain's record: each is listed
+    A bib key Build joined into another (``remap``: removed -> survivor) is
+    shown as the survivor, the key the delivered bibliography holds. A
+    shared work's drop is in every keeping domain's record: each is listed
     once."""
     drops: list[dict] = []
     seen: set[str] = set()
@@ -732,13 +741,24 @@ def _bib_texts(ctx, domains: list[dict]) -> tuple[list[dict], list[str]]:
     for d in domains:
         bib = _result(ctx, f"bib-{d['n']}") or {}
         for x in bib.get("text_drops") or []:
+            if not isinstance(x, dict):
+                continue
+            x = dict(x)
+            if x.get("kind") == "comment":
+                if isinstance(x.get("key"), str):
+                    x["key"] = remap.get(x["key"], x["key"])
+                if x.get("reason") in _NAMED_ARE_BIB_KEYS and isinstance(x.get("named"), list):
+                    x["named"] = [remap.get(k, k) if isinstance(k, str) else k
+                                  for k in x["named"]]
             sig = json.dumps(x, sort_keys=True)
-            if isinstance(x, dict) and sig not in seen:
+            if sig not in seen:
                 seen.add(sig)
                 drops.append(x)
         for k in bib.get("flag_raised") or []:
-            if isinstance(k, str) and k not in raised:
-                raised.append(k)
+            if isinstance(k, str):
+                k = remap.get(k, k)
+                if k not in raised:
+                    raised.append(k)
     return drops, raised
 
 
@@ -956,7 +976,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     remap_table = {r[0]: r[1] for r in remaps if len(r) == 2}
     refused = [list(r) for r in (build or {}).get("key_refused") or []]
     domains = [_domain(ctx, d, res, remap_table, refused) for d in plan_domains]
-    text_drops, flag_raised = _bib_texts(ctx, plan_domains)
+    text_drops, flag_raised = _bib_texts(ctx, plan_domains, remap_table)
 
     sections = []
     for s in _outline_sections(ctx):

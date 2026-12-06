@@ -473,6 +473,19 @@ def test_a_comment_naming_an_absent_work_is_removed_with_a_notice(tmp_path):
     _no_token_delivered(tmp_path)
 
 
+def test_an_undefined_tag_only_in_a_removed_comment_withholds_nothing(tmp_path):
+    """The fault-line scan reads the note as delivered: a tag in a comment
+    that delivery removes is never written, so it withholds no file."""
+    note = "POSITION: Compatibilism COMMENT: Replies to [gone2000missing] on FL9.9."
+    bib, plan = _review(tmp_path, v3_entry("kane1999libertarian")
+                        + "\n" + v3_entry("smith2010luck", note))
+    r = _remap_cli(bib, plan)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _summary(r)["errors"] == []
+    assert _note(tmp_path, "smith2010luck") == "POSITION: Compatibilism"
+    assert "removed a comment from the note of smith2010luck" in _out(r)
+
+
 def test_a_note_left_empty_is_removed(tmp_path):
     note = "COMMENT: Replies to [gone2000missing]."
     bib, plan = _review(tmp_path, v3_entry("smith2010luck", note))
