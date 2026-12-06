@@ -32,8 +32,12 @@ Edge cases the pipeline accepts and will not fix: each is rare, or loses a DOI, 
 
 - **Web spans.** The 6-40-word grammar and the containment check run only at the barrier, after the annotator can no longer be retried.
 - **Finder prompt rules.** The finder's required stages are prompt-only. The run summary shows the finder's self-reported source count.
-- **Outline and write records** bind their briefs, not the bib records they read. A bib rebuilt after Outline is not caught as stale.
+- **Outline and write records** bind their briefs and the bibs' keys and importance ratings, not the other text of the bib records they read. A bib rebuilt after Outline with the same keys and ratings is not caught as stale.
 - **Broadened rounds.** A broadened round's search outputs are not hash-checked against the earlier round's pointers.
+
+## Writers' files
+
+- **A Low work no section names reaches no writer.** A section writer receives the works its section names, the High and Medium works of its domains and the user-named works. A work rated Low that no section names is in no writer's file, so a review can leave out a work it should discuss. The synthesis planner sees every Low work as one line and can name one. Card PL-99 ("Monitor whether cutting Low works from writers' files leaves out works a review should discuss") tracks whether this costs a review a work.
 
 ## Time
 

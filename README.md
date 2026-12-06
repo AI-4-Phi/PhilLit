@@ -113,7 +113,7 @@ Three smaller skills share the review's search and verification tools. Ask in yo
 The review runs as one Claude Code workflow. A Python pipeline decides every step and enforces every check; AI agents do the reading and writing.
 
 1. **Plan** — an agent breaks your topic into searchable research domains
-2. **Research** — for each domain, a finder agent searches the academic databases and points to candidate works; the pipeline verifies them and merges the works of all domains into one record each; an annotator agent per domain decides what to keep and writes its domain's part of the notes, a describer agent describes each kept work once, and the pipeline builds the domain bibliographies. How much a finder finds depends strongly on the effort level it runs at; PhilLit runs the finders at medium effort, which keeps a review's cost down but finds less literature than high effort would; to change it, set `PHILLIT_FINDER_EFFORT` in `.env` to `low`, `medium`, `high`, `xhigh` or `max`
+2. **Research** — for each domain, a finder agent searches the academic databases and points to candidate works; the pipeline verifies them and merges the works of all domains into one record each; an annotator agent per domain decides what to keep, rates how important each kept work is, groups the works by position and comments where a work's text leaves a connection unsaid, a describer agent describes each kept web page once, and the pipeline builds the domain bibliographies, raising a highly cited work to the top importance rating. How much a finder finds depends strongly on the effort level it runs at; PhilLit runs the finders at medium effort, which keeps a review's cost down but finds less literature than high effort would; to change it, set `PHILLIT_FINDER_EFFORT` in `.env` to `low`, `medium`, `high`, `xhigh` or `max`
 3. **Evidence** — the pipeline verifies every reference and records what the review may claim about it: from its full text, its abstract, a web page, an encyclopedia entry, or only that it exists
 4. **Outline** — an agent designs the structure of the review from the collected literature
 5. **Write** — one agent per section drafts it, checking each claim against what the evidence allows
@@ -181,6 +181,7 @@ reviews/[topic]/
     ├── literature-[topic]-merged.bib # Pre-split bib (notes and all), kept as a fallback
     ├── literature-domain-*.bib       # Per-domain BibTeX files
     ├── synthesis-outline.md          # Review structure
+    ├── views/                        # The bibliography files the outline planner and each writer read
     ├── synthesis-section-*.md        # Individual sections
     ├── tier-overrides.md             # Works your request named that the evidence would have barred
     ├── run-digest.md                 # The short version shown at the end, pointing to run-summary.md

@@ -15,7 +15,7 @@ Agent frontmatter now supports `memory: user | project | local`, giving the agen
 
 ### 2. Prompt-based hooks (`"type": "prompt"`) for annotation quality
 
-Hooks can now be LLM-judged instead of `"type": "command"`. Scripts validate BibTeX *syntax*; nothing mechanically enforces the *annotation quality* rules in `literature-annotator.md` (no superlatives, no generic phrases, substantive CORE ARGUMENT/RELEVANCE/POSITION notes). A prompt-type SubagentStop hook could judge the annotator's `last_assistant_message` (now provided in SubagentStop input) or sampled note fields. Cost: every annotator completion incurs an LLM evaluation; failure modes need a loop guard (`stop_hook_active`).
+Hooks can now be LLM-judged instead of `"type": "command"`. Scripts validate BibTeX *syntax*; nothing mechanically enforces the *annotation quality* rules in `literature-describer.md` (no superlatives, no generic phrases, a substantive CORE ARGUMENT) and `literature-annotator.md` (a comment says what the abstract does not and never summarises the work). A prompt-type SubagentStop hook could judge the agent's `last_assistant_message` (now provided in SubagentStop input) or sampled note fields. Cost: every annotator or describer completion incurs an LLM evaluation; failure modes need a loop guard (`stop_hook_active`).
 
 ### 3. `disallowedTools` on agents
 

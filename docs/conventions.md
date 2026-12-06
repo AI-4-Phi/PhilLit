@@ -97,23 +97,37 @@ author = {Smith, John and Jones, Mary and Brown, David}
   title = {Title of Paper},
   year = {YYYY},
   howpublished = {arXiv:XXXX.XXXXX},
-  note = {arXiv:XXXX.XXXXX. CORE ARGUMENT: ... RELEVANCE: ... POSITION: ...},
+  note = {arXiv:XXXX.XXXXX. POSITION: ... COMMENT: ...},
   keywords = {topic-tag, preprint, Medium}
 }
 ```
-Combine the arXiv ID and annotation in a **single `note` field**. Do NOT use separate `note` fields for the ID and the annotation.
+Combine the arXiv ID and the note in a **single `note` field**. Do NOT use separate `note` fields for the ID and the annotation.
 
 ### The `note` field's layout
 
-Code writes the note's labels and joins its parts; agent text reaches it only as the parts below, and a part that holds `RELEVANCE:`, `POSITION:`, `CORE ARGUMENT:` or `Domain <n> (` is refused. The work part is the describer's account of what the work argues (a fixed sentence when the work has no usable text). A work one domain keeps:
+Code writes the note's labels and joins its parts; agent text reaches it only as the parts below, and a part that holds `CORE ARGUMENT:`, `POSITION:`, `COMMENT:`, `RELEVANCE:` or `Domain <n> (` is refused. The parts:
+
+- `CORE ARGUMENT:` the describer's account of what the work argues. Only a web work with an accepted capture has one (a fixed sentence when the describer abstained because the text does not state the argument); a work with an abstract has none, because its abstract says what it argues.
+- `POSITION:` the name of the annotator's position group that holds the work. Only a grouped work has one.
+- `COMMENT:` the annotator's one sentence that relates the work to another work or to a key question. Most works have none. A comment names another work as a `[key]` token, which code writes as the work's citekey.
+
+A work one domain keeps (each line only when the work has that part):
 
 ```
-CORE ARGUMENT: <work part>
-RELEVANCE: <that domain's relevance>
-POSITION: <that domain's position>
+CORE ARGUMENT: <description>
+POSITION: <that domain's position name>
+COMMENT: <that domain's comment>
 ```
 
-A work several domains keep: the work part, then for each keeping domain in ascending order `Domain <n> (<name>):` with its `RELEVANCE:` and `POSITION:`. The bib holds the note flattened to one line.
+A work several domains keep: the `CORE ARGUMENT:` part first (web works only), then for each keeping domain that has a position or a comment, in ascending order, `Domain <n> (<name>):` with its `POSITION:` and `COMMENT:` lines. A work with no part has no `note` field. The bib holds the note flattened to one line.
+
+The domain's `@comment` block carries `KEY_POSITIONS`, rendered by code from the annotator's position groups: each group's name, summary, member citekeys (`Works:`) and, when the annotator wrote one, a `Relation:` line.
+
+`POSITION:`, `COMMENT:` and `KEY_POSITIONS` are navigation: they help an agent find and place works and license no claim about any work at any tier. Only the `CORE ARGUMENT:` part of an `EVIDENCE-WEB` entry licenses a characterisation (see the tier below).
+
+### Importance (`High`, `Medium`, `Low`)
+
+The importance token in `keywords` is the priority with which the review should cite the work: `High` (the review should cite it), `Medium` (cite where a section needs it), `Low` (bibliography only). The annotator rates each kept work; the criteria are in `agents/literature-annotator.md`. The bib step raises a work Merge flagged as highly cited (`highly_cited`: a citation count of at least 20 and a rate of citations per year of age in the top 15 percent of the review's works that have a count, from the counts Verify recorded) to `High`, and a work several domains keep takes the highest rating any keeping domain gave. The synthesis planner sees every High and Medium entry in full and a Low work as one line in `low-works.md`; a section's writer receives its High and Medium works and the works its section names. Importance licenses nothing about what a work says.
 
 ### Field Uniqueness Rule
 
@@ -294,8 +308,8 @@ The `EVIDENCE-*` token in `keywords` is the **single authority on citability** (
 - `EVIDENCE-FULLTEXT` — the work's own text. A PDF stored by `acquire_fulltext.py` (from the user's Zotero library or PDF folder, with consent; a shared repository or the service's fetch channel (phillit-service); open access, which for a work without a DOI is found by title through OpenAlex, with an OpenAlex key; or a file the user handed over) that the barrier re-extracted, matched against its acquisition record's hash, and checked against the entry's identity (its verified DOI in the first pages, else title phrase plus first-author surname). Characterize/summarize/quote from the text file `fulltext_file` names; quotations at most 40 words, run into the text, at most 150 words per work across the review; a page locator only from a `[[page N]]` marker. The Check stage's quotation gate (`check_quotes.py`) checks every quotation attributed to such a work against its text.
 - `EVIDENCE-ABSTRACT` — abstract corroborated at the barrier by a live fetch that still served the same text; the enrichment ledger's hash still binds that text and decides candidacy, it is just no longer sufficient on its own. An entry without a DOI is fetched by its verified database id (from `works.json`, where the bib step's sidecar agrees), live, and only when the record found is the entry; a disagreeing or unreadable sidecar, or a key two works share, earns that entry no tier. The text must also pass the barrier's usability screen (`abstract_usability.py`): a stub, keyword list, publisher page, opening extract or word salad earns no tier, however well it corroborates. Characterize/summarize/quote from the sourced abstract text
 - `EVIDENCE-CONTEXT` — barrier-written `sep_context`/`iep_context`: characterize from that description only, attributed in prose
-- `EVIDENCE-WEB` — a `@misc` web source that passed the barrier's **fetch gate**: the URL was corroborated this run (a same-domain 2xx, a same-domain bot-block, or an existing archive snapshot) AND a research-time capture written by `fetch_web.py` bound to that same URL passed all five checks (URL binding, HTTP status for script captures, boilerplate signatures, title anchor plus a length floor, and containment of every `web_span` the entry lists). Citable, with characterization grounded in the entry's `note`; no direct quotation of the work. Barrier-authored `urldate` and `archiveurl` are delivered alongside. Encyclopedia and index hosts (SEP and its mirrors, IEP, NDPR, PhilPapers) are excluded: `fetch_web.py` refuses them and the barrier buckets them as `excluded_host` without probing — SEP/IEP content reaches evidence through the encyclopedia context channel instead.
-  - **Scoped amendment to the note doctrine.** Everywhere else a `note` licenses no content claim at any tier. Here, and only here, the note's work part (the `CORE ARGUMENT:` text of a work one domain keeps, the opening text of a shared work's note) *is* the licensed basis for characterization. The justification is precise: the gate checks that a capture file for *this entry's* URL holds title-matching content containing the note's `web_span` values verbatim, and that the URL answers (or has a Wayback snapshot) — the existence probe is the only leg an agent cannot write; the capture itself is workspace content, so against a fabricating agent the gate is a consistency check, not proof. That the rest of the note derives from that content is an **assumption** — a good one under the divergence principle (fetching a page and summarizing it is native, constantly exercised behaviour), and one the acceptance audit measures rather than trusts. Measured (live acceptance, 2026-08-15): 1 of 4 promoted notes attributed a framing the page never states, and it reached the delivered prose — hence the researcher-side fidelity rule and the writer-side caution now in the agent prose.
+- `EVIDENCE-WEB` — a `@misc` web source that passed the barrier's **fetch gate**: the URL was corroborated this run (a same-domain 2xx, a same-domain bot-block, or an existing archive snapshot) AND a research-time capture written by `fetch_web.py` bound to that same URL passed all five checks (URL binding, HTTP status for script captures, boilerplate signatures, title anchor plus a length floor, and containment of every `web_span` the entry lists). Citable, with characterization grounded in the `CORE ARGUMENT:` part of the entry's `note`; no direct quotation of the work. Barrier-authored `urldate` and `archiveurl` are delivered alongside. Encyclopedia and index hosts (SEP and its mirrors, IEP, NDPR, PhilPapers) are excluded: `fetch_web.py` refuses them and the barrier buckets them as `excluded_host` without probing — SEP/IEP content reaches evidence through the encyclopedia context channel instead.
+  - **Scoped amendment to the note doctrine.** Everywhere else a `note` licenses no content claim at any tier. Here, and only here, the note's `CORE ARGUMENT:` part *is* the licensed basis for characterization; the note's `POSITION:` and `COMMENT:` parts license nothing. The justification is precise: the gate checks that a capture file for *this entry's* URL holds title-matching content containing the note's `web_span` values verbatim, and that the URL answers (or has a Wayback snapshot) — the existence probe is the only leg an agent cannot write; the capture itself is workspace content, so against a fabricating agent the gate is a consistency check, not proof. That the rest of the note derives from that content is an **assumption** — a good one under the divergence principle (fetching a page and summarizing it is native, constantly exercised behaviour), and one the acceptance audit measures rather than trusts. Measured (live acceptance, 2026-08-15): 1 of 4 promoted notes attributed a framing the page never states, and it reached the delivered prose — hence the researcher-side fidelity rule and the writer-side caution now in the agent prose.
 - `EVIDENCE-EXISTENCE` — identity positively verified (cleaning-ledger API match + surviving identifier): existence and coverage claims only. A cleaner *abstention* (exact DOI match, contradictory year evidence) also attests existence — the ledger records `api_matched: true` plus a `cleaning_abstained` reason, and the refusal stays visible in the evidence report (`cleaning_abstained` list). Abstention never claims the year; cleaning behaviour is identical to no-match. The other abstention, an entry-scoped record at the entry's DOI that carries another work's title (`doi_names_another_title`), attests nothing: the DOI names another work, so the ledger has no verified identifier, and the barrier corroborates no abstract by that DOI.
 - `EVIDENCE-NONE` — no verified evidence: not citable; stays in the `.bib` for transparency
 
