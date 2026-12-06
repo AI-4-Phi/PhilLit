@@ -893,7 +893,7 @@ def _outline_fields(ctx, n, req):
     return {"topic": req.get("topic") or "",
             "shared_works": shared,
             "target_length_line": briefs.target_length_line(req.get("target_length")),
-            "bib_files": ", ".join(views.write_planner_view(ctx.workdir)),
+            "bib_files": ", ".join(views.write_planner_view(ctx.workdir, _domain_numbers(ctx))),
             "plan_path": _posix(ctx.workdir / PLAN_MD),
             "override_lines": briefs.override_block(_override_lines(ctx)),
             "output_path": _posix(ctx.workdir / OUTLINE_MD),
@@ -908,7 +908,8 @@ def _writer_fields(ctx, n, req):
     lines = _override_lines(ctx)
     return {"section_heading": section["heading"].strip(),
             "outline_path": _posix(ctx.workdir / OUTLINE_MD),
-            "bib_files": views.write_section_view(ctx.workdir, section, _override_keys(lines)),
+            "bib_files": _posix(ctx.workdir / views.write_section_view(
+                ctx.workdir, _domain_numbers(ctx), section, _override_keys(lines))),
             "override_lines": briefs.override_block(lines),
             "output_path": _posix(ctx.workdir / f"synthesis-section-{n}.md")}
 
@@ -1266,8 +1267,14 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
         except OSError:
             return [f"{OUTLINE_MD} is missing"]
         result["keys_digest"] = keys_digest(ctx)
-        return briefs.validate_outline(_read_json(briefs.outline_json_path(ctx.store)), md,
-                                       views.known_keys(w), views.domain_bib_names(w))
+        domains = _domain_numbers(ctx)
+        data = _read_json(briefs.outline_json_path(ctx.store))
+        errors = briefs.validate_outline(data, md, views.domain_bib_names(w, domains))
+        if not errors:
+            # A works key no domain bib holds is dropped, not refused.
+            result["works_dropped"] = briefs.unknown_outline_works(
+                data, views.known_keys(w, domains))
+        return errors
     if spec.role == "finder":
         return _finder_errors(ctx, n, data, result)
     if spec.role == "annotator":

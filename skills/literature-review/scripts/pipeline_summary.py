@@ -45,7 +45,9 @@ reads, which the summary recomputes), the ``bib-<n>`` records' ``final_keys``, `
 relation lines the bib step left out) and ``flag_raised`` (the keys the
 citation flag raised to High; both absent in an older review's records;
 their bib keys shown under Build's survivor),
-the ``build`` record's ``key_remaps`` and ``key_refused``, the
+the ``outline`` record's ``works_dropped`` (``{n, heading, keys}``: the
+keys of a section's ``works`` no domain bib held; absent in an older
+record), the ``build`` record's ``key_remaps`` and ``key_refused``, the
 ``merge`` record's ``error``, the describe index
 (``research_describe.described``), ``state["describe_batches"]`` and
 ``state["describe_id_attempts"]``, and the find rounds'
@@ -972,6 +974,8 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     refused = [list(r) for r in (build or {}).get("key_refused") or []]
     domains = [_domain(ctx, d, res, remap_table, refused) for d in plan_domains]
     text_drops, flag_raised = _bib_texts(ctx, plan_domains, remap_table)
+    outline_dropped = [x for x in (_result(ctx, "outline") or {}).get("works_dropped") or []
+                       if isinstance(x, dict) and isinstance(x.get("keys"), list)]
 
     sections = []
     for s in _outline_sections(ctx):
@@ -1023,6 +1027,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "not_described": _not_described(ctx, state, res),
         "text_drops": text_drops,
         "flag_raised": flag_raised,
+        "outline_works_dropped": outline_dropped,
         "build_joined": _build_joined(res, remap_table),
         "key_refusals": [list(r) for r in refused],
         "sections": sections,
@@ -1080,6 +1085,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "key_refusals": len(report["key_refusals"]),
         "text_drops": len(text_drops),
         "flag_raised": len(flag_raised),
+        "outline_works_dropped": sum(len(x["keys"]) for x in outline_dropped),
         "not_confirmed": sum(len(d["not_confirmed"]) for d in domains),
         "sections": len(sections),
         "sections_source_checked": sum(1 for s in sections if s["source_checked"]),
@@ -1345,8 +1351,8 @@ def _md_disagreements(data: dict) -> list[str]:
 
 
 _NOT_DESCRIBED = (
-    ("no_verbatim_page", "The page has no usable verbatim text, so the note says the argument "
-                         "is not described and the entry has no fills or span:"),
+    ("no_verbatim_page", "The page has no usable verbatim text, so the entry describes no "
+                         "argument and has no fills or span:"),
     ("abstained", "The describer abstained, because the text does not state the argument:"),
     ("failed_batch", "The describer gave no valid description (the review was blocked):"))
 
@@ -1386,6 +1392,16 @@ def _md_text_drops(data: dict) -> list[str]:
     return [("The bib step left out these comments, position members and relation lines "
              "the annotator wrote, each for the reason given:"),
             *(_fence(_text_drop_line(x, names)) for x in data["text_drops"])]
+
+
+def _md_outline_dropped(data: dict) -> list[str]:
+    if not data["outline_works_dropped"]:
+        return []
+    return [("The synthesis planner named these works in a section's works list, but no "
+             "domain bibliography holds them, so no writer received them:"),
+            _fence("\n".join(f"Section {x.get('n')} ({x.get('heading')}): "
+                              + ", ".join(str(k) for k in x["keys"])
+                              for x in data["outline_works_dropped"]))]
 
 
 def _md_flag_raised(data: dict) -> list[str]:
@@ -1599,6 +1615,7 @@ def render_markdown(data: dict) -> str:
                       ("Annotator text left out", _md_text_drops),
                       ("Raised to High by citation count", _md_flag_raised),
                       ("Not confirmed by CrossRef", _md_not_confirmed),
+                      ("Outline works left out", _md_outline_dropped),
                       ("Sections", _md_sections), ("Build", _md_build),
                       ("Build joined works Merge kept apart", _md_build_joined),
                       ("Key refusals", _md_key_refusals),
@@ -1756,6 +1773,9 @@ def render_digest(data: dict, summary_rel: str) -> str:
     if c["text_drops"]:
         lines.append(f"{_n(c['text_drops'], 'comment or position line', 'comments or position lines')} "
                      "of the annotator left out (see Annotator text left out).")
+    if c.get("outline_works_dropped"):
+        lines.append(f"{_n(c['outline_works_dropped'], 'work')} the outline named but no "
+                     "domain bibliography holds were left out (see Outline works left out).")
     if c["flag_raised"]:
         lines.append(f"{_n(c['flag_raised'], 'work')} raised to High by citation count "
                      "(see Raised to High by citation count).")

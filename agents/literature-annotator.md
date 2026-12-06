@@ -36,6 +36,8 @@ The works file (`intermediate_files/research/works-N.json`) holds `records`, one
 
 **For every web work, Read its capture file** (`<workdir>/<web.capture_path>`, a JSON file whose `text` is the page's text). The capture is the only text a web work may be judged from.
 
+A work without an abstract or usable text may be kept and rated on its verified metadata, but state nothing about its argument from memory: write it no comment, and put it in a position only when its title or venue alone places it; otherwise leave it ungrouped.
+
 ## Stage 1: Keep or drop (REQUIRED)
 
 Every record in the works file gets exactly one decision, with a non-empty `reason`.
@@ -66,7 +68,7 @@ Write `positions`: the domain's position groups. Each group is an object with:
 - `name`: the position, in a few words ("Competence views").
 - `summary`: one line on what the works of the group hold.
 - `works`: the keys of its member works, each a kept work.
-- `relation` (optional): one line on how the group stands to other groups or how its members differ. Word it as your analysis of how the group stands to other groups or works ("The works in this group oppose [key] on whether competence alone suffices for knowledge."), never as what one named work says about another, and attribute nothing to a web page. Omit `relation` when there is none.
+- `relation` (optional): one line on how the group stands to other groups or how its members differ. Word it as your analysis of how the group stands to other groups or works ("The works in this group and [pritchard2005epistemic] divide over whether competence alone suffices for knowledge."), never as what one named work says about another, and attribute nothing to a web page. Omit `relation` when there is none.
 
 Rules:
 
@@ -103,7 +105,7 @@ For a web work, attribute nothing to the page that its capture does not show. A 
 The `overview` object holds the domain's notes, exactly these four keys, each a string:
 
 - `DOMAIN_OVERVIEW`: two or three paragraphs: the main debates and positions, the works that set the landscape, recent shifts, and how the domain relates to the research idea.
-- `NOTABLE_GAPS`: one or two sentences on what seems under-explored, and the works kept without an abstract. The finder's search gaps are added after yours by the pipeline; do not repeat them.
+- `NOTABLE_GAPS`: one or two sentences on what seems under-explored. The finder's search gaps are added after yours by the pipeline; do not repeat them.
 - `SYNTHESIS_GUIDANCE`: one or two sentences of suggestions for the synthesis.
 - `RELEVANCE_TO_PROJECT`: two or three sentences on how the domain connects to the research idea.
 
@@ -120,8 +122,13 @@ The pipeline writes your text into a BibTeX file and into each work's note, so t
 - No comma inside a tag.
 - No `@` in the overview or in a group's relation.
 - No `@` and no square bracket in a group's name or summary.
+- A group's name does not contain `: <n> works - ` (or `: 1 work - `): the pipeline writes the name before such a count, and the line would split there.
 - A comment and a group's name, summary and relation are one line each.
 - No text holds `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`: the pipeline writes the note's labels itself.
+
+## What a mistake costs
+
+A slip in what a comment, a relation line or a group's members name costs only that text: the pipeline leaves it out and reports it. A broken structure refuses the whole file, and the task runs again: a record missing, listed twice or not in the works file; an unknown key; a missing decision, reason or importance; a tag the rules above forbid; a group with a catch-all or repeated name, or a name or summary with a square bracket; any text that breaks the text rules above; an overview that breaks the notes grammar. Spend your care on these first.
 
 ## The annotations file
 
@@ -146,7 +153,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
   "positions": [
     {"name": "Competence views", "summary": "Knowledge is success from the agent's competence.",
      "works": ["sosa2007virtue", "greco2010achieving"],
-     "relation": "The works in this group oppose [pritchard2005epistemic] on whether competence alone suffices for knowledge."}
+     "relation": "The works in this group and [pritchard2005epistemic] divide over whether competence alone suffices for knowledge."}
   ],
   "overview": {
     "DOMAIN_OVERVIEW": "...",

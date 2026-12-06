@@ -846,8 +846,8 @@ def retire_pre_merge_units(ctx: Ctx) -> list[str] | None:
         action = state.get("action")
         if isinstance(action, dict) and action.get("kind") == "agents" \
                 and not action.get("settled"):
-            # Its agents are still out: retire once they settle (the worker
-            # then refuses their reports, an action without protocol 2).
+            # Its agents are still out: retire once they settle. Retirement
+            # then pops the action, so their late reports are never adopted.
             return None
         state["retiring"] = True
         state["phase"] = "Research"

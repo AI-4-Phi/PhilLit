@@ -208,7 +208,8 @@ def test_the_writer_reads_one_section_view_with_the_override_work(rv):
     assert pl.complete_unit(ctx, "outline", a["attempts"]["outline"]), rejections(w)
     issue(ctx, ["write-1"], "Write")
     brief = (w / "intermediate_files" / "briefs" / "write-1.md").read_text(encoding="utf-8")
-    assert "Bibliography file to read: intermediate_files/views/section-1.bib" in brief
+    view_path = (w / "intermediate_files/views/section-1.bib").resolve().as_posix()
+    assert f"Bibliography file to read: {view_path}" in brief
     assert "literature-domain-" not in brief.split("## Output", 1)[0]
     assert "Section heading, to be copied exactly: `## Section 1: Theme 1`" in brief
     assert "Tier override (user request): author2x3_2020" in brief
@@ -228,22 +229,23 @@ def st_entries(path):
     return st.read_bib_entries(path)
 
 
-def test_an_outline_naming_a_work_no_bib_holds_is_refused(rv):
-    """The harness case: the outline unit from issue to accepted record with
-    the side file's works lists checked against the domain bibs."""
+def test_an_outline_naming_a_work_no_bib_holds_is_accepted_with_the_key_dropped(rv):
+    """The harness case: the outline unit from issue to accepted record; a
+    works key no domain bib holds is dropped, kept in the record and left
+    out of the section's view."""
     w, ws, run, ctx = rv
     researched(ctx)
     a = issue(ctx, ["outline"], "Outline")
-    synthesis_planner(w, a["attempts"]["outline"], works={1: ["ghost2001x"], 2: []})
-    assert not pl.complete_unit(ctx, "outline", a["attempts"]["outline"])
-    assert any("ghost2001x" in why for unit, why in rejections(w) if unit == "outline")
-    a = issue(ctx, ["outline"], "Outline", notes=[("outline", "retry")])
-    synthesis_planner(w, a["attempts"]["outline"], works={1: ["author1x12020work"],
+    synthesis_planner(w, a["attempts"]["outline"], works={1: ["ghost2001x", "author1x12020work"],
                                                           2: ["author2x12020work"]})
     assert pl.complete_unit(ctx, "outline", a["attempts"]["outline"]), rejections(w)
-    data = json.loads((w / PIPE / "outline.json").read_text(encoding="utf-8"))
-    assert [s["works"] for s in data["sections"]] == [["author1x12020work"], ["author2x12020work"]]
+    rec = ctx.store.read_record("outline")
+    assert rec["result"]["works_dropped"] == [
+        {"n": 1, "heading": "## Section 1: Theme 1", "keys": ["ghost2001x"]}]
     assert pl.gather_facts(ctx, state(w)).outline_ok
+    issue(ctx, ["write-1"], "Write")
+    view = (w / "intermediate_files" / "views" / "section-1.bib").read_text(encoding="utf-8")
+    assert "ghost2001x" not in view and "author1x12020work" in view
 
 
 def test_an_outline_naming_a_planner_view_in_bib_files_is_refused(rv):

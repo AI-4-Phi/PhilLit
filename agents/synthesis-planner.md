@@ -54,7 +54,7 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 
 **How to read**:
 - Parse @comment for domain overview and synthesis guidance
-- `POSITION:`, `COMMENT:` and the KEY_POSITIONS block are navigation: they help you find and group works and license nothing at any tier. A `[key]` in a comment, or a `Works:` key, may name a work no view holds in full; read its entry the same way before you plan it.
+- `POSITION:`, `COMMENT:` and the KEY_POSITIONS block are navigation: they help you find and group works and license nothing at any tier. A `[key]` in a comment, or a `Works:` key, may name a work no view holds in full; read its entry the same way before you plan it. When no `low-works.md` line names the key, Grep it across the domain bibliographies (`literature-domain-*.bib`, in the working directory) and Read only that entry with `offset` and `limit`.
 - Importance is the citing priority: plan from the works rated High first, and add Medium works where a section needs them. High is a priority, not a mandate: leave out a High work that the outline has no place for.
 - **Name every work you plan by citekey (REQUIRED).** Name it in its section's part of the outline, and list it in that section's `works` in the side file. A section's writer receives exactly: the works the section names (in `works` or by citekey in its part of the outline), every High and Medium work of the section's `bib_files` (each written exactly `literature-domain-<n>.bib`, never a view's name), every work a tier override names, and the other entries of a `same_work_group` it holds. A work outside these is not in the writer's file and cannot be cited there. A key that appears only in Writer Conventions or in the closing notes (Notes for Synthesis Writer) assigns no work to any section.
 - Entries sharing a `same_work_group` field are one work (usually a
@@ -86,6 +86,8 @@ Plan what a work argues or found only from the field its tier licenses (conventi
 2. **If no substitute exists, omit the topic silently** — plan no review-facing comment on the omission. (This does not apply to a work a tier override names: plan that work.)
 
 Unlike a barred question, an absence claim (that no work addresses X) may be planned only when neither the views nor `low-works.md` hold an X-relevant entry **at any tier** — a corpus that contains the work, citable or not, contradicts the claim. Plan it as a claim about the works reviewed here, not about the literature at large ("among the works reviewed here, none addresses X"): the bibliography is the output of a bounded search, so its silence is not evidence about the field.
+
+**Check an absence claim against the full bibliographies (REQUIRED).** The views and `low-works.md` cannot show that no work addresses X: a Low line carries a title, not an abstract. Before you plan an absence claim, Grep every `literature-domain-<n>.bib` for the terms of X (abstracts included) and Read each hit's entry with `offset` and `limit`. With any relevant hit, or when you are unsure, do not plan the claim. Example: before planning "among the works reviewed here, none addresses group agency", Grep the domain bibliographies for `group agen|collective agen|corporate agen` and read the entries it finds.
 
 **Handling `venue_status = {low-visibility}`:** don't make such an entry the anchor of a section or the sole support for a position — prefer better-indexed work where the outline has a choice; the entry is still outline-eligible per its evidence tier.
 
@@ -188,8 +190,8 @@ the same way. Leave out the block when there is nothing to say.]
 **Total Word Target**: [X words — the user's length if given, else sized to the literature]
 
 **Citation Strategy**:
-- Foundational: [must-cite classics, by citekey (each also named in its section)]
-- Recent: [key works of the last 5 years, by citekey (each also named in its section)]
+- Foundational: [must-cite classics, by citekey; name each in its section too]
+- Recent: [key works of the last 5 years, by citekey; name each in its section too]
 
 **Tone**: Analytical, focused, building case for research
 
@@ -225,3 +227,4 @@ Before finalizing:
 ✅ Actionable guidance for writer?
 ✅ Identified objections and criticism of research proposal?
 ✅ Every planned work named by citekey in its section and listed in that section's `works` (REQUIRED)?
+✅ Every absence claim checked by Grep against the full domain bibliographies (REQUIRED)?

@@ -989,3 +989,32 @@ def test_outline_links_failing_blocks_with_its_reason_not_a_crash(rv, monkeypatc
     done = state(w)["done"]
     assert done["status"] == "blocked" and "dedupe refused the domain bibs" in done["reason"]
     assert "outline" not in state(w).get("issued", {})
+
+
+@pytest.mark.parametrize("edit, why", [
+    (lambda ann: ann["overview"].update(NOTABLE_GAPS="Thin. COMMENT: forged."),
+     "overview NOTABLE_GAPS holds 'COMMENT:'"),
+    (lambda ann: ann["positions"][0].update(name="Views: 3 works - trick"),
+     "does not read back unchanged"),
+])
+def test_an_annotate_unit_with_a_forged_overview_label_or_a_split_name_is_refused(rv, edit, why):
+    """The harness case: the annotate unit from issue to record. An overview
+    that holds a label code writes, or a position name its KEY_POSITIONS
+    line would split, is refused; the same file without it is accepted."""
+    w, ws, _run, ctx = rv
+    planned(ctx)
+    found(ctx)
+    FakeSteps().table()["verify"](ctx, {"n_domains": 2})
+    FakeSteps().table()["merge"](ctx, {"n_domains": 2})
+    a = issue(ctx, ["annotate-1"])
+    attempt = a["attempts"]["annotate-1"]
+    annotator(w, "annotate-1", attempt)
+    path = w / "intermediate_files" / "research" / "annotations-1.json"
+    good = json.loads(path.read_text(encoding="utf-8"))
+    bad = json.loads(json.dumps(good))
+    edit(bad)
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    assert not pl.complete_unit(ctx, "annotate-1", attempt)
+    assert why in rejections(w)[-1][1]
+    path.write_text(json.dumps(good), encoding="utf-8")
+    assert pl.complete_unit(ctx, "annotate-1", attempt), rejections(w)

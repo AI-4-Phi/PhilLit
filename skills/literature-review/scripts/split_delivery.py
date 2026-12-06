@@ -36,12 +36,16 @@ bare under the key the delivered bibliography holds for it: the key itself,
 else Build's survivor (`--remap`, from the build record). A token that names
 no delivered work, or a refused key (`--refused`: one key, two works),
 removes its comment or relation line, a `Works:` key is removed (a position
-left without works goes whole), and a comment that comes to name its own
-entry is removed; each removal is a SPLIT-NOTICE naming keys only. Other
+left without works goes whole; a key Build joined into one an earlier
+position lists is listed there only), and a comment that comes to name its
+own entry is removed; each removal is a SPLIT-NOTICE naming keys only. In
+the other notes sections (the overview), a key-shaped bracket is printed
+bare, under its delivered key when it names one, with one SPLIT-NOTICE for
+the file (`research_bib.deliver_overview`: `[sic]` and `[1]` stay). Other
 text is never touched: a description or an older review's `RELEVANCE:` note
 and prose KEY_POSITIONS may hold brackets that are no tokens
-(`research_bib.deliver_note`, `deliver_key_positions`). The merged bib and
-its backup keep the tokens.
+(`research_bib.deliver_note`, `deliver_key_positions`). The track record
+carries no note. The merged bib and its backup keep the tokens.
 
 Runs after generate_bibliography and check_evidence, which read year_suffix
 and the tiers from the merged bib.
@@ -179,11 +183,18 @@ def deliver_note(value: str, key: str, keys: KeyMap, notices: list[str], where: 
     return new
 
 
-def deliver_notes(d, keys: KeyMap, notices: list[str], where: str) -> None:
+def deliver_notes(d, keys: KeyMap, notices: list[str], where: str) -> int:
     """Domain notes `d` with their KEY_POSITIONS section as delivered
-    (`research_bib.deliver_key_positions`), one notice per removal."""
+    (`research_bib.deliver_key_positions`), one notice per removal, and
+    every other section's key-shaped brackets printed bare
+    (`research_bib.deliver_overview`); returns how many brackets that
+    unwrapped (the caller gives the file one notice)."""
     sections = []
+    unwrapped = 0
     for label, text in d.sections:
+        if label != "KEY_POSITIONS":
+            text, n = research_bib.deliver_overview(text, keys)
+            unwrapped += n
         if label == "KEY_POSITIONS":
             text, removed = research_bib.deliver_key_positions(text, keys)
             title = d.title or "(no DOMAIN: line)"
@@ -195,6 +206,9 @@ def deliver_notes(d, keys: KeyMap, notices: list[str], where: str) -> None:
                 elif r["kind"] == "position":
                     notices.append(f"{where}: removed {pos}: none of its works is in the "
                                    "bibliography")
+                elif r["kind"] == "joined":
+                    notices.append(f"{where}: removed {pos}: its works are listed under an "
+                                   "earlier position (Build joined them)")
                 else:
                     notices.append(f"{where}: removed the relation line of {pos}: "
                                    + keys.why(r["named"]))
@@ -202,6 +216,7 @@ def deliver_notes(d, keys: KeyMap, notices: list[str], where: str) -> None:
                 continue
         sections.append((label, text))
     d.sections = sections
+    return unwrapped
 
 
 def annotated_entry(chunk: str, defs: dict[str, str], keys: KeyMap | None = None,
@@ -360,9 +375,14 @@ def split(bib_path: Path, plan_path: Path | None, remaps: dict[str, str] | None 
     notes_md = None
     domains = [research_notes.parse_or_withhold(chunk) for chunk in research]
     block_notices: list[str] = []
+    unwrapped = 0
     for d in domains:
         if d.withheld is None:
-            deliver_notes(d, keys, block_notices, notes_path.name)
+            unwrapped += deliver_notes(d, keys, block_notices, notes_path.name)
+    if unwrapped:
+        block_notices.append(f"{notes_path.name}: printed {unwrapped} bracketed citekey"
+                             + ("" if unwrapped == 1 else "s")
+                             + " in the domain notes without brackets")
     # The backup is written below whenever track_text is not None -- named
     # here too (mirroring the annotated-withheld addendum) so an operator
     # knows the research blocks survive even when their notes do not.

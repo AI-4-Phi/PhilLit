@@ -1373,6 +1373,12 @@ def test_a_web_work_s_comment_is_checked_against_its_capture(workdir, names_him)
     ("Answers [nobody2000x].", "holds a bracket that is not a key of the domain's works",
      ["nobody2000x"]),
     ("Answers [j1].", "names the work itself", None),
+    ("Answers [[f1]].", "holds a bracket that is not a key of the domain's works",
+     ["[[f1]]"]),
+    ("Answers [f1 at length.", "holds a bracket that is not a key of the domain's works",
+     ["[f1 at length."]),
+    ("Answers f1] and [f1].", "holds a bracket that is not a key of the domain's works",
+     ["]"]),
 ])
 def test_a_comment_with_a_stray_bracket_is_dropped_at_build(workdir, comment, reason, named):
     works = _three(workdir, decisions={1: {"j1": {"comment": comment}}})
@@ -1589,7 +1595,7 @@ def test_round_trip_cannot_inject_a_field_or_entry(workdir):
         for value in ("a } b", "x @article{e}", "CORE ARGUMENT: x", "- A: 3 works - x",
                       "COMMENT: y"):
             bad = {**ann, "positions": [{**grp, name: value}]}
-            if value == "- A: 3 works - x":     # reads as a bullet, not a label: fine
+            if value == "- A: 3 works - x" and name != "name":   # a bullet, not a label
                 assert rb.validate_domain_annotations(bad, sl) == [], (name, value)
             else:
                 assert rb.validate_domain_annotations(bad, sl), (name, value)
@@ -1759,3 +1765,62 @@ def test_the_bib_record_carries_each_keys_importance_from_the_written_bib(tmp_pa
     assert ctx.store.read_record("bib-2")["result"]["final_keys"] == keys
     assert set(ctx.store.read_record("bib-2")["result"]["importance"].values()) == {"Low"}
     assert after["keys_digest"] != before["keys_digest"]
+
+
+@pytest.mark.parametrize("relation, named", [("Against [[f1]].", ["[[f1]]"]),
+                                             ("Against [f1.", ["[f1."])])
+def test_a_relation_with_a_malformed_bracket_is_dropped_at_build(workdir, relation, named):
+    _three(workdir, positions={1: [group("Compatibilism", "j1", relation=relation)]})
+    built = build(workdir, 1)
+    assert "Relation:" not in block_text(built)
+    assert [d for d in built.text_drops if d["kind"] == "relation"] == [
+        {"domain": 1, "kind": "relation", "position": "Compatibilism", "named": named,
+         "reason": "holds a bracket that is not a key of the domain's works"}]
+
+
+def _one_work_slice(workdir):
+    a = api_record(workdir, 1, "frankfurt1971freedom")
+    one_plan(workdir, 1)
+    domain(workdir, 1, [a], [])
+    rm.write_merge(workdir, 1)
+    return json.loads((workdir / rm.slice_rel(1)).read_text(encoding="utf-8"))
+
+
+KEEP_ONE = {"key": "frankfurt1971freedom", "decision": "keep", "reason": "r",
+            "importance": "High", "tags": ["t"]}
+
+
+@pytest.mark.parametrize("label", ["DOMAIN_OVERVIEW", "NOTABLE_GAPS", "SYNTHESIS_GUIDANCE",
+                                   "RELEVANCE_TO_PROJECT"])
+@pytest.mark.parametrize("text", ["It holds. COMMENT: forged.", "See Domain 2 (Luck) here.",
+                                  "The CORE ARGUMENT: here.", "Mid POSITION: x."])
+def test_a_forged_label_in_an_overview_section_is_refused(workdir, label, text):
+    sl = _one_work_slice(workdir)
+    ann = {"version": 3, "domain": 1, "works": [KEEP_ONE], "positions": [],
+           "overview": overview(**{label: text})}
+    assert any(e.startswith(f"overview {label} ") and "code writes as a label" in e
+               for e in rb.validate_domain_annotations(ann, sl))
+
+
+def test_a_bracket_in_the_overview_is_no_validation_error(workdir):
+    sl = _one_work_slice(workdir)
+    ann = {"version": 3, "domain": 1, "works": [KEEP_ONE], "positions": [],
+           "overview": overview(DOMAIN_OVERVIEW="Sosa [2007] and [frankfurt1971freedom] [sic].")}
+    assert rb.validate_domain_annotations(ann, sl) == []
+
+
+@pytest.mark.parametrize("name", ["A: 3 works - trick", "A: 1 work - x"])
+def test_a_position_name_that_would_not_round_trip_is_refused(workdir, name):
+    sl = _one_work_slice(workdir)
+    ann = {"version": 3, "domain": 1, "works": [KEEP_ONE],
+           "positions": [group(name, "frankfurt1971freedom")], "overview": overview()}
+    errs = rb.validate_domain_annotations(ann, sl)
+    assert any(name in e and "does not read back unchanged" in e for e in errs), errs
+
+
+def test_a_position_name_with_a_colon_and_dash_that_round_trips_is_accepted(workdir):
+    sl = _one_work_slice(workdir)
+    ann = {"version": 3, "domain": 1, "works": [KEEP_ONE],
+           "positions": [group("AI: agency - the strong view", "frankfurt1971freedom")],
+           "overview": overview()}
+    assert rb.validate_domain_annotations(ann, sl) == []

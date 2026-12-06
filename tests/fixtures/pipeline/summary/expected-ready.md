@@ -167,7 +167,7 @@ smith2 (intermediate_files/json/s2_2_main.json record 1): off the domain's quest
 
 ## Not described
 
-The page has no usable verbatim text, so the note says the argument is not described and the entry has no fills or span:
+The page has no usable verbatim text, so the entry describes no argument and has no fills or span:
 
 ```
 gone2021post (Roe 2021, "Gone"), kept by Epistemic trust

@@ -199,13 +199,14 @@ def test_annotator_states_its_role_and_never_describes():
     assert "In a comment, state a relation between two works only when" in brief
     assert "Use each name once" in text
     assert "a run of ten or more `=`" in text
-    sample = "The works in this group oppose [key] on whether competence alone suffices"
-    assert sample in text
-    assert sample.replace("[key]", "[pritchard2005epistemic]") in text
+    sample = ("The works in this group and [pritchard2005epistemic] divide over whether "
+              "competence alone suffices for knowledge.")
+    assert text.count(sample) == 2                          # the body and the example
+    assert "oppose [" not in text
     assert "by author and year" in text
     # the example's relation line is the annotator's analysis of its group, and
     # names a work with a text of its own, never a web page's "reading"
-    assert '"relation": "The works in this group oppose' in text
+    assert '"relation": "The works in this group and [pritchard2005epistemic] divide' in text
     block = text.split("## The annotations file", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
     ann = json.loads(block)
     named = {k for g in ann["positions"] for k in research_bib.tokens(g.get("relation") or "")}
@@ -416,3 +417,20 @@ def test_every_finder_output_path_goes_through_its_dir_variable():
         for line in block.splitlines():
             if "intermediate_files/json/" in line:
                 assert line.startswith("JSON_DIR="), line
+
+
+def test_annotator_keeps_a_work_without_text_on_its_metadata_only():
+    text = _agent("literature-annotator")
+    rule = ("A work without an abstract or usable text may be kept and rated on its verified "
+            "metadata, but state nothing about its argument from memory: write it no comment, "
+            "and put it in a position only when its title or venue alone places it; otherwise "
+            "leave it ungrouped.")
+    assert rule in text
+    assert "and the works kept without an abstract" not in text
+
+
+def test_annotator_says_which_mistakes_cost_the_text_and_which_the_file():
+    text = _agent("literature-annotator")
+    assert ("A slip in what a comment, a relation line or a group's members name costs only "
+            "that text: the pipeline leaves it out and reports it.") in text
+    assert "A broken structure refuses the whole file, and the task runs again:" in text

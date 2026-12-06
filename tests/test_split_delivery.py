@@ -375,7 +375,7 @@ KEY_POSITIONS:
 - Libertarianism: 1 work - Choice is undetermined.
   Works: gone2000missing
 - Skepticism: 1 work - Nobody is free.
-  Works: kane1999libertarian
+  Works: jones2011luck
   Relation: The works here reject [gone2000missing].
 
 NOTABLE_GAPS:
@@ -533,7 +533,7 @@ def test_a_comment_naming_a_refused_key_or_its_own_entry_is_removed(tmp_path):
 
 def test_works_and_relation_lines_are_sanitised_in_the_research_notes(tmp_path):
     bib, plan = _review(tmp_path, V3_COMMENT + "\n" + v3_entry("kane1999libertarian")
-                        + "\n" + v3_entry("smith2010luck"))
+                        + "\n" + v3_entry("smith2010luck") + "\n" + v3_entry("jones2011luck"))
     r = _remap_cli(bib, plan, remaps=[("old2001removed", "smith2010luck")])
     assert r.returncode == 0, r.stdout + r.stderr
     notes = (tmp_path / "research-notes-sop.md").read_text(encoding="utf-8")
@@ -541,7 +541,7 @@ def test_works_and_relation_lines_are_sanitised_in_the_research_notes(tmp_path):
             "  Works: kane1999libertarian, smith2010luck\n"
             "  Relation: The works here answer kane1999libertarian.\n"
             "- Skepticism: 1 work - Nobody is free.\n"
-            "  Works: kane1999libertarian\n") in notes
+            "  Works: jones2011luck\n") in notes
     assert "Libertarianism" not in notes and "reject" not in notes
     out = _out(r)
     assert out.count("SPLIT-NOTICE:") == 3
@@ -571,3 +571,56 @@ def test_an_old_format_review_is_delivered_unchanged(tmp_path):
     notes = (tmp_path / "research-notes-sop.md").read_text(encoding="utf-8")
     assert ("- Compatibilism [main]: 4 papers - see [Kane 1999].\n"
             "  Works: [not, a, list]") in notes
+
+
+def test_a_track_record_entry_carries_no_note_and_so_no_key_token():
+    out = sd.track_record_entry(v3_entry("smith2010luck", "COMMENT: Replies to [kane1999libertarian]."))
+    assert "note" not in _entries(out)["smith2010luck"].fields and "[" not in out
+
+
+OVERVIEW_TOKENS = V3_COMMENT.replace(
+    "Compatibilists and libertarians disagree.",
+    "Compatibilists [kane1999libertarian] and [old2001removed] disagree with "
+    "[gone2000missing] [sic] [1] [Kane 1999] [ibid].").replace(
+    "NOTABLE_GAPS:\n", "NOTABLE_GAPS:\nNobody answers [kane1999libertarian].\n")
+
+
+def test_a_bracketed_key_in_an_overview_section_is_printed_bare(tmp_path):
+    """A delivered key prints as itself, a remapped key as its survivor, any
+    other key-shaped token (lowercase, a digit) without its brackets; other
+    bracket text is left alone. One notice for the file."""
+    bib, plan = _review(tmp_path, OVERVIEW_TOKENS + "\n" + v3_entry("kane1999libertarian")
+                        + "\n" + v3_entry("smith2010luck"))
+    r = _remap_cli(bib, plan, remaps=[("old2001removed", "smith2010luck")])
+    assert r.returncode == 0, r.stdout + r.stderr
+    notes = (tmp_path / "research-notes-sop.md").read_text(encoding="utf-8")
+    assert ("Compatibilists kane1999libertarian and smith2010luck disagree with "
+            "gone2000missing [sic] [1] [Kane 1999] [ibid].") in notes
+    assert "Nobody answers kane1999libertarian." in notes
+    out = _out(r)
+    assert out.count("SPLIT-NOTICE: research-notes-sop.md: printed 4 bracketed citekeys in "
+                     "the domain notes without brackets") == 1
+    assert out.count("SPLIT-NOTICE: research-notes-sop.md: printed") == 1
+    assert not re.search(r"\[[a-z][a-z0-9]*[0-9][a-z0-9]*\]", notes)
+
+
+def test_two_positions_collapsed_into_one_delivered_key_list_it_once(tmp_path):
+    block = V3_COMMENT.replace(
+        "  Works: kane1999libertarian, gone2000missing, old2001removed\n",
+        "  Works: kane1999libertarian, old2001removed\n").replace(
+        "- Libertarianism: 1 work - Choice is undetermined.\n  Works: gone2000missing\n",
+        "- Libertarianism: 1 work - Choice is undetermined.\n  Works: older1990x\n"
+        "- Dualism: 2 works - Two minds.\n  Works: older1990x, smith2010luck\n")
+    bib, plan = _review(tmp_path, block + "\n" + v3_entry("kane1999libertarian")
+                        + "\n" + v3_entry("smith2010luck"))
+    r = _remap_cli(bib, plan, remaps=[("old2001removed", "kane1999libertarian"),
+                                      ("older1990x", "kane1999libertarian")])
+    assert r.returncode == 0, r.stdout + r.stderr
+    notes = (tmp_path / "research-notes-sop.md").read_text(encoding="utf-8")
+    assert "- Compatibilism: 1 work - Freedom fits determinism.\n" \
+           "  Works: kane1999libertarian\n" in notes
+    assert "Libertarianism" not in notes
+    assert "- Dualism: 1 work - Two minds.\n  Works: smith2010luck\n" in notes
+    out = _out(r)
+    assert ("removed position 'Libertarianism' in domain 'Free will': its works are listed "
+            "under an earlier position") in out

@@ -3,7 +3,7 @@ export const meta = {
   description: 'Runs the stages of a literature review, from the plan to the published folder. The literature-review skill starts it, not the user.',
   phases: [
     { title: 'Plan', detail: 'the planner divides the topic into domains' },
-    { title: 'Research', detail: 'per domain a finder, then an annotator; a describer for the kept works; the pipeline verifies, merges and builds the bibliographies' },
+    { title: 'Research', detail: 'per domain a finder, then an annotator; a describer for the kept web works; the pipeline verifies, merges and builds the bibliographies' },
     { title: 'Evidence', detail: 'the pipeline checks every source; no agents' },
     { title: 'Outline', detail: 'the synthesis planner' },
     { title: 'Write', detail: 'one writer per section' },

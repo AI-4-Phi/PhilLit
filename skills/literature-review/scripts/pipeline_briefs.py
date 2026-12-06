@@ -482,18 +482,20 @@ def outline_blocks(markdown: str) -> list[tuple[str, list[str]]]:
     return blocks
 
 
-def validate_outline(data: object, markdown: str, known_keys: set[str],
-                     domain_bibs: set[str]) -> list[str]:
+def validate_outline(data: object, markdown: str, domain_bibs: set[str]) -> list[str]:
     """The outline's JSON side file against ``synthesis-outline.md``.
 
     Headings are the full ``## `` lines, compared verbatim and in order. The
     ``Writer Conventions`` and ``Notes for Synthesis Writer`` blocks are not
-    sections. Each section's ``works`` is a list of citekeys, each one a key
-    some domain bib holds (``known_keys``), and each ``bib_files`` entry is
-    the name of a domain bib (``domain_bibs``, ``literature-domain-<n>.bib``)
-    exactly: an entry that names none would leave the section's view
-    without a domain. ``bib_files`` may be empty: the section then draws
-    only on the works it names.
+    sections. Each section's ``works`` is a list of strings, and each
+    ``bib_files`` entry is the name of one of the review's domain bibs
+    (``domain_bibs``, ``literature-domain-<n>.bib``) exactly: an entry that
+    names none would leave the section's view without a domain. ``bib_files``
+    may be empty: the section then draws only on the works it names. A
+    ``works`` key no domain bib holds is no error: the views leave it out
+    (``pipeline_views.section_works``) and the outline record lists it
+    (``unknown_outline_works``), since a refusal would cost a whole planner
+    run for a slip that changes no other part of the outline.
     """
     if not isinstance(data, dict) or not isinstance(data.get("sections"), list):
         return ['outline.json must be an object with a "sections" list']
@@ -516,9 +518,6 @@ def validate_outline(data: object, markdown: str, known_keys: set[str],
         works = s.get("works")
         if not isinstance(works, list) or not all(isinstance(k, str) for k in works):
             errors.append(f"sections[{i}].works must be a list of citekeys")
-        else:
-            errors += [f"sections[{i}].works names {k!r}, which no domain bibliography holds"
-                       for k in works if k not in known_keys]
     if errors:
         return errors
     heads = [head for head, _lines in outline_blocks(markdown)]
@@ -536,6 +535,18 @@ def validate_outline(data: object, markdown: str, known_keys: set[str],
             errors.append(f"section {i}: outline.json has heading "
                           f"{s['heading']!r}, the outline has {head!r}")
     return errors
+
+
+def unknown_outline_works(data: dict, known_keys: set[str]) -> list[dict]:
+    """Per section of an accepted side file (``validate_outline`` passed),
+    the ``works`` keys no domain bib holds: ``{"n", "heading", "keys"}``,
+    only for a section with any, each key once, in file order."""
+    out = []
+    for s in data["sections"]:
+        keys = list(dict.fromkeys(k for k in s["works"] if k not in known_keys))
+        if keys:
+            out.append({"n": s["n"], "heading": s["heading"], "keys": keys})
+    return out
 
 
 # The literature finders' effort levels (PHILLIT_FINDER_EFFORT, PL-72); here

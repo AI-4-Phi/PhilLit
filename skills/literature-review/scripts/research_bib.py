@@ -283,12 +283,14 @@ def comment_block(*, domain: str, search_date: str, papers_found: str,
 
 def _overview_errors(overview: dict, key_positions: str = "") -> list[str]:
     """The overview, with `key_positions` (the rendered KEY_POSITIONS text)
-    in its place, must round-trip through the notes grammar unchanged."""
+    in its place, must round-trip through the notes grammar unchanged, and
+    no section of it may hold a label code writes (`forged_label_errors`)."""
     errs = []
     for label in OVERVIEW_LABELS:
         errs += text_errors(overview[label], f"overview {label}")
         if "@" in overview[label]:
             errs.append(f"overview {label} contains an `@` (it would end the notes block)")
+        errs += [f"overview {label} {e}" for e in forged_label_errors(overview[label])]
     if errs:
         return errs
     sections = {**overview, "KEY_POSITIONS": key_positions}
@@ -431,6 +433,31 @@ def tokens(text: str) -> list[str]:
     return _TOKEN_RE.findall(text)
 
 
+def bracket_slips(text: str) -> list[str]:
+    """The brackets of `text` that make no `[key]` token, each once, in
+    order: a nested bracket (the outer span, `[[key]]`), an unmatched `]`,
+    and an unmatched `[` (from it to the end of the text)."""
+    out: list[str] = []
+    depth, start, nested = 0, 0, False
+    for i, ch in enumerate(text):
+        if ch == "[":
+            if depth == 0:
+                start, nested = i, False
+            else:
+                nested = True
+            depth += 1
+        elif ch == "]":
+            if depth == 0:
+                out.append("]")
+                continue
+            depth -= 1
+            if depth == 0 and nested:
+                out.append(text[start:i + 1])
+    if depth:
+        out.append(text[start:])
+    return list(dict.fromkeys(out))
+
+
 def _absent(value) -> bool:
     """A `comment` or `relation` that is null or blank counts as absent."""
     return value is None or (isinstance(value, str) and not value.strip())
@@ -468,7 +495,9 @@ def _position_errors(positions) -> tuple[list[str], list]:
     and optionally `relation`; `name` and `summary` one line each (no `@`,
     no square bracket: delivery resolves no token there), `relation` absent
     or one line (no `@`); no catch-all or repeated name;
-    `works` a list of strings. Which members count is the build's
+    `works` a list of strings; the group's KEY_POSITIONS line reads back
+    through `parse_key_positions` as the same name and summary. Which
+    members count is the build's
     (`_clean_groups`): a member that is not a kept work, a repeat and a work
     already in another group are content, never a validation error."""
     if not isinstance(positions, list):
@@ -512,8 +541,16 @@ def _position_errors(positions) -> tuple[list[str], list]:
             own.append(f"{where}: works is not a list of keys")
         errs += own
         if not own:
-            groups.append((name.strip(), g["summary"].strip(), list(members),
-                           None if _absent(relation) else relation.strip()))
+            group = (name.strip(), g["summary"].strip(), list(members),
+                     None if _absent(relation) else relation.strip())
+            # The line code writes must read back as this group: a name such
+            # as `A: 3 works - x` would split at its own `: 3 works - `.
+            back = parse_key_positions(key_positions_text([(*group[:2], ["key0"], group[3])]))
+            if back != [[group[0], group[1], ["key0"], group[3]]]:
+                errs.append(f"{where}: the name or summary does not read back unchanged from "
+                            f"its KEY_POSITIONS line; write the name without `: <n> works - `")
+                continue
+            groups.append(group)
     return errs, groups
 
 
@@ -769,7 +806,9 @@ def resolve_tokens(text: str, domain: int, kept_keys: dict[str, str]
     token written as `[<Merge key>]`, brackets kept, and the Merge keys it
     names (in order, once each); or `(None, the tokens)` when any token names
     a work `domain` did not keep (`kept_keys`: `domain`'s local keys of the
-    works it keeps -> Merge's key, `_kept_keys`).
+    works it keeps -> Merge's key, `_kept_keys`); or `(None, the slips)`
+    when a bracket makes no token (`bracket_slips`: `[[key]]`, an unmatched
+    `[` or `]`).
 
     A bracketed key is Merge's key. Resolution reads only the source
     domain's annotations and `works.json`, so a shared work's text resolves
@@ -778,6 +817,9 @@ def resolve_tokens(text: str, domain: int, kept_keys: dict[str, str]
     handled at delivery; until then the planner and writers may read a token
     for a work their files do not hold: it is navigation text and licenses
     nothing."""
+    slips = bracket_slips(text)
+    if slips:
+        return None, slips
     found = tokens(text)
     missing = [t for t in dict.fromkeys(found) if t not in kept_keys]
     if missing:
@@ -866,28 +908,37 @@ def parse_key_positions(text: str) -> list[list] | None:
 def deliver_key_positions(text: str, resolve) -> tuple[str, list[dict]]:
     """The delivered form of a KEY_POSITIONS section `key_positions_text`
     wrote: each `Works:` key under `resolve(key)`, a key it gives None for
-    removed, a position left without works removed whole, and a `Relation:`
-    line printed with bare keys or removed when a token names no delivered
-    work. A section in any other shape (an older review's prose) is returned
-    unchanged. Returns the text and one `{"kind": "work" | "position" |
-    "relation", "position", "named"}` per removal (a removed position's
-    keys are named in its one record)."""
+    removed, a delivered key listed under the first position that names it
+    only (the build puts a work in one position, so a repeat is two works
+    Build joined), a position left without works removed whole, and a
+    `Relation:` line printed with bare keys or removed when a token names no
+    delivered work. A section in any other shape (an older review's prose)
+    is returned unchanged. Returns the text and one `{"kind": "work" |
+    "position" | "joined" | "relation", "position", "named"}` per removal (a
+    removed position's keys are named in its one record; `joined`: a
+    position whose every delivered key an earlier position lists)."""
     groups = parse_key_positions(text)
     if groups is None:
         return text, []
     removed: list[dict] = []
     shown = []
+    placed: set[str] = set()
     for name, summary, keys, relation in groups:
         out: list[str] = []
         gone: list[str] = []
+        joined = False
         for k in keys:
             final = resolve(k)
             if final is None:
                 gone.append(k)
+            elif final in placed:
+                joined = True
             elif final not in out:
                 out.append(final)
+        placed.update(out)
         if not out:
-            removed.append({"kind": "position", "position": name, "named": gone})
+            removed.append({"kind": "joined" if joined and not gone else "position",
+                            "position": name, "named": gone})
             continue
         removed += [{"kind": "work", "position": name, "named": [k]} for k in gone]
         if relation is not None:
@@ -897,6 +948,30 @@ def deliver_key_positions(text: str, resolve) -> tuple[str, list[dict]]:
             relation = new
         shown.append((name, summary, out, relation))
     return key_positions_text(shown), removed
+
+
+# A key-shaped bracket in an overview section: lowercase ASCII, a letter
+# first, at least one digit (`[smith2020virtue]`; never `[sic]`, `[1]` or
+# `[Kane 1999]`).
+_OVERVIEW_KEY_RE = re.compile(r"\[([a-z][a-z0-9_]*[0-9][a-z0-9_]*)\]")
+
+
+def deliver_overview(text: str, resolve) -> tuple[str, int]:
+    """An overview section (any notes section but KEY_POSITIONS) as
+    delivered, and how many brackets it unwrapped. The overview names works
+    by author and year; a `[x]` whose content is key-shaped (lowercase ASCII,
+    a letter first, a digit in it) is printed bare: as `resolve(x)` when it
+    names a delivered work, else as `x`. Every other bracket text (`[sic]`,
+    `[1]`, `[Kane 1999]`, a key without a digit) is left alone, so no
+    bracketed citekey with a year reaches a delivered file."""
+    count = 0
+
+    def bare(m: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return resolve(m.group(1)) or m.group(1)
+
+    return _OVERVIEW_KEY_RE.sub(bare, text), count
 
 
 def _names_author(text: str, work: dict) -> bool:
@@ -1395,9 +1470,9 @@ NAMED_ARE_BIB_KEYS = (REASON_NAMES_ITSELF, REASON_AUTHOR_NOT_IN_TEXT)
 
 def _unresolved_reason(named: list[str], records: set[str]) -> str:
     """Why a text with unresolved brackets is left out: a bracket that is no
-    record key of the domain's slice (`[sic]`, `[1]`, a mistyped key), else a
-    work the domain did not keep."""
-    if any(t not in records for t in named):
+    record key of the domain's slice (`[sic]`, `[1]`, a mistyped key, a
+    `bracket_slips` slip), else a work the domain did not keep."""
+    if any(t not in records or "[" in t or "]" in t for t in named):
         return "holds a bracket that is not a key of the domain's works"
     return "names a work the domain did not keep"
 

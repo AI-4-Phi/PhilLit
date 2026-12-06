@@ -179,12 +179,12 @@ def test_writer_template_carries_overrides_and_licence_rules():
 def test_writer_and_planner_templates_name_the_views():
     writer = (BRIEFS / "writer.md").read_text(encoding="utf-8")
     assert "Bibliography file to read: {bib_files}" in writer
-    assert "A work the outline names that is not in this file is not cited." in writer
+    assert "A work that is not an entry of your bibliography file is never cited" in writer
     planner = (BRIEFS / "synthesis-planner.md").read_text(encoding="utf-8")
     assert "Bibliography views, relative to the working directory: {bib_files}" in planner
     assert '"works": ["<citekey>"]' in planner
     assert "read its full entry there" in planner
-    assert "whose `works` names a key no domain bibliography holds" in planner
+    assert "It leaves out a `works` key no domain bibliography holds, and reports it." in planner
     assert "each written exactly `literature-domain-<n>.bib` (never a view's name" in planner
     assert "whose `bib_files` names anything but a domain bibliography" in planner
 
@@ -588,71 +588,74 @@ def outline_data():
 
 
 def test_validate_outline_agrees():
-    assert pb.validate_outline(outline_data(), OUTLINE_MD, KNOWN, BIBS) == []
+    assert pb.validate_outline(outline_data(), OUTLINE_MD, BIBS) == []
 
 
 def test_validate_outline_count_mismatch():
     d = outline_data()
     d["sections"].pop()
-    errors = pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    errors = pb.validate_outline(d, OUTLINE_MD, BIBS)
     assert errors and any("3" in e and "2" in e for e in errors)
     d = outline_data()
     d["sections"].append({"n": 4, "heading": "## Extra", "bib_files": [], "works": []})
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS)
 
 
 def test_validate_outline_reworded_heading():
     d = outline_data()
     d["sections"][1]["heading"] = "## Section 1: What Autonomy Needs: Independence"
-    errors = pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    errors = pb.validate_outline(d, OUTLINE_MD, BIBS)
     assert errors and any("Autonomy" in e for e in errors)
 
 
 def test_validate_outline_order_and_numbering():
     d = outline_data()
     d["sections"][1], d["sections"][2] = d["sections"][2], d["sections"][1]
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS)
     d = outline_data()
     d["sections"][2]["n"] = 7
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS)
 
 
 def test_validate_outline_heading_needs_its_prefix():
     d = outline_data()
     d["sections"][0]["heading"] = "Introduction"
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS)
 
 
 def test_validate_outline_shape():
     d = outline_data()
     d["sections"][0]["bib_files"] = "literature-domain-1.bib"
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS)
     d = outline_data()
     del d["sections"][0]["bib_files"]
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
-    assert pb.validate_outline({"sections": "x"}, OUTLINE_MD, KNOWN, BIBS)
-    assert pb.validate_outline(None, OUTLINE_MD, KNOWN, BIBS)
-    assert pb.validate_outline({"sections": []}, "# no sections\n", KNOWN, BIBS)
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS)
+    assert pb.validate_outline({"sections": "x"}, OUTLINE_MD, BIBS)
+    assert pb.validate_outline(None, OUTLINE_MD, BIBS)
+    assert pb.validate_outline({"sections": []}, "# no sections\n", BIBS)
 
 
 def test_validate_outline_needs_each_sections_works():
     d = outline_data()
     del d["sections"][2]["works"]
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS) == [
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS) == [
         "sections[3].works must be a list of citekeys"]
     d = outline_data()
     d["sections"][0]["works"] = "smith2020virtue"
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS)
     d = outline_data()
     d["sections"][0]["works"] = [7]
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS)
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS)
 
 
-def test_validate_outline_refuses_a_key_no_bib_holds():
+def test_validate_outline_drops_a_key_no_bib_holds():
     d = outline_data()
     d["sections"][1]["works"].append("ghost2001x")
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS) == [
-        "sections[2].works names 'ghost2001x', which no domain bibliography holds"]
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS) == []
+    assert pb.unknown_outline_works(d, KNOWN) == [
+        {"n": 2, "heading": "## Section 1: What Autonomy Requires: Independence",
+         "keys": ["ghost2001x"]}]
+    assert pb.unknown_outline_works(outline_data(), KNOWN) == []
 
 
 @pytest.mark.parametrize("name", ["outline-domain-1.bib", "literature-domain-3.bib",
@@ -661,7 +664,7 @@ def test_validate_outline_refuses_a_key_no_bib_holds():
 def test_validate_outline_refuses_a_bib_file_that_names_no_domain_bib(name):
     d = outline_data()
     d["sections"][1]["bib_files"].append(name)
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS) == [
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS) == [
         f"sections[2].bib_files names {name!r}, which is no domain bibliography: "
         "write each as literature-domain-<n>.bib, one of " 
         "literature-domain-1.bib, literature-domain-2.bib"]
@@ -670,7 +673,7 @@ def test_validate_outline_refuses_a_bib_file_that_names_no_domain_bib(name):
 def test_validate_outline_keeps_a_section_with_no_domain():
     d = outline_data()
     assert d["sections"][2]["bib_files"] == []
-    assert pb.validate_outline(d, OUTLINE_MD, KNOWN, BIBS) == []
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS) == []
 
 
 def test_outline_blocks_skip_the_non_sections_and_fenced_headings():

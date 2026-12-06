@@ -1531,3 +1531,23 @@ def test_records_without_text_drops_or_flag_raises_report_none(tmp_path):
     assert data["text_drops"] == [] and data["flag_raised"] == []
     assert data["counts"]["text_drops"] == data["counts"]["flag_raised"] == 0
     assert "Annotator text left out" not in md and "citation count" not in md
+
+
+def test_outline_works_no_bib_holds_are_reported(tmp_path):
+    """The outline record's ``works_dropped`` (keys of a section's ``works``
+    that no domain bib holds) reach the run report, the summary and the
+    digest; an older outline record without the field reports none."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["outline_works_dropped"] == [] and data["counts"]["outline_works_dropped"] == 0
+    assert "Outline works left out" not in md
+    dropped = [{"n": 2, "heading": "## Section 1: Trust", "keys": ["ghost2001x", "ghost2002y"]}]
+    ctx.store.write_record("outline", inputs={}, outputs={}, result={"works_dropped": dropped})
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["outline_works_dropped"] == dropped
+    assert data["counts"]["outline_works_dropped"] == 2
+    assert "## Outline works left out" in md
+    assert "Section 2 (## Section 1: Trust): ghost2001x, ghost2002y" in md
+    assert ("2 works the outline named but no domain bibliography holds were left out "
+            "(see Outline works left out).") in sm.render_digest(data, "x")

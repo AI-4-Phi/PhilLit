@@ -110,7 +110,7 @@ def test_importance_and_tier_are_whole_tokens():
 
 
 def test_planner_view_holds_high_and_medium_entries_unchanged(w):
-    views = pv.planner_view(w)
+    views = pv.planner_view(w, [1, 2])
     assert set(views) == {"intermediate_files/views/outline-domain-1.bib",
                           "intermediate_files/views/outline-domain-2.bib",
                           "intermediate_files/views/low-works.md"}
@@ -125,7 +125,7 @@ def test_planner_view_holds_high_and_medium_entries_unchanged(w):
 
 
 def test_low_works_lists_each_low_work_once_with_its_domains(w):
-    low = pv.planner_view(w)["intermediate_files/views/low-works.md"]
+    low = pv.planner_view(w, [1, 2])["intermediate_files/views/low-works.md"]
     lines = [x for x in low.splitlines() if x.startswith("- ")]
     assert ("- smith2020 | Smith 2020 | A Low Work | EVIDENCE-EXISTENCE | "
             "Domain 1: Compatibilism | full entry in literature-domain-1.bib") in lines
@@ -135,7 +135,7 @@ def test_low_works_lists_each_low_work_once_with_its_domains(w):
 
 
 def test_every_entry_is_in_exactly_one_planner_place(w):
-    views = pv.planner_view(w)
+    views = pv.planner_view(w, [1, 2])
     low = views["intermediate_files/views/low-works.md"]
     for n, text in ((1, D1), (2, D2)):
         full = set(keys_of(views[f"intermediate_files/views/outline-domain-{n}.bib"]))
@@ -149,7 +149,7 @@ def test_an_entry_without_an_importance_token_is_shown_in_full(w):
     path.write_text(D2 + "\n" + bib_build.entry_text(
         "article", "bare2000x", {"author": "Bare, Al", "title": "Bare", "journal": "Mind",
                                  "year": "2000"}), encoding="utf-8")
-    views = pv.planner_view(w)
+    views = pv.planner_view(w, [1, 2])
     assert "bare2000x" in keys_of(views["intermediate_files/views/outline-domain-2.bib"])
     assert "bare2000x" not in views["intermediate_files/views/low-works.md"]
 
@@ -157,7 +157,7 @@ def test_an_entry_without_an_importance_token_is_shown_in_full(w):
 def test_no_low_work_says_so(tmp_path):
     (tmp_path / "literature-domain-1.bib").write_text(
         bib(block("1. A", []), entry("a2000x", "A, B", "2000", "T", "High")), encoding="utf-8")
-    low = pv.planner_view(tmp_path)["intermediate_files/views/low-works.md"]
+    low = pv.planner_view(tmp_path, [1])["intermediate_files/views/low-works.md"]
     assert "No work is rated Low." in low
 
 
@@ -207,7 +207,7 @@ def test_section_view_holds_its_domains_named_works_and_overrides(w):
     _outline(w)
     sec = {"n": 2, "heading": "## Section 1: Luck", "bib_files": ["literature-domain-1.bib"],
            "works": ["kane1999libertarian"]}
-    text = pv.section_view(w, sec, {"nagel1979luck"})
+    text = pv.section_view(w, [1, 2], sec, {"nagel1979luck"})
     keys = keys_of(text)
     # Domain 1's High and Medium works, then the named works (a Low work of
     # domain 2, outside the section's files, included), then the override.
@@ -226,7 +226,7 @@ def test_an_override_key_is_in_every_section_view(w):
     for sec in ({"n": 1, "heading": "## Introduction", "bib_files": [], "works": []},
                 {"n": 2, "heading": "## Section 1: Luck",
                  "bib_files": ["literature-domain-2.bib"], "works": []}):
-        assert "shared2010luck" in keys_of(pv.section_view(w, sec, {"shared2010luck"}))
+        assert "shared2010luck" in keys_of(pv.section_view(w, [1, 2], sec, {"shared2010luck"}))
 
 
 def test_section_view_adds_every_member_of_a_same_work_group(w):
@@ -241,32 +241,28 @@ def test_section_view_adds_every_member_of_a_same_work_group(w):
     _outline(w)
     sec = {"n": 1, "heading": "## Introduction", "bib_files": ["literature-domain-2.bib"],
            "works": []}
-    assert "reprint2015luck" in keys_of(pv.section_view(w, sec, set()))
+    assert "reprint2015luck" in keys_of(pv.section_view(w, [1, 2], sec, set()))
 
 
 def test_writing_again_after_a_bib_change_rewrites_the_view(w):
     _outline(w)
     sec = {"n": 1, "heading": "## Introduction", "bib_files": ["literature-domain-1.bib"],
            "works": []}
-    rel = pv.write_section_view(w, sec, set())
+    rel = pv.write_section_view(w, [1, 2], sec, set())
     assert rel == "intermediate_files/views/section-1.bib"
     assert "kane1999libertarian" in keys_of((w / rel).read_text(encoding="utf-8"))
     path = w / "literature-domain-1.bib"
     path.write_text(path.read_text(encoding="utf-8").replace("luck, Medium", "luck, Low"),
                     encoding="utf-8")
-    pv.write_section_view(w, sec, set())
+    pv.write_section_view(w, [1, 2], sec, set())
     assert "kane1999libertarian" not in keys_of((w / rel).read_text(encoding="utf-8"))
-    rels = pv.write_planner_view(w)
+    rels = pv.write_planner_view(w, [1, 2])
     low = (w / "intermediate_files/views/low-works.md").read_text(encoding="utf-8")
-    assert "- kane1999libertarian |" in low and set(rels) == set(pv.planner_view(w))
+    assert "- kane1999libertarian |" in low and set(rels) == set(pv.planner_view(w, [1, 2]))
 
 
 def test_known_keys_are_every_domain_bibs_keys(w):
-    assert pv.known_keys(w) == set(keys_of(D1)) | set(keys_of(D2))
-
-
-def test_the_importance_levels_are_research_bibs():
-    assert pv.IMPORTANCE == rb.IMPORTANCE
+    assert pv.known_keys(w, [1, 2]) == set(keys_of(D1)) | set(keys_of(D2))
 
 
 def test_the_first_importance_token_counts_as_the_barrier_keeps_it():
@@ -280,6 +276,121 @@ def test_a_bar_in_a_title_does_not_split_a_low_line(tmp_path):
     (tmp_path / "literature-domain-1.bib").write_text(
         bib(block("1. A", []), entry("a2000x", "A, B", "2000", "Either | Or", "Low")),
         encoding="utf-8")
-    low = pv.planner_view(tmp_path)["intermediate_files/views/low-works.md"]
+    low = pv.planner_view(tmp_path, [1])["intermediate_files/views/low-works.md"]
     line = next(x for x in low.splitlines() if x.startswith("- a2000x"))
     assert line.count(" | ") == 5 and "Either / Or" in line
+
+
+# ------------------------------------------------- fix wave: key tokens
+
+
+@pytest.mark.parametrize("text", ["**Works**: smith2020: the key counterexample",
+                                  "smith2020: first", "see smith2020 - then", "smith2020:"])
+def test_a_key_followed_by_a_colon_or_dash_is_matched(text):
+    md = f"## A\n\n{text}\n"
+    assert pv.section_works({"n": 1, "heading": "## A", "works": []}, md, {"smith2020"}) == [
+        "smith2020"]
+
+
+def test_a_key_in_the_sections_heading_is_matched():
+    md = "## A reply to smith2020virtue\n\nText.\n"
+    sec = {"n": 1, "heading": "## A reply to smith2020virtue", "works": []}
+    assert pv.section_works(sec, md, {"smith2020", "smith2020virtue"}) == ["smith2020virtue"]
+
+
+def test_a_key_is_not_matched_inside_a_longer_key_joined_by_a_dash_or_colon():
+    md = "## A\n\nSee smith2020-virtue and smith2020:x only.\n"
+    assert pv.section_works({"n": 1, "heading": "## A", "works": []}, md, {"smith2020"}) == []
+
+
+def test_a_works_key_no_domain_bib_holds_is_dropped():
+    sec = {"n": 1, "heading": "## A", "works": ["ghost2001x", "smith2020"]}
+    assert pv.section_works(sec, "## A\n", {"smith2020"}) == ["smith2020"]
+
+
+# ------------------------------------------- fix wave: the review's domains
+
+
+@pytest.mark.parametrize("stray", ["literature-domain-4.bib", "literature-domain-01.bib"])
+def test_a_bib_outside_the_reviews_domains_is_never_read(w, stray):
+    (w / stray).write_text(bib(block("4. Stray", []),
+                               entry("stray2000x", "S, T", "2000", "Stray", "High")),
+                           encoding="utf-8")
+    _outline(w)
+    views = pv.planner_view(w, [1, 2])
+    assert "stray2000x" not in "".join(views.values())
+    assert set(views) == {"intermediate_files/views/outline-domain-1.bib",
+                          "intermediate_files/views/outline-domain-2.bib",
+                          "intermediate_files/views/low-works.md"}
+    assert "stray2000x" not in pv.known_keys(w, [1, 2])
+    assert stray not in pv.domain_bib_names(w, [1, 2])
+    assert pv.domain_bib_names(w, [1, 2]) == {"literature-domain-1.bib",
+                                              "literature-domain-2.bib"}
+    sec = {"n": 1, "heading": "## Introduction", "bib_files": [stray], "works": ["stray2000x"]}
+    assert "stray2000x" not in pv.section_view(w, [1, 2], sec, {"stray2000x"})
+
+
+def test_a_domain_whose_bib_is_missing_is_skipped(w):
+    (w / "literature-domain-2.bib").unlink()
+    assert pv.known_keys(w, [1, 2]) == set(keys_of(D1))
+
+
+# ------------------------------------- fix wave: positions in a section view
+
+
+def _key_positions_of(text):
+    import research_notes  # noqa: PLC0415
+    for chunk in split_entries(text):
+        if research_notes.is_research_block(chunk):
+            return dict(research_notes.parse_block(chunk).sections)["KEY_POSITIONS"]
+    return None
+
+
+def test_a_section_view_lists_only_the_keys_it_holds(tmp_path):
+    groups = [("Compatibilism", "Freedom fits.", ["frankfurt1971freedom", "sosa2007virtue",
+                                                  "low2001x"], "The works in this group and "
+               "[sosa2007virtue] divide over luck."),
+              ("Hard line", "No freedom.", ["low2001x"], None),
+              ("Held", "Kept.", ["kane1999libertarian"], "Against [frankfurt1971freedom].")]
+    (tmp_path / "literature-domain-1.bib").write_text(bib(
+        block("1. Free will", groups),
+        entry("frankfurt1971freedom", "Frankfurt, Harry", "1971", "Freedom", "High"),
+        entry("kane1999libertarian", "Kane, Robert", "1999", "Libertarian", "Medium"),
+        entry("sosa2007virtue", "Sosa, Ernest", "2007", "Virtue", "Low"),
+        entry("low2001x", "Low, Al", "2001", "Lowly", "Low")), encoding="utf-8")
+    _outline(tmp_path, "## A\n\nText.\n")
+    sec = {"n": 1, "heading": "## A", "bib_files": ["literature-domain-1.bib"], "works": []}
+    text = pv.section_view(tmp_path, [1], sec, set())
+    kp = _key_positions_of(text)
+    assert kp == ("- Compatibilism: 3 works - Freedom fits.\n"
+                  "  Works: frankfurt1971freedom (+2 not in this file)\n"
+                  "- Hard line: 1 work - No freedom.\n"
+                  "  Works: none (+1 not in this file)\n"
+                  "- Held: 1 work - Kept.\n"
+                  "  Works: kane1999libertarian\n"
+                  "  Relation: Against [frankfurt1971freedom].")
+    assert "sosa2007virtue" not in text and "low2001x" not in text
+    # The planner's view keeps the domain's notes block unchanged.
+    planner = pv.planner_view(tmp_path, [1])["intermediate_files/views/outline-domain-1.bib"]
+    assert "[sosa2007virtue]" in planner
+
+
+def test_a_prose_key_positions_block_is_copied_unchanged(tmp_path):
+    prose = rb.comment_block(domain="1. A", search_date="x", papers_found="1",
+                             search_sources="s2", sections={
+                                 "DOMAIN_OVERVIEW": "Overview.",
+                                 "KEY_POSITIONS": "Some prose naming hidden2001x."})
+    (tmp_path / "literature-domain-1.bib").write_text(
+        bib(prose, entry("a2000x", "A, B", "2000", "T", "High")), encoding="utf-8")
+    _outline(tmp_path, "## A\n\nText.\n")
+    sec = {"n": 1, "heading": "## A", "bib_files": ["literature-domain-1.bib"], "works": []}
+    assert prose.strip() in pv.section_view(tmp_path, [1], sec, set())
+
+
+def test_a_bar_in_a_position_or_author_does_not_split_a_low_line(tmp_path):
+    (tmp_path / "literature-domain-1.bib").write_text(
+        bib(block("1. A", [("Either | Or", "S.", ["a2000x"], None)]),
+            entry("a2000x", "A|B, C", "2000", "T", "Low")), encoding="utf-8")
+    low = pv.planner_view(tmp_path, [1])["intermediate_files/views/low-works.md"]
+    line = next(x for x in low.splitlines() if x.startswith("- a2000x"))
+    assert line.count("|") == 5 and "Domain 1: Either / Or" in line

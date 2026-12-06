@@ -367,7 +367,7 @@ def test_planner_reads_the_views_and_names_every_planned_work():
 def test_writer_reads_one_file_and_the_note_parts_license_nothing():
     writer = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
     assert "Choose works only from the one BibTeX file your brief names" in writer
-    assert "A work the outline names that is not in your file is not cited" in writer
+    assert "A work that is not an entry of your bibliography file is never cited" in writer
     assert "`POSITION:` and `COMMENT:` are navigation: they license nothing at any tier" in writer
     assert ("its `POSITION:` and `COMMENT:` parts and the KEY_POSITIONS block license "
             "nothing at any tier") in writer
@@ -449,7 +449,39 @@ def test_the_planner_reads_a_low_entry_by_key_and_scopes_its_rules_to_low_works(
     for part in (override, substitute, absence):
         assert "`low-works.md`" in part, part[:60]
     assert "Total Literature Base" not in planner
-    assert "(each also named in its section)" in planner
+    assert "(each also named in its section)" not in planner
+    assert "[must-cite classics, by citekey; name each in its section too]" in planner
+    assert ("[key works of the last 5 years, by citekey; name each in its section too]"
+            in planner)
+    # A key no view holds and low-works.md does not list: Grep it across the
+    # domain bibliographies.
+    assert ("When no `low-works.md` line names the key, Grep it across the domain "
+            "bibliographies (`literature-domain-*.bib`") in planner
+
+
+def test_the_planner_checks_the_full_bibs_before_an_absence_claim():
+    planner = (REPO_ROOT / "agents" / "synthesis-planner.md").read_text(encoding="utf-8")
+    brief = (REPO_ROOT / "skills" / "literature-review" / "briefs" /
+             "synthesis-planner.md").read_text(encoding="utf-8")
+    stage = planner.split("**Check an absence claim against the full bibliographies (REQUIRED).**",
+                          1)[1].split("\n\n", 1)[0]
+    assert "Grep every `literature-domain-<n>.bib` for the terms of X" in stage
+    assert "abstracts included" in stage and "`offset` and `limit`" in stage
+    assert "With any relevant hit, or when you are unsure, do not plan the claim." in stage
+    assert "Example:" in stage
+    checks = planner.split("### Quality Checks", 1)[1]
+    assert "Every absence claim checked by Grep against the full domain bibliographies (REQUIRED)" \
+        in checks
+    assert "the Grep hits of an absence check" in brief
+    assert "refuses an outline" in brief and "names a key no domain bibliography holds" not in brief
+    assert "leaves out a `works` key no domain bibliography holds" in brief
+
+
+def test_the_writer_cites_only_entries_of_its_file():
+    for rel in ("agents/synthesis-writer.md", "skills/literature-review/briefs/writer.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert ("A work that is not an entry of your bibliography file is never cited, also when "
+                "a positions block or the outline mentions it.") in text, rel
 
 
 def test_the_writer_knows_its_file_holds_same_work_group_partners():
