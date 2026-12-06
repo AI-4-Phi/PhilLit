@@ -306,3 +306,25 @@ def test_wrong_args_fail_open_loud(tmp_path):
 
 def test_fast_gate_is_executable():
     assert os.access(REPO / "hooks" / "fast_gate.sh", os.X_OK)
+
+
+def test_view_paths_reach_the_real_gate_end_to_end(tmp_path):
+    # A view path carries the wired views needle (any case), and the gate
+    # behind it denies it. A Windows path (backslashes, JSON-escaped) carries
+    # no needle: accepted, the views are not attested state.
+    root, env = _real_ledger_gate(tmp_path)
+    views = {n for n in _gate_needles() if n.lower() in "intermediate_files/views/x"}
+    assert views == {"files/views"}
+
+    def call(path):
+        payload = json.dumps({"tool_name": "Write",
+                              "tool_input": {"file_path": path, "content": ""}})
+        assert "files/views" in _needles_reaching(path), path
+        out = _run(root, ["files/views", "hooks/block_ledger_write.py"], env, stdin=payload)
+        assert out.returncode == 0, out.stderr
+        return out.stdout.strip()
+
+    for path in ("/ws/reviews/x/intermediate_files/views/section-1.bib",
+                 "/WS/X/Intermediate_Files/Views/low-works.md"):
+        assert '"permissionDecision": "deny"' in call(path), path
+    assert "files/views" not in _needles_reaching("/ws/reviews/x/synthesis-section-1.md")

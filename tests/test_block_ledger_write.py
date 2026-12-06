@@ -313,3 +313,43 @@ class TestDescribeStore:
             "path": "/ws/intermediate_files/research/describe/index/a.json"}}))
         assert _is_deny(_run({"tool_name": "Write", "params": {
             "path": "C:\\ws\\intermediate_files\\research\\describe\\batch-1.json"}}))
+
+
+class TestViews:
+    """The views (`intermediate_files/views/`): the synthesis planner's and the
+    writers' bibliography files, which code writes at every issue. No agent
+    writes there."""
+
+    BASE = "/ws/reviews/x/intermediate_files/views/"
+
+    @pytest.mark.parametrize("path", [
+        BASE + "section-1.bib",
+        BASE + "outline-domain-2.bib",
+        BASE + "low-works.md",
+        "reviews/x/intermediate_files/views/section-3.bib",                  # relative
+        r"C:\ws\reviews\x\intermediate_files\views\section-1.bib",          # Windows
+        "/ws/reviews/x/intermediate_files/./views/../views/low-works.md",
+        "/WS/X/Intermediate_Files/VIEWS/Section-1.BIB",                      # case
+    ])
+    def test_denied(self, path):
+        out = _run(_write(path))
+        assert _is_deny(out), path
+        assert "views" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
+    def test_denied_for_every_file_tool(self, tool):
+        out = _run({"tool_name": tool, "tool_input": {"file_path": self.BASE + "section-1.bib"}})
+        assert _is_deny(out)
+
+    @pytest.mark.parametrize("path", [
+        "/ws/reviews/x/synthesis-section-1.md",
+        "/ws/reviews/x/synthesis-outline.md",
+        "/ws/reviews/x/views/section-1.bib",                                 # no intermediate_files
+        "/ws/reviews/x/intermediate_files/review-views.md",
+    ])
+    def test_allowed(self, path):
+        assert _run(_write(path)) == {}, path
+
+    def test_schema_change_hiding_a_view_write_denies(self):
+        assert _is_deny(_run({"tool_name": "Write", "params": {
+            "path": "/ws/intermediate_files/views/section-1.bib"}}))

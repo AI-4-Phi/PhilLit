@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse hook: block tool-writes to the enrichment/cleaning ledgers, to
-the pipeline's own records (see "The pipeline's records" below) and to
-Describe's store (see "Describe's store").
+the pipeline's own records (see "The pipeline's records" below), to
+Describe's store (see "Describe's store") and to the views (see "The
+views").
 
 The ledgers drive the evidence tier: a cleaning-ledger record is what
 attests `EVIDENCE-EXISTENCE`, and an enrichment-ledger record
@@ -74,6 +75,17 @@ done) and to the batch manifests `intermediate_files/research/describe/batch-<k>
 `research/describe-<k>.out.json` and its report, which stay allowed. The match
 is on segments, as for the records, with the same scope.
 
+**The views.** The same gate denies native file-tool writes to anything below
+`intermediate_files/views/`: the synthesis planner's and each writer's
+bibliography files, which code writes when it issues the unit
+(`pipeline_views`). A writer that edited its view could add a work to the file
+it cites from. The match is on segments, as for the records, with the same
+scope. Its `hooks.json` needle is `files/views`, which holds a separator: a
+Windows path reaches the hook JSON-escaped (`files\\views`) and skips the
+gate. Accepted: the views are not attested state (no record binds them), and
+a needle without a separator (`views`) would also match every path under
+`reviews/` and start uv on nearly every write.
+
 Reads tool input JSON from stdin (Claude Code hook protocol); exits 0 with
 hookSpecificOutput JSON on stdout.
 
@@ -87,8 +99,9 @@ parse failure).
 
 That deny-on-unparseable is proportionate only because of a WIRING DEPENDENCY,
 not an invariant of this file: `hooks.json` reaches this gate exclusively
-through `fast_gate.sh` with the `_ledger-`, `pipeline` or `describe` needle, so
-a payload that gets here at all already mentioned a ledger, the pipeline or Describe. If a future wiring change ever points a
+through `fast_gate.sh` with the `_ledger-`, `pipeline`, `describe` or
+`files/views` needle, so a payload that gets here at all already mentioned a
+ledger, the pipeline, Describe or the views. If a future wiring change ever points a
 matcher straight at this script, every unparseable payload on that matcher
 becomes a hard deny -- keep the needle prefilter, or revisit this branch. A well-formed payload with no usable `file_path` is not a
 failure -- it is a non-candidate -- and is allowed; but if the raw stdin still
@@ -122,6 +135,17 @@ _DESCRIBE_ANYWHERE_RE = re.compile(
     r"intermediate_files(?:\\\\|\\|/)+research(?:\\\\|\\|/)+describe(?:\\\\|\\|/)+"
     r"(?:index|batch-[^\"'\\/\s]*\.json)",
     re.IGNORECASE,
+)
+
+# Raw-stdin backstop for the views (separators may be JSON-escaped).
+_VIEWS_ANYWHERE_RE = re.compile(
+    r"intermediate_files(?:\\\\|\\|/)+views(?:\\\\|\\|/)+", re.IGNORECASE)
+
+_VIEWS_REASON = (
+    "PhilLit: refusing to write {name} through a file tool. The files under "
+    "intermediate_files/views/ are the synthesis planner's and the writers' "
+    "bibliography files, written only by the review pipeline when it issues "
+    "the task. Read them; write only the files your brief names."
 )
 
 _DESCRIBE_REASON = (
@@ -240,6 +264,17 @@ def is_describe_store_path(file_path) -> bool:
     return False
 
 
+def is_views_path(file_path) -> bool:
+    """True when file_path is below `intermediate_files/views/`. Normalized as
+    in `is_pipeline_record_path` (separators, `.`/`..`, case)."""
+    if not isinstance(file_path, str) or not file_path.strip():
+        return False
+    normalized = posixpath.normpath(file_path.replace("\\", "/"))
+    parts = [p for p in normalized.lower().split("/") if p]
+    return any(parts[i:i + 2] == ["intermediate_files", "views"]
+               for i in range(len(parts) - 2))
+
+
 def main() -> None:
     raw = sys.stdin.read()
     try:
@@ -262,7 +297,7 @@ def main() -> None:
         # never reaches this branch, so a document merely *mentioning* a
         # ledger filename is unaffected.
         if (_LEDGER_ANYWHERE_RE.search(raw) or _RECORDS_ANYWHERE_RE.search(raw)
-                or _DESCRIBE_ANYWHERE_RE.search(raw)):
+                or _DESCRIBE_ANYWHERE_RE.search(raw) or _VIEWS_ANYWHERE_RE.search(raw)):
             _deny(_UNEVALUABLE_REASON)
         else:
             json.dump({}, sys.stdout)
@@ -278,6 +313,10 @@ def main() -> None:
         ))
     elif is_describe_store_path(file_path):
         _deny(_DESCRIBE_REASON.format(
+            name=posixpath.basename(str(file_path).replace("\\", "/").rstrip("/"))
+        ))
+    elif is_views_path(file_path):
+        _deny(_VIEWS_REASON.format(
             name=posixpath.basename(str(file_path).replace("\\", "/").rstrip("/"))
         ))
     else:

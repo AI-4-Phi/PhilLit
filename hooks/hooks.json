@@ -102,6 +102,33 @@
         ]
       },
       {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" files/views hooks/block_ledger_write.py || echo '{\"systemMessage\": \"PhilLit: views write-protection gate could not run (uv failure) - the write was allowed.\"}'"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" files/views hooks/block_ledger_write.py || echo '{\"systemMessage\": \"PhilLit: views write-protection gate could not run (uv failure) - the edit was allowed.\"}'"
+          }
+        ]
+      },
+      {
+        "matcher": "NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fast_gate.sh\" files/views hooks/block_ledger_write.py || echo '{\"systemMessage\": \"PhilLit: views write-protection gate could not run (uv failure) - the edit was allowed.\"}'"
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {
