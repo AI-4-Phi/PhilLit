@@ -47,7 +47,9 @@ citation flag raised to High; both absent in an older review's records;
 their bib keys shown under Build's survivor),
 the ``outline`` record's ``works_dropped`` (``{n, heading, keys}``: the
 keys of a section's ``works`` no domain bib held; absent in an older
-record), the ``build`` record's ``key_remaps`` and ``key_refused``, the
+record), ``research/annotations-<n>.json`` ``positions`` (``{name, works}``,
+local keys; absent in an older shape) against ``outline.json``'s sections'
+``works``, the ``build`` record's ``key_remaps`` and ``key_refused``, the
 ``merge`` record's ``error``, the describe index
 (``research_describe.described``), ``state["describe_batches"]`` and
 ``state["describe_id_attempts"]``, and the find rounds'
@@ -953,6 +955,57 @@ def _domain(ctx, d: dict, res: dict, remaps: dict, refused: list) -> dict:
     return entry
 
 
+def _positions_unplanned(ctx, plan_domains: list[dict], res: dict,
+                         outline_dropped: list[dict]) -> list[dict]:
+    """The position groups no section plans a work of: ``{domain, position,
+    works}``, where ``works`` counts the group's members the domain kept and
+    its bib holds (as ``research_bib._clean_groups`` counts them: a member
+    already in an earlier group stays there), each by its final key
+    (``bib-<n>``'s ``final_keys`` and ``aliases``). A group none of whose
+    works is in the union of the sections' ``works`` in ``outline.json``,
+    after the keys no domain bib held (``outline_dropped``), is listed; a
+    group with no such member is left out, as KEY_POSITIONS leaves it out.
+    [] before an outline is accepted, and for annotations without
+    ``positions``. A report only: it blocks nothing."""
+    if _record(ctx, "outline") is None:
+        return []
+    dropped = {k for x in outline_dropped for k in x["keys"]}
+    planned = {k for s in _outline_sections(ctx)
+               for k in (s.get("works") if isinstance(s.get("works"), list) else [])
+               if isinstance(k, str)} - dropped
+    out = []
+    for d in plan_domains:
+        n = d["n"]
+        ann = _read_json(locate(ctx, f"{RESEARCH_DIR}/annotations-{n}.json"))
+        positions = ann.get("positions") if isinstance(ann, dict) else None
+        if not isinstance(positions, list):
+            continue
+        kept = {k for k, w in (res["anns"].get(n) or {}).items() if w.get("decision") == "keep"}
+        bib = _result(ctx, f"bib-{n}") or {}
+        finals = bib.get("final_keys") if isinstance(bib.get("final_keys"), dict) else None
+        aliases = bib.get("aliases") if isinstance(bib.get("aliases"), dict) else {}
+        placed: set[str] = set()
+        for g in positions:
+            if not (isinstance(g, dict) and isinstance(g.get("name"), str)
+                    and isinstance(g.get("works"), list)):
+                continue
+            works: set[str] = set()
+            for loc in g["works"]:
+                if not isinstance(loc, str) or loc not in kept or loc in placed:
+                    continue
+                if finals is None:
+                    work = res["of_member"].get((n, loc))
+                    final = work["key"] if work else loc
+                else:
+                    final = finals.get(loc) or aliases.get(loc)
+                if final:
+                    placed.add(loc)
+                    works.add(final)
+            if works and not works & planned:
+                out.append({"domain": n, "position": g["name"].strip(), "works": len(works)})
+    return out
+
+
 def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     """Everything the summary shows, as data (the run report)."""
     try:
@@ -976,6 +1029,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
     text_drops, flag_raised = _bib_texts(ctx, plan_domains, remap_table)
     outline_dropped = [x for x in (_result(ctx, "outline") or {}).get("works_dropped") or []
                        if isinstance(x, dict) and isinstance(x.get("keys"), list)]
+    positions_unplanned = _positions_unplanned(ctx, plan_domains, res, outline_dropped)
 
     sections = []
     for s in _outline_sections(ctx):
@@ -1028,6 +1082,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "text_drops": text_drops,
         "flag_raised": flag_raised,
         "outline_works_dropped": outline_dropped,
+        "positions_unplanned": positions_unplanned,
         "build_joined": _build_joined(res, remap_table),
         "key_refusals": [list(r) for r in refused],
         "sections": sections,
@@ -1086,6 +1141,7 @@ def gather(ctx, *, outcome: str, reason: str | None) -> dict:
         "text_drops": len(text_drops),
         "flag_raised": len(flag_raised),
         "outline_works_dropped": sum(len(x["keys"]) for x in outline_dropped),
+        "positions_unplanned": len(positions_unplanned),
         "not_confirmed": sum(len(d["not_confirmed"]) for d in domains),
         "sections": len(sections),
         "sections_source_checked": sum(1 for s in sections if s["source_checked"]),
@@ -1404,6 +1460,17 @@ def _md_outline_dropped(data: dict) -> list[str]:
                               for x in data["outline_works_dropped"]))]
 
 
+def _md_positions_unplanned(data: dict) -> list[str]:
+    if not data.get("positions_unplanned"):
+        return []
+    names = {d["n"]: d["name"] for d in data["domains"]}
+    return [("No section of the outline plans a work of these positions (domain, position, "
+             "number of works); the planner may have listed them as left out in its notes:"),
+            _fence("\n".join(f"Domain {x['domain']} ({names.get(x['domain'])}): {x['position']}, "
+                              + _n(x["works"], "work")
+                              for x in data["positions_unplanned"]))]
+
+
 def _md_flag_raised(data: dict) -> list[str]:
     if not data["flag_raised"]:
         return []
@@ -1616,6 +1683,7 @@ def render_markdown(data: dict) -> str:
                       ("Raised to High by citation count", _md_flag_raised),
                       ("Not confirmed by CrossRef", _md_not_confirmed),
                       ("Outline works left out", _md_outline_dropped),
+                      ("Positions no section plans", _md_positions_unplanned),
                       ("Sections", _md_sections), ("Build", _md_build),
                       ("Build joined works Merge kept apart", _md_build_joined),
                       ("Key refusals", _md_key_refusals),
@@ -1776,6 +1844,9 @@ def render_digest(data: dict, summary_rel: str) -> str:
     if c.get("outline_works_dropped"):
         lines.append(f"{_n(c['outline_works_dropped'], 'work')} the outline named but no "
                      "domain bibliography holds were left out (see Outline works left out).")
+    if c.get("positions_unplanned"):
+        lines.append(f"{_n(c['positions_unplanned'], 'position')} no section plans a work of "
+                     "(see Positions no section plans).")
     if c["flag_raised"]:
         lines.append(f"{_n(c['flag_raised'], 'work')} raised to High by citation count "
                      "(see Raised to High by citation count).")

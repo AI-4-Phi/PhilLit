@@ -1269,7 +1269,9 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
         result["keys_digest"] = keys_digest(ctx)
         domains = _domain_numbers(ctx)
         data = _read_json(briefs.outline_json_path(ctx.store))
-        errors = briefs.validate_outline(data, md, views.domain_bib_names(w, domains))
+        errors = briefs.validate_outline(
+            data, md, views.domain_bib_names(w, domains),
+            required_bibs=views.domain_bib_names_with_works(w, domains))
         if not errors:
             # A works key no domain bib holds is dropped, not refused.
             result["works_dropped"] = briefs.unknown_outline_works(

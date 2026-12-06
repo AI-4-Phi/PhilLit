@@ -623,6 +623,22 @@ def test_validate_outline_heading_needs_its_prefix():
     assert pb.validate_outline(d, OUTLINE_MD, BIBS)
 
 
+def test_validate_outline_refuses_a_domain_no_section_lists():
+    """A domain bib no section's bib_files names reaches no writer: refused,
+    with one error that names it and tells the planner what to do."""
+    d = outline_data()
+    d["sections"][1]["bib_files"] = ["literature-domain-1.bib"]
+    errors = pb.validate_outline(d, OUTLINE_MD, BIBS)
+    assert len(errors) == 1
+    assert "literature-domain-2.bib" in errors[0]
+    assert "list each in the bib_files of at least one section" in errors[0]
+    # A domain whose bib holds no work is not demanded.
+    assert pb.validate_outline(d, OUTLINE_MD, BIBS,
+                               required_bibs={"literature-domain-1.bib"}) == []
+    # An empty bib_files stays legal for a section, as long as each domain is listed.
+    assert pb.validate_outline(outline_data(), OUTLINE_MD, BIBS) == []
+
+
 def test_validate_outline_shape():
     d = outline_data()
     d["sections"][0]["bib_files"] = "literature-domain-1.bib"

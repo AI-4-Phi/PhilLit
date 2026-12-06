@@ -1551,3 +1551,51 @@ def test_outline_works_no_bib_holds_are_reported(tmp_path):
     assert "Section 2 (## Section 1: Trust): ghost2001x, ghost2002y" in md
     assert ("2 works the outline named but no domain bibliography holds were left out "
             "(see Outline works left out).") in sm.render_digest(data, "x")
+
+
+def test_positions_no_section_plans_are_reported(tmp_path):
+    """Each annotation position none of whose works (local keys, mapped to
+    the bib's final keys; members the domain kept and the bib built, a
+    member of an earlier group counted there) is in a section's ``works``
+    reaches the run report, the summary and the digest. Annotations without
+    ``positions`` report none, and so does a run without an accepted
+    outline."""
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["positions_unplanned"] == [] and data["counts"]["positions_unplanned"] == 0
+    assert "Positions no section plans" not in md
+
+    def pos(name, works):
+        return {"name": name, "summary": "s.", "works": works}
+    for n, positions in ((1, [pos("Trust as reliance", ["smith1", "k1"]),
+                              pos("Web only", ["webx"]),
+                              pos("Deference", ["lange1", "smith1"])]),
+                         (2, [pos("Machine testimony", ["muller2", "wang2"]),
+                              pos("Epistemic deference", ["lange2"])])):
+        path = ctx.workdir / RES / f"annotations-{n}.json"
+        ann = json.loads(path.read_text(encoding="utf-8"))
+        ann["positions"] = positions
+        write_json(ctx, f"{RES}/annotations-{n}.json", ann)
+    write_json(ctx, f"{PIPE}/outline.json", {"sections": [
+        {"n": 1, "heading": "Introduction", "bib_files": [],
+         "works": ["smith2019deep", "ghost2001x", "lange1"]},
+        {"n": 2, "heading": "Trust in machines", "bib_files": [],
+         "works": ["lange2026epistemic"]}]})
+    ctx.store.write_record("outline", inputs={}, outputs={}, result={"works_dropped": [
+        {"n": 1, "heading": "Introduction", "keys": ["ghost2001x"]}]})
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    assert data["positions_unplanned"] == [
+        {"domain": 1, "position": "Deference", "works": 1},
+        {"domain": 2, "position": "Machine testimony", "works": 2}]
+    assert data["counts"]["positions_unplanned"] == 2
+    assert "## Positions no section plans" in md
+    assert "Domain 1 (Epistemic trust): Deference, 1 work" in md
+    assert "Domain 2 (Machine testimony): Machine testimony, 2 works" in md
+    assert ("2 positions no section plans a work of (see Positions no section plans)."
+            in sm.render_digest(data, "x"))
+
+    ctx.store.drop_record("outline")
+    data, md = sm.compose_summary(ctx, outcome="blocked", reason="stopped early")
+    assert data["positions_unplanned"] == []
+    assert "Positions no section plans" not in md

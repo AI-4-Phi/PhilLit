@@ -241,6 +241,12 @@ def domain_bib_names(workdir: Path, domains) -> set[str]:
     return {name for _n, name in _domain_bibs(workdir, domains)}
 
 
+def domain_bib_names_with_works(workdir: Path, domains) -> set[str]:
+    """The domain bibs on disk that hold at least one entry: the ones every
+    outline must give some section (``pipeline_briefs.validate_outline``)."""
+    return {domain_bib_name(n) for n, b in _read_bibs(workdir, domains).items() if b.entries}
+
+
 def _section_domains(section: dict, domains) -> list[int]:
     """The domains of the section's ``bib_files``, each named exactly
     ``literature-domain-<n>.bib`` for one of ``domains``

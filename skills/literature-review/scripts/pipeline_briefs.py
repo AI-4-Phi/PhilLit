@@ -482,7 +482,8 @@ def outline_blocks(markdown: str) -> list[tuple[str, list[str]]]:
     return blocks
 
 
-def validate_outline(data: object, markdown: str, domain_bibs: set[str]) -> list[str]:
+def validate_outline(data: object, markdown: str, domain_bibs: set[str], *,
+                     required_bibs: set[str] | None = None) -> list[str]:
     """The outline's JSON side file against ``synthesis-outline.md``.
 
     Headings are the full ``## `` lines, compared verbatim and in order. The
@@ -490,8 +491,11 @@ def validate_outline(data: object, markdown: str, domain_bibs: set[str]) -> list
     sections. Each section's ``works`` is a list of strings, and each
     ``bib_files`` entry is the name of one of the review's domain bibs
     (``domain_bibs``, ``literature-domain-<n>.bib``) exactly: an entry that
-    names none would leave the section's view without a domain. ``bib_files``
-    may be empty: the section then draws only on the works it names. A
+    names none would leave the section's view without a domain. A section's
+    ``bib_files`` may be empty (it then draws only on the works it names),
+    but every bib of ``required_bibs`` (default ``domain_bibs``; the caller
+    passes the bibs that hold a work) must be in some section's
+    ``bib_files``: a domain no section lists reaches no writer. A
     ``works`` key no domain bib holds is no error: the views leave it out
     (``pipeline_views.section_works``) and the outline record lists it
     (``unknown_outline_works``), since a refusal would cost a whole planner
@@ -520,6 +524,12 @@ def validate_outline(data: object, markdown: str, domain_bibs: set[str]) -> list
             errors.append(f"sections[{i}].works must be a list of citekeys")
     if errors:
         return errors
+    listed = {b for s in data["sections"] for b in s["bib_files"]}
+    missing = sorted((domain_bibs if required_bibs is None else required_bibs) - listed)
+    if missing:
+        errors.append(f"no section's bib_files names {', '.join(missing)}: list each in "
+                      "the bib_files of at least one section (every section whose "
+                      "positions or works it holds)")
     heads = [head for head, _lines in outline_blocks(markdown)]
     if not heads:
         return ["the outline has no '## ' section headings"]

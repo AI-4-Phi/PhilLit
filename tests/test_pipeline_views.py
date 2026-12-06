@@ -335,6 +335,14 @@ def test_a_domain_whose_bib_is_missing_is_skipped(w):
     assert pv.known_keys(w, [1, 2]) == set(keys_of(D1))
 
 
+def test_an_outline_must_list_only_the_domain_bibs_that_hold_a_work(w):
+    """A domain bib on disk with no entry is no bib every outline must list."""
+    assert pv.domain_bib_names_with_works(w, [1, 2]) == pv.domain_bib_names(w, [1, 2])
+    (w / "literature-domain-2.bib").write_text(bib(block("2. Empty", [])), encoding="utf-8")
+    assert pv.domain_bib_names_with_works(w, [1, 2]) == {"literature-domain-1.bib"}
+    assert "literature-domain-2.bib" in pv.domain_bib_names(w, [1, 2])
+
+
 # ------------------------------------- fix wave: positions in a section view
 
 
