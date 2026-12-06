@@ -212,14 +212,14 @@ def annotated_entry(chunk: str, defs: dict[str, str], keys: KeyMap | None = None
     note as delivered: a tag in a removed comment is never written."""
     header = se.entry_header(chunk)
     notes: dict[int, str] = {}      # value_start -> the note as delivered
+    removed: list[str] = []         # noticed only when the entry is written
     undefined = set()
     for f in bib_fields.iter_fields(chunk):
         name = f.name.lower()
         if name == "note":
             value = f.value
             if keys is not None and header is not None:
-                value = deliver_note(value, header[1], keys,
-                                     notices if notices is not None else [], where)
+                value = deliver_note(value, header[1], keys, removed, where)
             notes[f.value_start] = value
             undefined.update(t for t in fault_lines.tags_in(value) if t not in defs)
         elif name == "keywords":
@@ -227,6 +227,8 @@ def annotated_entry(chunk: str, defs: dict[str, str], keys: KeyMap | None = None
                              if fault_lines.TAG_RE.fullmatch(t) and t not in defs)
     if undefined:
         raise fault_lines.UndefinedFaultLine(undefined)
+    if notices is not None:
+        notices += removed
 
     def edit(f):
         name = f.name.lower()

@@ -486,6 +486,26 @@ def test_an_undefined_tag_only_in_a_removed_comment_withholds_nothing(tmp_path):
     assert "removed a comment from the note of smith2010luck" in _out(r)
 
 
+def test_a_withheld_entry_leaves_no_removal_notice():
+    """An entry that raises UndefinedFaultLine is never written, so the
+    removal its note delivery made is not noticed."""
+    note = ("POSITION: Compatibilism COMMENT: Replies to [gone2000missing]. "
+            "Domain 2 (Moral luck): COMMENT: Fits FL9.9.")
+    notices = []
+    with pytest.raises(fl.UndefinedFaultLine):
+        sd.annotated_entry(v3_entry("smith2010luck", note), DEFS,
+                           sd.KeyMap({"smith2010luck"}), notices, "x.bib")
+    assert notices == []
+
+
+def test_a_withheld_annotated_bib_leaves_no_removal_notices(tmp_path):
+    bib, plan = _review(tmp_path, v3_entry("kane1999libertarian", "COMMENT: On FL9.9.")
+                        + "\n" + v3_entry("smith2010luck", "COMMENT: Replies to [gone2000missing]."))
+    r = _remap_cli(bib, plan)
+    assert "FL9.9" in _out(r)
+    assert "removed a comment" not in _out(r)
+
+
 def test_a_note_left_empty_is_removed(tmp_path):
     note = "COMMENT: Replies to [gone2000missing]."
     bib, plan = _review(tmp_path, v3_entry("smith2010luck", note))

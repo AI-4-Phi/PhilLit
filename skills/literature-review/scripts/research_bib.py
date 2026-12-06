@@ -1385,6 +1385,14 @@ def build_shared_bib(workdir: Path, n: int, exclude: dict | None = None) -> Buil
                        text_drops=text_drops)
 
 
+# Text-drop reasons. Under these two, `named` holds Merge keys; under the
+# others it holds slice-local keys or bracket texts (`pipeline_summary`
+# maps only bib keys through Build's remaps).
+REASON_NAMES_ITSELF = "names the work itself"
+REASON_AUTHOR_NOT_IN_TEXT = "the named work's first author is not in the work's text"
+NAMED_ARE_BIB_KEYS = (REASON_NAMES_ITSELF, REASON_AUTHOR_NOT_IN_TEXT)
+
+
 def _unresolved_reason(named: list[str], records: set[str]) -> str:
     """Why a text with unresolved brackets is left out: a bracket that is no
     record key of the domain's slice (`[sic]`, `[1]`, a mistyped key), else a
@@ -1403,9 +1411,9 @@ def _resolve_comment(comment: str, m: int, key: str, kept_keys: dict[str, str],
     if text is None:
         return None, _unresolved_reason(named, records), named
     if key in named:
-        return None, "names the work itself", named
+        return None, REASON_NAMES_ITSELF, named
     if not all(_names_author(own_text or "", works_by_key.get(k)) for k in named):
-        return None, "the named work's first author is not in the work's text", named
+        return None, REASON_AUTHOR_NOT_IN_TEXT, named
     return text, None, named
 
 

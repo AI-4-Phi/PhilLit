@@ -1512,6 +1512,13 @@ def test_text_drops_and_flag_raises_show_the_delivered_key(tmp_path):
     assert data["flag_raised"][0] == new and old not in data["flag_raised"]
 
 
+def test_the_summary_takes_the_drop_reasons_from_research_bib():
+    import research_bib as rb
+    assert rb.NAMED_ARE_BIB_KEYS == (rb.REASON_NAMES_ITSELF, rb.REASON_AUTHOR_NOT_IN_TEXT)
+    source = Path(sm.__file__).read_text(encoding="utf-8")
+    assert rb.REASON_NAMES_ITSELF not in source and rb.REASON_AUTHOR_NOT_IN_TEXT not in source
+
+
 def test_records_without_text_drops_or_flag_raises_report_none(tmp_path):
     """A bib record of Research v2 has neither key: nothing is reported."""
     ctx = make_ctx(tmp_path)

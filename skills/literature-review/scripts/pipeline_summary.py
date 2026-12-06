@@ -721,12 +721,6 @@ def _not_kept(rows: list[dict]) -> dict:
             "merged": pick("merged"), "untraced": pick("untraced")}
 
 
-# The text-drop reasons whose ``named`` holds bib keys; under the others it
-# holds slice-local keys or bracket texts (``research_bib``).
-_NAMED_ARE_BIB_KEYS = ("names the work itself",
-                       "the named work's first author is not in the work's text")
-
-
 def _bib_texts(ctx, domains: list[dict], remap: dict) -> tuple[list[dict], list[str]]:
     """(the annotator's text the bib step left out, the keys the citation
     flag raised to High), from the ``bib-<n>`` records' ``text_drops`` and
@@ -735,6 +729,7 @@ def _bib_texts(ctx, domains: list[dict], remap: dict) -> tuple[list[dict], list[
     shown as the survivor, the key the delivered bibliography holds. A
     shared work's drop is in every keeping domain's record: each is listed
     once."""
+    from research_bib import NAMED_ARE_BIB_KEYS  # noqa: PLC0415
     drops: list[dict] = []
     seen: set[str] = set()
     raised: list[str] = []
@@ -747,7 +742,7 @@ def _bib_texts(ctx, domains: list[dict], remap: dict) -> tuple[list[dict], list[
             if x.get("kind") == "comment":
                 if isinstance(x.get("key"), str):
                     x["key"] = remap.get(x["key"], x["key"])
-                if x.get("reason") in _NAMED_ARE_BIB_KEYS and isinstance(x.get("named"), list):
+                if x.get("reason") in NAMED_ARE_BIB_KEYS and isinstance(x.get("named"), list):
                     x["named"] = [remap.get(k, k) if isinstance(k, str) else k
                                   for k in x["named"]]
             sig = json.dumps(x, sort_keys=True)
