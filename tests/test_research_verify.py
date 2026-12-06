@@ -1310,7 +1310,7 @@ def test_a_crossref_alias_doi_still_tells_the_doi_names_another_work(workdir):
 
 
 def test_verify_version_is_current():
-    assert rv.VERIFY_VERSION == 20
+    assert rv.VERIFY_VERSION == 21
 
 
 def test_a_record_names_its_own_source(workdir):
@@ -1784,3 +1784,75 @@ def test_an_organization_listed_as_author_is_not_a_person():
     assert rv._same_people({"authors": ["Luzzi, Federico", "{Philosophy Documentation Center}"]},
                            luzzi)
     assert not rv._same_people({"authors": ["Luzzi, Federico", "Ann Lee"]}, luzzi)
+
+
+# -------------------------------------------------------------- citation counts
+
+
+@pytest.mark.parametrize("raws, want", [
+    ({"s2": {"citationCount": 7}}, 7),
+    ({"openalex": {"cited_by_count": 9}}, 9),
+    ({"s2": {"citationCount": 7}, "openalex": {"cited_by_count": 12}}, 12),
+    ({"s2": {"citationCount": 30}, "openalex": {"cited_by_count": 12}}, 30),
+    ({"s2": {"citationCount": 0}}, 0),
+    ({"s2": {"title": "x"}, "crossref": {"doi": "10.1/x"}}, None),
+    ({}, None),
+    ({"s2": {"citationCount": "7"}}, None),
+    ({"s2": {"citationCount": 7.5}}, None),
+    ({"s2": {"citationCount": True}}, None),
+    ({"s2": {"citationCount": -1}}, None),
+    ({"s2": {"citationCount": "x"}, "openalex": {"cited_by_count": 4}}, 4),
+    ({"s2": None}, None),
+])
+def test_citation_count(raws, want):
+    assert rv.citation_count(raws) == want
+
+
+def _counted_s2(pid, count, **kw):
+    return {**s2(pid, "Free Will", 2001, doi="10.1/x", **kw), "citationCount": count}
+
+
+def test_a_record_carries_its_count_and_the_day_verify_built_it(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001, doi="10.1/x")])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": _counted_s2("P1", 41)}, cr_doi={"10.1/x": cr("Free Will", 2001)})
+    run(workdir, fake, today=lambda: "2026-12-05")
+    rec = one_record(workdir)
+    assert (rec["cited_by"], rec["cited_by_as_of"]) == (41, "2026-12-05")
+
+
+def test_a_record_without_a_count_has_none(workdir):
+    f = search_file(workdir, "s2_1_a.json", [s2("P1", "Free Will", 2001, doi="10.1/x")])
+    candidates(workdir, [ptr(f, "P1")])
+    fake = Fake(s2={"P1": s2("P1", "Free Will", 2001, doi="10.1/x")},
+                cr_doi={"10.1/x": cr("Free Will", 2001)})
+    run(workdir, fake, today=lambda: "2026-12-05")
+    rec = one_record(workdir)
+    assert (rec["cited_by"], rec["cited_by_as_of"]) == (None, None)
+
+
+def test_the_date_of_a_resolved_candidate_survives_a_resume(workdir):
+    f = search_file(workdir, "s2_1_a.json",
+                    [s2("P1", "Free Will", 2001), s2("P2", "Fate", 2003)])
+    candidates(workdir, [ptr(f, "P1"), ptr(f, "P2")])
+    fake = Fake(s2={"P1": {**s2("P1", "Free Will", 2001), "citationCount": 3},
+                    "P2": {**s2("P2", "Fate", 2003), "citationCount": 4}})
+    out = run(workdir, fake, until=0.0, today=lambda: "2026-12-05")
+    assert out["status"] == "partial"
+    run(workdir, fake, today=lambda: "2026-12-06")
+    by = {r["key"]: r for r in verified(workdir)["records"]}
+    assert by["smith2001free"]["cited_by_as_of"] == "2026-12-05"
+    assert by["smith2003fate"]["cited_by_as_of"] == "2026-12-06"
+    first = (workdir / R / "verified-1.json").read_bytes()
+    run(workdir, fake, today=lambda: "2027-01-01")
+    assert (workdir / R / "verified-1.json").read_bytes() == first
+
+
+def test_a_web_record_has_no_count(workdir):
+    url = "https://example.org/p"
+    _capture(workdir, "web1.json", _script_capture(url, {"title": "A Post", "authors": [],
+                                                         "date": None}))
+    candidates(workdir, [{"stage": "web", "url": url, "capture": "web1.json", "why": "w"}])
+    run(workdir, Fake(), today=lambda: "2026-12-05")
+    rec = one_record(workdir)
+    assert (rec["cited_by"], rec["cited_by_as_of"]) == (None, None)

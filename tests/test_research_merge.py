@@ -437,8 +437,8 @@ def test_a_ring_of_redirects_is_not_one_page():
     assert any("no own address every page shares: joined none" in x for x in lines)
 
 
-def test_merge_version_is_3():
-    assert rm.MERGE_VERSION == 3
+def test_merge_version_is_4():
+    assert rm.MERGE_VERSION == 4
 
 
 def test_an_api_record_url_is_no_page_identity():
@@ -1146,3 +1146,109 @@ def test_an_unbraced_two_word_organisation_reads_as_a_person():
     a = web("weba", url, "a.json", title="A Note", authors=["Jane Smith"])
     b = web("webb", url, "b.json", title="A Note", authors=["Google DeepMind"])
     assert len(merged({1: vf(1, a), 2: vf(2, b)})[0]["works"]) == 2
+
+
+# ------------------------------------------------------------- highly cited
+
+
+def _w(count, year, as_of="2026-12-05"):
+    fields = {} if year is None else {"year": str(year)}
+    return {"fields": fields, "cited_by": count,
+            "cited_by_as_of": as_of if count is not None else None, "highly_cited": None}
+
+
+def _flags(*works):
+    rm.flag_highly_cited(list(works))
+    return [w["highly_cited"] for w in works]
+
+
+def _counted(r, count, as_of="2026-12-05"):
+    return {**r, "cited_by": count, "cited_by_as_of": as_of if count is not None else None}
+
+
+def test_the_top_of_the_cohort_by_rate_is_flagged():
+    # Twenty works, rate 20..39 per year (age 1 each); the 85th percentile by
+    # nearest rank is the 17th rate: ranks 17..20 are flagged.
+    works = [_w(r, 2025) for r in range(20, 40)]
+    flags = _flags(*works)
+    assert [w["cited_by"] for w, f in zip(works, flags) if f] == [36, 37, 38, 39]
+
+
+def test_a_work_under_the_minimum_count_is_never_flagged():
+    # Rate 19 is the top of its cohort but count 19 < 20.
+    assert _flags(_w(19, 2025), _w(1, 2025)) == [False, False]
+    assert _flags(_w(20, 2025), _w(1, 2025)) == [True, False]
+
+
+def test_ties_at_the_threshold_are_all_flagged():
+    works = [_w(30, 2025), _w(30, 2025), _w(30, 2025), _w(1, 2025)]
+    assert _flags(*works) == [True, True, True, False]
+
+
+def test_the_rate_divides_by_the_age_at_the_works_own_lookup():
+    # 100 citations over 10 years (rate 10) against 40 over 1 year (rate 40).
+    old, young = _w(100, 2016), _w(40, 2025)
+    assert _flags(old, young) == [False, True]
+    # One work looked up in 2026, one in 2030: each uses its own year.
+    a, b = _w(100, 2016, "2026-12-05"), _w(100, 2016, "2030-01-01")
+    assert _flags(a, b) == [True, False]
+
+
+def test_a_work_of_the_lookup_year_has_age_one():
+    same, future = _w(30, 2026), _w(30, 2030)
+    assert _flags(same, future, _w(1, 2025)) == [True, True, False]
+
+
+def test_no_count_or_no_year_is_not_flagged_and_not_in_the_cohort():
+    works = [_w(None, 2020), _w(500, None), _w(500, "n.d."), _w(30, 2025), _w(1, 2025)]
+    # The cohort is the last two: threshold is the 2nd of 2 rates (nearest rank 2).
+    assert _flags(*works) == [False, False, False, True, False]
+
+
+def test_a_count_without_a_lookup_date_is_not_flagged():
+    w = {"fields": {"year": "2020"}, "cited_by": 500, "cited_by_as_of": None}
+    assert _flags(w, _w(1, 2025)) == [False, False]
+
+
+def test_an_empty_cohort_flags_nothing():
+    assert _flags(_w(None, 2020), _w(50, None)) == [False, False]
+    rm.flag_highly_cited([])
+
+
+def test_a_merged_work_takes_the_largest_count_of_its_members_and_its_date():
+    a = _counted(rec("smith2020free", "Free Will", doi="10.1/x"), 12, "2026-01-01")
+    b = _counted(rec("smith2020freeq", "Free Will", doi="10.1/x", n=2), 40, "2026-06-01")
+    c = _counted(rec("smith2020freer", "Free Will", doi="10.1/x", n=3), 5, "2026-12-01")
+    w = only_work(merged({1: vf(1, a), 2: vf(2, b), 3: vf(3, c)})[0])
+    assert (w["cited_by"], w["cited_by_as_of"]) == (40, "2026-06-01")
+
+
+def test_equal_counts_take_the_latest_date():
+    a = _counted(rec("smith2020free", "Free Will", doi="10.1/x"), 40, "2026-01-01")
+    b = _counted(rec("smith2020freeq", "Free Will", doi="10.1/x", n=2), 40, "2026-06-01")
+    w = only_work(merged({1: vf(1, a), 2: vf(2, b)})[0])
+    assert (w["cited_by"], w["cited_by_as_of"]) == (40, "2026-06-01")
+
+
+def test_a_work_without_any_count_carries_none_and_is_not_flagged():
+    w = only_work(merged({1: vf(1, rec("smith2020free", "Free Will"))})[0])
+    assert (w["cited_by"], w["cited_by_as_of"], w["highly_cited"]) == (None, None, False)
+
+
+def test_merge_sets_highly_cited_on_works_json_only():
+    hot = _counted(rec("smith2025hot", "Hot Topic", "2025", doi="10.1/h"), 80)
+    cold = _counted(rec("jones2025cold", "Cold Topic", "2025", "Jones, Ann", doi="10.1/c"), 1)
+    works, slices = merged({1: vf(1, hot, cold)})
+    by = {w["pick"]["local"]: w for w in works["works"]}
+    assert by["smith2025hot"]["highly_cited"] is True
+    assert by["jones2025cold"]["highly_cited"] is False
+
+
+def test_a_slice_is_byte_identical_with_and_without_counts():
+    plain = rec("smith2025hot", "Hot Topic", "2025", doi="10.1/h")
+    counted = _counted(plain, 80)
+    w1, s1 = merged({1: vf(1, plain)})
+    w2, s2 = merged({1: vf(1, counted)})
+    assert rm.dumps(s1[1]) == rm.dumps(s2[1])
+    assert b"cited" not in rm.dumps(s2[1]) and b"highly" not in rm.dumps(s2[1])
+    assert rm.dumps(w1) != rm.dumps(w2)

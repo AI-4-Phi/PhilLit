@@ -110,6 +110,14 @@ the checkpointed result `abstract_outage`; each later call asks again (an
 abstract never holds a domain back), until one retry meets an outage, after
 which that call retries no other.
 `capture_sha256` is the capture file's sha256 (`pipeline_store.sha256_file`).
+
+**Citation count.** An API record carries `cited_by` and `cited_by_as_of`
+(`citation_count`: the largest of S2's `citationCount` and OpenAlex's
+`cited_by_count` over the record's raws, no new request) and a web record has
+`None` for both. The date is the UTC day the candidate was resolved: it is
+stored in the checkpointed result (`looked_up`), so a record not resolved
+again keeps its day, and the same checkpoints give the same bytes. Merge
+reads both; the annotator never sees them.
 """
 
 from __future__ import annotations
@@ -142,7 +150,7 @@ from pipeline_store import loads_json, sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
 
-VERIFY_VERSION = 20
+VERIFY_VERSION = 21
 # Stop starting new candidates this long before `until` (one candidate's
 # lookups). The first candidate of a call always runs, so a call that makes
 # no progress has met an outage, not a short call.
@@ -900,6 +908,22 @@ def _abstract(source: str, raw: dict, fields: dict, doi, L) -> tuple[str | None,
     return (own, source, False) if own else (None, None, False)
 
 
+def citation_count(raws: dict) -> int | None:
+    """The largest citation count in a record's raws (S2 `citationCount`,
+    OpenAlex `cited_by_count`), or None when none is an int >= 0."""
+    counts = []
+    for field, raw in (("citationCount", raws.get("s2")),
+                       ("cited_by_count", raws.get("openalex"))):
+        value = raw.get(field) if isinstance(raw, dict) else None
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            counts.append(value)
+    return max(counts) if counts else None
+
+
+def _utc_today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
 def resolve_candidate(hint: dict, L) -> dict:
     """The checkpointable result of one hint. Raises LookupUnavailable.
 
@@ -1260,7 +1284,7 @@ def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict
                 "abstract": None, "abstract_sha256": None, "abstract_source": None,
                 "capture_sha256": keep["capture_sha256"], "pointers": ptrs,
                 "web": {"url": keep["url"], "capture": keep["capture"], "meta": meta},
-                "missing": missing, "raw": {}})
+                "missing": missing, "raw": {}, "cited_by": None, "cited_by_as_of": None})
             continue
         entry_type, fields, origin = _built(keep)
         detail, text = keep["detail"], keep.get("abstract")
@@ -1272,6 +1296,7 @@ def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict
                       "the DOI and its abstract are not kept")
         key = bib_build.derive_key(fields, taken)
         taken.add(key)
+        cited_by = citation_count(keep["raws"])
         raw_paths = {}
         for name, rec in keep["raws"].items():
             rel = f"{raw_dir_rel(n)}/{key}-{name}.json"
@@ -1283,7 +1308,9 @@ def assemble(workdir: Path, n: int, pointers: list, results: dict) -> tuple[dict
             "abstract": text, "abstract_sha256": _text_sha(text),
             "abstract_source": keep.get("abstract_source") if text else None,
             "capture_sha256": None,
-            "pointers": ptrs, "web": None, "raw": raw_paths})
+            "pointers": ptrs, "web": None, "raw": raw_paths,
+            "cited_by": cited_by,
+            "cited_by_as_of": keep.get("looked_up") if cited_by is not None else None})
     verified = {"version": 1, "domain": n, "records": records, "drops": drops}
     return verified, raws
 
@@ -1305,6 +1332,7 @@ def _write_verified(workdir: Path, n: int, verified: dict) -> None:
 
 def verify_domain(workdir: Path, n: int, *, until: float | None,
                   lookups=record_lookup, clock: Callable[[], float] = time.time,
+                  today: Callable[[], str] = _utc_today,
                   allow_first: bool = True, call: dict | None = None) -> dict:
     """Verify domain n. Returns {"status": "ok" | "partial", "new",
     "unavailable", "pending", "failed", "attempted", "outputs"}: `new`
@@ -1317,15 +1345,18 @@ def verify_domain(workdir: Path, n: int, *, until: float | None,
     passes False once an earlier domain of the same call has run one).
     `call`: state shared by the domains of one step call; once an abstract
     retry meets an outage, no other abstract is retried in that call.
+    `today`: the UTC day (`YYYY-MM-DD`) a candidate resolved in this call is
+    dated with (`cited_by_as_of`).
     Lookups run inside `record_lookup.circuit_breaker()`: a source found
     unavailable is not asked again in the same block.
     Raises VerifyError for an unreadable candidates file."""
     with record_lookup.circuit_breaker():
         return _verify_domain(Path(workdir), n, until=until, lookups=lookups, clock=clock,
-                              allow_first=allow_first, call={} if call is None else call)
+                              today=today, allow_first=allow_first,
+                              call={} if call is None else call)
 
 
-def _verify_domain(workdir: Path, n: int, *, until, lookups, clock, allow_first,
+def _verify_domain(workdir: Path, n: int, *, until, lookups, clock, today, allow_first,
                    call: dict) -> dict:
     pointers = load_candidates(workdir, n)
     ckpt = _load_checkpoint(workdir, n)
@@ -1371,6 +1402,8 @@ def _verify_domain(workdir: Path, n: int, *, until, lookups, clock, allow_first,
             failed.add(hkey)
             pending += 1
             continue
+        if res["kind"] == "record":
+            res = {**res, "looked_up": today()}
         ckpt[hkey] = res
         _save_checkpoint(workdir, n, ckpt)
         new += 1

@@ -69,16 +69,28 @@ listed in works.json's `drops` (`[{"domain", "key", "pointers", "reason"}]`,
 in canonical order), so one bad fetched field never blocks the review. A
 malformed record or file still fails Merge.
 
-**works.json** (`{"version": 1, "merge_version": 2, "works": [...],
+**works.json** (`{"version": 1, "merge_version": 4, "works": [...],
 "drops": [...]}`, works sorted by key) holds per work: `key`, `content_id`, `members` (`[{"domain",
 "local"}]`, sorted), `pick` (`{"domain", "local"}`), `outcome`,
 `detail`, `entry_type`, `fields`, `field_sources`, `abstract`,
-`abstract_sha256`, `abstract_source`, `capture_sha256`, `web` (`{"url",
+`abstract_sha256`, `abstract_source`, `capture_sha256`, `cited_by`,
+`cited_by_as_of`, `highly_cited`, `web` (`{"url",
 "capture_path", "meta", "missing"}` or null; `capture_path` is relative to
 the review folder, `research/captures-M/<name>` of the pick's domain M),
 `raw` (the pick's `{source: raw path}`), `source_id` (`{"source", "id"}` or
 null), `disagreements` and `dedupe_events` (`[{"pass", "winner", "loser",
 "reason"}]`, winner and loser as members).
+
+**Citation counts** (`flag_highly_cited`). Verify's records carry `cited_by`
+and `cited_by_as_of` (a count and the UTC day it was read, or `null`). A work
+takes the largest count among its members and that member's date (equal
+counts: the latest date). `highly_cited` is set on works.json only: a work is
+highly cited when its count is at least `HIGHLY_CITED_MIN_COUNT` and its
+rate, count over max(1, year of its own date - its year), is at least the
+`HIGHLY_CITED_PERCENTILE`th percentile rate (nearest rank, ties included) of
+the cohort of works that have a count, a date and a four-digit year. A work
+outside the cohort is not highly cited. No slice, key or identity reads a
+count: the annotator never sees one.
 
 **A slice** `works-N.json` (`{"version": 1, "domain": N, "records": [...]}`)
 holds one record per verified record of domain N Merge did not drop, in
@@ -119,7 +131,10 @@ import json
 import os
 import sys
 import tempfile
+import math
+import re
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path, PurePosixPath
 
 _HERE = Path(__file__).resolve().parent
@@ -137,7 +152,9 @@ import web_evidence  # noqa: E402
 from bib_identity import first_author_prose_surname, normalize_doi  # noqa: E402
 from generate_bibliography import clean_bibtex_str  # noqa: E402
 
-MERGE_VERSION = 3
+MERGE_VERSION = 4
+HIGHLY_CITED_MIN_COUNT = 20
+HIGHLY_CITED_PERCENTILE = 85
 WORKS_VERSION = 1
 RESEARCH_DIR = research_verify.RESEARCH_DIR
 WORKS_REL = f"{RESEARCH_DIR}/works.json"
@@ -430,6 +447,46 @@ def _disagreements(group: list, members: dict) -> list[dict]:
     return out
 
 
+def _count_of(rec: dict) -> tuple[int | None, str | None]:
+    count, as_of = rec.get("cited_by"), rec.get("cited_by_as_of")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return None, None
+    return count, as_of if isinstance(as_of, str) else None
+
+
+def _group_count(group: list, members: dict) -> tuple[int | None, str | None]:
+    """The largest count of a work's members with that member's date (equal
+    counts: the latest date)."""
+    best: tuple[int, str] | None = None
+    for syn in group:
+        count, as_of = _count_of(members[syn][1])
+        if count is not None and (best is None or (count, as_of or "") > best):
+            best = (count, as_of or "")
+    return (best[0], best[1] or None) if best else (None, None)
+
+
+def _rate(work: dict) -> Fraction | None:
+    """The work's citations per year of age at its own lookup, or None when
+    it has no count, no lookup date or no four-digit year."""
+    count, as_of = work.get("cited_by"), work.get("cited_by_as_of")
+    year = str((work.get("fields") or {}).get("year") or "").strip()
+    if count is None or not as_of or not re.fullmatch(r"\d{4}", year) \
+            or not re.match(r"\d{4}", as_of):
+        return None
+    return Fraction(count, max(1, int(as_of[:4]) - int(year)))
+
+
+def flag_highly_cited(works: list[dict]) -> None:
+    """Set `highly_cited` on every work, in place (see "Citation counts")."""
+    rates = [_rate(w) for w in works]
+    cohort = sorted(r for r in rates if r is not None)
+    threshold = (cohort[math.ceil(HIGHLY_CITED_PERCENTILE * len(cohort) / 100) - 1]
+                 if cohort else None)
+    for work, rate in zip(works, rates):
+        work["highly_cited"] = (rate is not None and work["cited_by"] >= HIGHLY_CITED_MIN_COUNT
+                                and rate >= threshold)
+
+
 def merge_works(verified: dict, *, load_capture: Loader | None = None,
                 load_raw: Loader | None = None) -> tuple[dict, dict]:
     """`(works.json object, {n: slice object})` from `{n: verified file
@@ -502,6 +559,7 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
         for rel in raw.values():
             _raw_path(n, rec, rel)
         abstract, abstract_sha, abstract_source = state["abstract"]
+        cited_by, cited_by_as_of = _group_count(group, members)
         work = {
             "key": None, "content_id": None,
             "members": [member(s) for s in group], "pick": member(pick_syn),
@@ -511,6 +569,7 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
             "abstract": abstract, "abstract_sha256": abstract_sha if abstract else None,
             "abstract_source": abstract_source if abstract else None,
             "capture_sha256": rec.get("capture_sha256"), "web": web, "raw": raw,
+            "cited_by": cited_by, "cited_by_as_of": cited_by_as_of, "highly_cited": False,
             "source_id": _source_id(rec, n, load_raw),
             "disagreements": _disagreements(group, members) if len(group) > 1 else [],
             "dedupe_events": events,
@@ -526,6 +585,7 @@ def merge_works(verified: dict, *, load_capture: Loader | None = None,
     for work, key in zip(works, allocate_keys(works)):
         work["key"] = key
     works.sort(key=lambda w: (w["key"].lower(), w["key"]))
+    flag_highly_cited(works)
     of_member = {(m["domain"], m["local"]): w for w in works for m in w["members"]}
     slices: dict[int, dict] = {}
     for n in sorted(verified):
