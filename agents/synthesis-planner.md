@@ -112,6 +112,8 @@ Unlike a barred question, an absence claim (that no work addresses X) may be pla
 ❌ Section 1: Domain A, Section 2: Domain B, Section 3: Domain C
 ✓ 3-4 sections organized by insight, not domain
 
+**One organising question (REQUIRED).** State in the Introduction one question the whole review answers about the research idea (for example: "which conditions of the classic account must a claim about automated systems loosen, and at what cost?"). Each body section's `Section Purpose` says what that section does to answer it: what it tests, settles or leaves open. A purpose that only names a body of work ("examine the testimonial strand") does not do this. The position groups of the domains are material for the sections, not their structure. The Conclusion answers the question.
+
 **Typical structure** (proportions, not quotas):
 1. **Introduction** (~10–15%) — Frame problem and review scope
 2. **Key Debates/Positions** (~70–80%) — Main theoretical positions and tensions
@@ -143,7 +145,7 @@ the same way. Leave out the block when there is nothing to say.]
 
 **Content**:
 - [Brief framing of research area]
-- [Specific question/problem]
+- [The one organising question the review answers]
 - [Why this matters]
 - [Scope and structure preview]
 
@@ -154,7 +156,7 @@ the same way. Leave out the block when there is nothing to say.]
 
 ## Section 1: [Title — organized by insight, not domain]
 
-**Section Purpose**: [What this establishes for overall argument]
+**Section Purpose**: [What this section does to answer the organising question]
 
 **Main Claims**:
 1. [Claim 1]
@@ -227,6 +229,7 @@ Titles are **reader-facing**: they describe the content for someone reading the 
 
 Before finalizing:
 ✅ Coherent narrative with insight?
+✅ One organising question in the Introduction, and every `Section Purpose` says what the section does to answer it (REQUIRED)?
 ✅ Total length right for the target and for the literature found?
 ✅ Connection to research explicit?
 ✅ Actionable guidance for writer?
