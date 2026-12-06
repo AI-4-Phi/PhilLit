@@ -47,22 +47,21 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
    - KEY_POSITIONS: the domain's positions, each with its name, a summary, its works by citekey (`Works:`) and sometimes a `Relation:` line
 
 2. **BibTeX entries**: Individual papers
-   - `note` field, written by code, present only when it has a part: `CORE ARGUMENT: <description>` (web works only), `POSITION: <position name>`, `COMMENT: <one sentence>`. A work several domains keep reads `CORE ARGUMENT: <description>` (web works only), then `Domain <n> (<name>): POSITION: ... COMMENT: ...` for each keeping domain that has either.
+   - `note` field, written by code, present only when it has a part: `CORE ARGUMENT: <description>` (web works only), `POSITION: <position name>` and `COMMENT: <one sentence>`. A work several domains keep reads `CORE ARGUMENT: <description>` (web works only), then `Domain <n> (<name>): POSITION: ... COMMENT: ...` for each keeping domain that has either.
    - `keywords` field: Topic tags and importance (High/Medium/Low)
    - `abstract` field: Paper's actual abstract (if available)
    - `abstract_source` field: Source of abstract (s2|openalex|core|ndpr)
 
 **How to read**:
 - Parse @comment for domain overview and synthesis guidance
-- Positions, `POSITION:` and `COMMENT:` are navigation: they help you find and group works and license nothing. A `[key]` in a comment, or a `Works:` key, may name a work no view holds in full; read its entry before you plan it.
+- `POSITION:`, `COMMENT:` and the KEY_POSITIONS block are navigation: they help you find and group works and license nothing at any tier. A `[key]` in a comment, or a `Works:` key, may name a work no view holds in full; read its entry before you plan it.
 - Importance is the citing priority: plan from the works rated High first, and add Medium works where a section needs them. High is a priority, not a mandate: leave out a High work that the outline has no place for.
-- **Name every work you plan by citekey (REQUIRED).** Name it in its section's part of the outline, and list it in that section's `works` in the side file. A section's writer receives exactly: the works the section names (in `works` or by citekey in its part of the outline), every High and Medium work of the section's `bib_files`, and every work a tier override names. A work outside these is not in the writer's file and cannot be cited there. A key that appears only in Writer Conventions or in the closing notes assigns no work to any section.
+- **Name every work you plan by citekey (REQUIRED).** Name it in its section's part of the outline, and list it in that section's `works` in the side file. A section's writer receives exactly: the works the section names (in `works` or by citekey in its part of the outline), every High and Medium work of the section's `bib_files`, every work a tier override names, and the other entries of a `same_work_group` it holds. A work outside these is not in the writer's file and cannot be cited there. A key that appears only in Writer Conventions or in the closing notes (Notes for Synthesis Writer) assigns no work to any section.
 - Entries sharing a `same_work_group` field are one work (usually a
   reprint). Plan them as a single position, never as two.
 - A work several domains keep has one citekey and the same entry in each
-  domain file that holds it; your brief lists these shared works. Its note
-  gives the work's argument once, then one `Domain <n> (<name>):` part per
-  keeping domain. Plan it as one work, where its domains meet. When the brief
+  domain file that holds it; your brief lists these shared works. Plan it
+  as one work, where its domains meet. When the brief
   says a file holds a shared work under another key, list both keys on one
   line under Writer Conventions, so each writer recognizes the key in its own
   file.

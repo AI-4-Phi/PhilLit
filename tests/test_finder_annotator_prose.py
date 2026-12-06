@@ -188,10 +188,16 @@ def test_annotator_states_its_role_and_never_describes():
     assert "`[key]`" in text and "`[key]`" in brief
     assert "one key per bracket, the key of a work you keep" in text
     assert "one key per bracket" in brief and "no other square brackets" in brief
-    assert "Omit the `comment` key" in text and "Omit the key when there is none" in text
+    assert "Omit the `comment` key" in text and "Omit `relation` when there is none" in text
+    assert "No `@` and no square bracket in a group's name or summary" in text
     assert "by author and year" in text
-    # the example's relation line is the annotator's analysis of its group
+    # the example's relation line is the annotator's analysis of its group, and
+    # names a work with a text of its own, never a web page's "reading"
     assert '"relation": "The works in this group reject' in text
+    block = text.split("## The annotations file", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
+    ann = json.loads(block)
+    named = {k for g in ann["positions"] for k in research_bib.tokens(g.get("relation") or "")}
+    assert named and not any(k.startswith("web") for k in named), named
     for gone in ("`relevance`:", "`position`:", "relevance and its position",
                  "same abstract or capture"):
         assert gone not in text and gone not in brief, gone
@@ -216,6 +222,7 @@ def test_annotator_example_validates_against_a_matching_works_slice():
     slice_ = {"version": 1, "domain": 3, "records": [
         dict(api, key="sosa2007virtue"),
         dict(api, key="greco2010achieving"),
+        dict(api, key="pritchard2005epistemic"),
         {"key": "webpositionpaper3f2a1c", "abstract_sha256": None,
          "capture_sha256": capture_sha,
          "web": {"url": "https://example.org/post", "capture_path": "web_captures/x.json",

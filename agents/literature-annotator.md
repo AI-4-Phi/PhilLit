@@ -66,7 +66,7 @@ Write `positions`: the domain's position groups. Each group is an object with:
 - `name`: the position, in a few words ("Competence views").
 - `summary`: one line on what the works of the group hold.
 - `works`: the keys of its member works, each a kept work.
-- `relation` (optional): one line on how the group stands to other groups or how its members differ. Word it as your analysis of the domain ("The works in this group reject the reading of luck in [key]."), never as what one named work says about another, and attribute nothing to a web page. Omit the key when there is none.
+- `relation` (optional): one line on how the group stands to other groups or how its members differ. Word it as your analysis of the domain ("The works in this group reject the anti-luck condition of [key]."), never as what one named work says about another, and attribute nothing to a web page. Omit `relation` when there is none.
 
 Rules:
 
@@ -117,7 +117,8 @@ The pipeline writes your text into a BibTeX file and into each work's note, so t
 - Braces are balanced (better: write none).
 - No backslash escapes: write the Unicode letter (`é`, not `\'e`).
 - No comma inside a tag.
-- No `@` in the overview or in a group's name, summary or relation.
+- No `@` in the overview or in a group's relation.
+- No `@` and no square bracket in a group's name or summary.
 - A comment and a group's name, summary and relation are one line each.
 - No text holds `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`: the pipeline writes the note's labels itself.
 
@@ -135,6 +136,8 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
     {"key": "greco2010achieving", "decision": "keep", "reason": "develops the competence view for testimony",
      "importance": "Medium", "tags": ["virtue-epistemology", "testimony"],
      "comment": "Extends [sosa2007virtue] to testimony, the case the domain's second key question asks about."},
+    {"key": "pritchard2005epistemic", "decision": "keep", "reason": "the main objection to the competence view",
+     "importance": "High", "tags": ["anti-luck-epistemology"]},
     {"key": "webpositionpaper3f2a1c", "decision": "keep", "reason": "the working group's position paper the focus names",
      "importance": "Low", "tags": ["policy", "web-source"]},
     {"key": "smith2019ethics", "decision": "drop", "reason": "about medical consent, outside the domain's focus"}
@@ -142,7 +145,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
   "positions": [
     {"name": "Competence views", "summary": "Knowledge is success from the agent's competence.",
      "works": ["sosa2007virtue", "greco2010achieving"],
-     "relation": "The works in this group reject the reading of luck in [webpositionpaper3f2a1c]."}
+     "relation": "The works in this group reject the separate anti-luck condition of [pritchard2005epistemic]."}
   ],
   "overview": {
     "DOMAIN_OVERVIEW": "...",
@@ -159,7 +162,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
 
 - [ ] Stage 1: every record of the works file has one decision with a reason; no key twice, no key that is not a record's.
 - [ ] Stage 2: every kept work has an importance and tags; no tag is `High`, `Medium` or `Low`; High goes by the criteria, about 10-20 per domain.
-- [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; each relation line is your analysis and attributes nothing to a named work or a page.
+- [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; no name or summary holds a square bracket; each relation line is your analysis and attributes nothing to a named work or a page.
 - [ ] Stage 4: every comment is one sentence on one line that says what the abstract does not, names other works only as `[key]` of works you keep, holds no other square brackets, and states a relation only when this work's text names the other author; no comment summarises the work.
 - [ ] No kept work has a `note`, `web_span`, `fill`, `relevance` or `position`.
 - [ ] The overview has the four keys, no `KEY_POSITIONS`, names works by author and year (never `[key]`), and no line in it starts with an ALL-CAPS label or holds an `@`.

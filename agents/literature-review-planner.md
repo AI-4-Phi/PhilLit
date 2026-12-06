@@ -119,7 +119,7 @@ For each domain, specify:
 - **Search terms**: 3-8 specific terms for use with `s2_search.py`, `search_openalex.py`
 - **Quality criteria**: What makes a paper "key" vs "peripheral"
 
-The finders run the `philosophy-research` skill scripts for every search; the annotators then read the records the pipeline verified and write the notes. See the skill documentation for the available scripts.
+The finders run the `philosophy-research` skill scripts for every search; the annotators then select, rate and group the works the pipeline verified, and code writes each work's note. See the skill documentation for the available scripts.
 
 ### Balancing Coverage
 

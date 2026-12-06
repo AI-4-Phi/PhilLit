@@ -32,7 +32,7 @@ Write three files with the Write tool, in this order.
 }}
 ```
 
-Number the domains 1, 2, 3 without gaps, in the order of the plan. The pipeline builds every researcher's brief from this file, and it refuses a plan whose Markdown and side file differ in the number or the names of the domains. It also refuses a name that holds `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`: every note names its domain, and those are the labels code writes there.
+Number the domains 1, 2, 3 without gaps, in the order of the plan. The pipeline builds every researcher's brief from this file, and it refuses a plan whose Markdown and side file differ in the number or the names of the domains. It also refuses a name that holds `RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or `Domain <n> (`: a note names each domain of a shared work, and those are the labels code writes there.
 
 3. Your report, last, to `{report_path}`, in exactly this JSON shape:
 

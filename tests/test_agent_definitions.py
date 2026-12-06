@@ -373,6 +373,68 @@ def test_writer_reads_one_file_and_the_note_parts_license_nothing():
     assert "RELEVANCE" not in writer and "paper counts" not in writer
 
 
+_NOTE_LAYOUT = ("`CORE ARGUMENT: <description>` (web works only), `POSITION: <position name>` "
+                "and `COMMENT: <one sentence>`. A work several domains keep reads "
+                "`CORE ARGUMENT: <description>` (web works only), then "
+                "`Domain <n> (<name>): POSITION: ... COMMENT: ...` for each keeping domain "
+                "that has either.")
+_FORGED_LABELS = ("`RELEVANCE:`, `POSITION:`, `COMMENT:`, `CORE ARGUMENT:` or "
+                  "`Domain <n> (`")
+_PROMPT_SET = [REPO_ROOT / "agents" / f"{n}.md" for n in (
+    "literature-review-planner", "literature-finder", "literature-annotator",
+    "literature-describer", "synthesis-planner", "synthesis-writer", "step-runner",
+    "review-assembler")] + [
+    REPO_ROOT / "skills" / "literature-review" / "briefs" / f"{n}.md" for n in (
+        "planner", "finder", "annotator", "describer", "synthesis-planner", "writer",
+        "assembler")] + [
+    REPO_ROOT / "skills" / "literature-review" / "SKILL.md",
+    REPO_ROOT / "skills" / "literature-review" / "references" / "revising.md"]
+
+
+def test_the_planner_writer_and_assembler_state_one_note_layout():
+    for name in ("synthesis-planner", "synthesis-writer", "review-assembler"):
+        text = (REPO_ROOT / "agents" / f"{name}.md").read_text(encoding="utf-8")
+        assert _NOTE_LAYOUT in text, name
+
+
+def test_the_assembler_reads_the_note_parts_as_the_writer_does():
+    text = (REPO_ROOT / "agents" / "review-assembler.md").read_text(encoding="utf-8")
+    web = next(line for line in text.splitlines() if line.startswith("- `EVIDENCE-WEB`"))
+    assert "`CORE ARGUMENT:` part" in web
+    assert ("`POSITION:`, `COMMENT:` and the KEY_POSITIONS block license nothing at any "
+            "tier") in text
+    assert "RELEVANCE" not in text
+
+
+def test_no_prompt_or_brief_describes_the_old_note():
+    """Across the eight agents, seven briefs, the skill and its revision
+    procedure: `RELEVANCE` appears only as the overview label
+    `RELEVANCE_TO_PROJECT` or in the one list of labels agent text may not
+    hold, and that list has one wording everywhere it is stated."""
+    for path in _PROMPT_SET:
+        text = path.read_text(encoding="utf-8")
+        rest = text.replace(_FORGED_LABELS, "").replace("RELEVANCE_TO_PROJECT", "")
+        assert "RELEVANCE" not in rest, path.name
+        assert "`RELEVANCE:`" not in text or _FORGED_LABELS in text, path.name
+        for old in ("write the notes", "writes the notes", "argument once",
+                    "describes every work", "Total Papers"):
+            assert old not in text, (path.name, old)
+    for rel in ("agents/literature-annotator.md", "agents/literature-describer.md",
+                "skills/literature-review/briefs/planner.md"):
+        assert _FORGED_LABELS in (REPO_ROOT / rel).read_text(encoding="utf-8"), rel
+
+
+def test_the_review_planner_says_code_writes_the_notes():
+    text = (REPO_ROOT / "agents" / "literature-review-planner.md").read_text(encoding="utf-8")
+    assert "code writes each work's note" in text
+
+
+def test_the_writer_brief_licenses_the_note_only_at_the_web_tier():
+    brief = (REPO_ROOT / "skills" / "literature-review" / "briefs" / "writer.md").read_text(
+        encoding="utf-8")
+    assert "`note` only for an `EVIDENCE-WEB` work, and only its `CORE ARGUMENT:` part" in brief
+
+
 # --- the workflow's agents: frontmatter and the brief/report contract -------------
 
 _INTERNAL = "Internal to the PhilLit review workflow. Not for direct use."

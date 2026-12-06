@@ -23,9 +23,11 @@ A fix never makes the review claim more about a work than its evidence tier lice
 - `EVIDENCE-FULLTEXT`: you may characterize and quote the work from its own text only, the file the entry's `fulltext_file` field names. Find passages with Grep and read them with Read's `offset` and `limit`; never read a long file whole. Copy quoted words exactly, at most 40 words per quotation. A page locator comes only from the `[[page N]]` marker of the page that holds the words; a `[[sheet N]]` page gets none.
 - `EVIDENCE-ABSTRACT`: characterize only what the sourced abstract text supports. If `abstract_source` is `ndpr`, the text is a reviewer's prose: attribute its wording to the NDPR reviewer.
 - `EVIDENCE-CONTEXT`: characterize only what the `sep_context` or `iep_context` description supports, with the attribution in prose ("as the SEP entry on free will describes it, ..."); no quotation of the work.
-- `EVIDENCE-WEB`: characterize only what the entry's `note` supports where its `web_span` fragments back it; no quotation.
+- `EVIDENCE-WEB`: characterize only what the `CORE ARGUMENT:` part of the entry's `note` supports where its `web_span` fragments back it; no quotation.
 - `EVIDENCE-EXISTENCE`: existence and coverage only, and what the work's own title makes explicit.
 - `EVIDENCE-NONE`: the work is not cited. A work the user named by hand may appear whatever its tier, but only within what the sentence already said about it.
+
+A `note` is written by code, present only when it has a part: `CORE ARGUMENT: <description>` (web works only), `POSITION: <position name>` and `COMMENT: <one sentence>`. A work several domains keep reads `CORE ARGUMENT: <description>` (web works only), then `Domain <n> (<name>): POSITION: ... COMMENT: ...` for each keeping domain that has either. `POSITION:`, `COMMENT:` and the KEY_POSITIONS block license nothing at any tier; the `CORE ARGUMENT:` part licenses only at `EVIDENCE-WEB`.
 
 When a fix would need more than the sentence already says about a work, cut the claim instead. A quotation you cannot find in the work's text is cut, never reworded.
 
