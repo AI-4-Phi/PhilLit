@@ -342,6 +342,37 @@ def test_writer_and_planner_know_the_status_notice_rule():
         assert item in rule.split("as support", 1)[0]
 
 
+def test_planner_reads_the_views_and_names_every_planned_work():
+    """PL-98 D4: the planner reads code-built views (High and Medium in full,
+    Low as one line each), plans from High first without a quota, and names
+    every planned work by citekey in its section and in the side file's
+    `works`: the writer's file is built from that list."""
+    planner = (REPO_ROOT / "agents" / "synthesis-planner.md").read_text(encoding="utf-8")
+    assert "`outline-domain-<n>.bib`" in planner and "`low-works.md`" in planner
+    assert "read its full entry in the domain bibliography the line names" in planner
+    assert "High is a priority, not a mandate" in planner
+    assert "**Name every work you plan by citekey (REQUIRED).**" in planner
+    assert "list it in that section's `works`" in planner
+    assert "A section's writer receives exactly" in planner
+    assert "assigns no work to any section" in planner
+    assert "Every planned work named by citekey in its section and listed in that section's `works` (REQUIRED)" \
+        in planner.split("### Quality Checks", 1)[1]
+    assert "**Works**: smith2020virtue, jones2019trust" in planner     # the example line
+    assert "license nothing" in planner
+    for quota in ("50-80", "40-65", "Total Papers", "RELEVANCE"):
+        assert quota not in planner, quota
+
+
+def test_writer_reads_one_file_and_the_note_parts_license_nothing():
+    writer = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
+    assert "Choose works only from the one BibTeX file your brief names" in writer
+    assert "A work the outline names that is not in your file is not cited" in writer
+    assert "`POSITION:` and `COMMENT:` are navigation: they license nothing at any tier" in writer
+    assert ("its `POSITION:` and `COMMENT:` parts and the KEY_POSITIONS block license "
+            "nothing at any tier") in writer
+    assert "RELEVANCE" not in writer and "paper counts" not in writer
+
+
 # --- the workflow's agents: frontmatter and the brief/report contract -------------
 
 _INTERNAL = "Internal to the PhilLit review workflow. Not for direct use."

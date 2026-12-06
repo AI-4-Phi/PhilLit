@@ -730,6 +730,7 @@ def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
                                                rb.annotations_rel(2)]),
             outputs=ps.manifest(w, [rb.bib_rel(n), *builds[n].captures]),
             result={"step_status": "ok", "final_keys": builds[n].final_keys,
+                    "importance": {k["key"]: k["importance"] for k in builds[n].kept},
                     "bib_version": st.BIB_VERSION})
     assert st.step_links(ctx, 2)["status"] == "ok"
     linked = json.loads((w / rm.LINKS_REL).read_text(encoding="utf-8"))["works"]

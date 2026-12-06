@@ -106,10 +106,14 @@ def planner(w, attempt, domains=2):
                        "domains": domains})
 
 
-def entries_text(keys) -> str:
-    """A domain bib holding one @book per key."""
+def entries_text(keys, importance=None) -> str:
+    """A domain bib holding one @book per key, each with a tag and its
+    importance (``importance``: key -> level, default ``High``)."""
+    importance = importance or {}
     return "\n".join(f"@book{{{k},\n  author = {{Author, Ann}},\n  title = {{Work {k}}},\n"
-                     f"  publisher = {{Press}},\n  year = {{2020}}\n}}\n" for k in keys)
+                     f"  publisher = {{Press}},\n  year = {{2020}},\n"
+                     f"  keywords = {{autonomy, {importance.get(k, 'High')}}}\n}}\n"
+                     for k in keys)
 
 
 def finder(w, unit, attempt, works=6, issues=()):
@@ -189,14 +193,23 @@ def describer(w, unit, attempt, *, abstain=(), skip=(), manifest_sha=None):
     report(w, unit, {"attempt": attempt, "output_path": str(opath), "manifest_sha256": sha})
 
 
-def synthesis_planner(w, attempt, sections=2, domains=2):
+def synthesis_planner(w, attempt, sections=2, domains=2, works=None):
+    """The outline and its side file: section n draws on domain min(n,
+    domains)'s bib and lists ``works[n]`` (default: the first key of that
+    bib, or none while it has none)."""
     md = ["# Outline", ""]
     outline = {"sections": []}
     for n in range(1, sections + 1):
         heading = f"## Section {n}: Theme {n}"
         md += [heading, "", f"Notes {n}.", ""]
-        outline["sections"].append({"n": n, "heading": heading,
-                                    "bib_files": [f"literature-domain-{min(n, domains)}.bib"]})
+        bib = f"literature-domain-{min(n, domains)}.bib"
+        if works is not None:
+            listed = list(works.get(n, []))
+        else:
+            path = w / bib
+            listed = [e["key"] for e in st.read_bib_entries(path)][:1] if path.is_file() else []
+        outline["sections"].append({"n": n, "heading": heading, "bib_files": [bib],
+                                    "works": listed})
     write(w / "synthesis-outline.md", "\n".join(md))
     write_json(w / PIPE / "outline.json", outline)
     report(w, "outline", {"attempt": attempt, "outline_path": str(w / "synthesis-outline.md"),
@@ -272,6 +285,7 @@ class FakeSteps:
         self.fail = dict(fail or {})        # step -> StepResult to return instead
         self.verify_drops: dict = {}         # domain -> verified-<n>.json drops
         self.bib_drops: dict = {}            # domain -> bib-<n> result drops
+        self.importance: dict = {}           # final key -> its level (default High)
         self.same: dict = dict(same or {})   # (n, i) -> (m, j): one shared work
         self.web: set = {(n, 6) for n in range(1, 10)} if web is None else set(web)
 
@@ -383,7 +397,7 @@ class FakeSteps:
                     final[x["key"]] = key_of[(n, x["key"])]
             keys = list(final.values())
             bib = f"literature-domain-{n}.bib"
-            write(w / bib, entries_text(keys))
+            write(w / bib, entries_text(keys, self.importance))
             ledger = f"{JSON_DIR}/cleaning_ledger-literature-domain-{n}.json"
             write_json(w / ledger, {"bib_sha256": ps.sha256_file(w / bib)})
             ins = [f"{RESEARCH}/works.json",
@@ -393,6 +407,8 @@ class FakeSteps:
                                    result={"step_status": "ok", "blocking": [],
                                            "bib_version": st.BIB_VERSION,
                                            "entries": len(keys), "final_keys": final,
+                                           "importance": {k: self.importance.get(k, "High")
+                                                          for k in keys},
                                            "aliases": {},
                                            "drops": self.bib_drops.get(n, [])})
             recorded.append(n)

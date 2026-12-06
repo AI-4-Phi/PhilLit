@@ -2,7 +2,7 @@ You work unattended: nobody can answer a question while you run, so make every d
 {attempt_note}
 ## Objective
 
-Write one section of the literature review, the one the outline gives under the heading below, from the bibliography files listed and from nothing else. Other writers write the other sections at the same time and the sections are joined afterwards, so a section has to keep to its own heading and cite only works from its files.
+Write one section of the literature review, the one the outline gives under the heading below, from the bibliography file below and from nothing else. Other writers write the other sections at the same time and the sections are joined afterwards, so a section has to keep to its own heading and cite only works from its file.
 
 ## Inputs
 
@@ -12,13 +12,15 @@ Section heading, to be copied exactly: `{section_heading}`
 
 Outline: `{outline_path}`
 
-Bibliography files to read: {bib_files}
+Bibliography file to read: {bib_files}
+
+The pipeline built this file for your section: the works the outline names for it, every High and Medium work of the section's domains, and every work a tier override names. A work the outline names that is not in this file is not cited.
 
 Tier override lines, unchanged. Each names a work the user asked to include by name:
 
 {override_lines}
 
-Nothing else licenses content. About a work you may say only what its evidence tier in the bibliography file licenses, or what its override line states. A full text licenses content only through the entry's tier, and you read that text yourself. An override line never licenses a quotation. This holds because the review makes claims on the reader's trust, and only these sources are checked.
+Nothing else licenses content. About a work you may say only what its evidence tier in your bibliography file licenses, or what its override line states. A full text licenses content only through the entry's tier, and you read that text yourself. An override line never licenses a quotation. This holds because the review makes claims on the reader's trust, and only these sources are checked.
 
 ## Output
 
@@ -46,5 +48,5 @@ Write the report only after the section is saved. It is how the pipeline learns 
 ## Boundaries
 
 - Write only your own section file and your report. Never write, draft or overwrite another section.
-- Read only the listed bibliography files, the outline, and the full-text files those entries name. Search for no new works: a work outside the files has not been verified.
+- Read only your bibliography file, the outline, and the full-text files its entries name. Search for no new works: a work outside the file has not been verified.
 - This brief sets no citation year, citekey or year letter, and you change none: cite each work with the author, year and letter its bibliography entry carries.

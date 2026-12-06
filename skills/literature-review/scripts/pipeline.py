@@ -78,7 +78,9 @@ Rules, first match wins:
    ``links`` and the steps after it run again.
 4. Evidence: gap texts once, the barrier (a nonzero exit blocks), overrides.
 5. Outline: like Plan. Its record, and each ``write-<n>``'s, is current
-   only while its ``keys_digest`` is today's (a key rename stales them);
+   only while its ``keys_digest`` is today's (a key rename or a work's
+   importance changing under its key stales them: either changes what the
+   planner's and the writers' views hold, ``pipeline_views``);
    the outline's also only while its ``shared_digest`` (of the shared works
    its brief was issued with, saved in ``outline_shared_sha256``) is today's.
 6. Write: like Research without the thin rule; a second attempt carries the
@@ -195,6 +197,7 @@ import pipeline_finish  # noqa: E402
 import pipeline_parse  # noqa: E402
 import pipeline_steps  # noqa: E402
 import pipeline_store  # noqa: E402
+import pipeline_views as views  # noqa: E402
 import pipeline_worker  # noqa: E402
 from assemble_review import _valid_title as title_rule  # noqa: E402
 from pipeline_store import PIPELINE_DIR, Store, StoreError, manifest, sha256_file  # noqa: E402
@@ -536,7 +539,7 @@ REQUEST_PATH = f"{PIPELINE_DIR}/request.json"
 STALE_DIR = f"{PIPELINE_DIR}/stale"
 WORKER_LOG = f"{PIPELINE_DIR}/steps/worker.log"
 PLAN_MD = "lit-review-plan.md"
-OUTLINE_MD = "synthesis-outline.md"
+OUTLINE_MD = views.OUTLINE_MD
 PROGRESS = "task-progress.md"
 # How long one ``next`` call waits for the worker, and the step runner's Bash
 # timeout, which must outlast it. One value sets both (``start`` prints the
@@ -864,11 +867,6 @@ def _slice_captures(w: Path, n) -> list[str]:
     return out
 
 
-def _domain_bib_names(ctx) -> list[str]:
-    return [f"literature-domain-{d['n']}.bib" for d in plan_data(ctx).get("domains") or []
-            if isinstance(d, dict) and isinstance(d.get("n"), int)]
-
-
 def shared_works_text(ctx, domains=None) -> str | None:
     """The outline brief's list of shared works (``outline_links``, what
     Build will make of the domain bibs), or None while ``links`` is not
@@ -886,6 +884,8 @@ def shared_works_text(ctx, domains=None) -> str | None:
 
 
 def _outline_fields(ctx, n, req):
+    """The outline brief's fields; writes the planner's views first
+    (``pipeline_views.write_planner_view``), from today's domain bibs."""
     shared = shared_works_text(ctx)
     if shared is None:
         # decide issues the outline only after links (Research precedes it).
@@ -893,34 +893,22 @@ def _outline_fields(ctx, n, req):
     return {"topic": req.get("topic") or "",
             "shared_works": shared,
             "target_length_line": briefs.target_length_line(req.get("target_length")),
-            "bib_files": ", ".join(_domain_bib_names(ctx)),
+            "bib_files": ", ".join(views.write_planner_view(ctx.workdir)),
             "plan_path": _posix(ctx.workdir / PLAN_MD),
             "override_lines": briefs.override_block(_override_lines(ctx)),
             "output_path": _posix(ctx.workdir / OUTLINE_MD),
             "outline_json_path": _posix(briefs.outline_json_path(ctx.store))}
 
 
-def _writer_bibs(ctx, section: dict, lines: list[str]) -> list[str]:
-    """The section's bib files plus every domain bib that holds an override
-    key (R1), in that order, each once."""
-    bibs = [b for b in section.get("bib_files") or [] if isinstance(b, str)]
-    keys = _override_keys(lines)
-    if keys:
-        for name in _domain_bib_names(ctx):
-            path = ctx.workdir / name
-            if name in bibs or not path.is_file():
-                continue
-            if keys & {e["key"] for e in pipeline_steps.read_bib_entries(path)}:
-                bibs.append(name)
-    return list(dict.fromkeys(bibs))
-
-
 def _writer_fields(ctx, n, req):
+    """The writer brief's fields; writes the section's view first
+    (``pipeline_views.write_section_view``: its domains' High and Medium
+    works, the works the outline names for it and every override work)."""
     section = _outline_section(ctx, n)
     lines = _override_lines(ctx)
     return {"section_heading": section["heading"].strip(),
             "outline_path": _posix(ctx.workdir / OUTLINE_MD),
-            "bib_files": ", ".join(_writer_bibs(ctx, section, lines)),
+            "bib_files": views.write_section_view(ctx.workdir, section, _override_keys(lines)),
             "override_lines": briefs.override_block(lines),
             "output_path": _posix(ctx.workdir / f"synthesis-section-{n}.md")}
 
@@ -1023,7 +1011,7 @@ UNITS: dict[str, UnitSpec] = {
         role="writer", agent="synthesis-writer", phase="Write",
         owned=lambda n: [f"synthesis-section-{n}.md", _report_rel(f"write-{n}")],
         output=lambda n: f"synthesis-section-{n}.md",
-        inputs=lambda n: [_brief_rel(f"write-{n}"), f"{PIPELINE_DIR}/outline.json"],
+        inputs=lambda n: [_brief_rel(f"write-{n}"), f"{PIPELINE_DIR}/outline.json", OUTLINE_MD],
         fields=_writer_fields,
         label=lambda ctx, n: f"Write section {n}: {_heading_text(ctx, n)}"),
     "assemble": UnitSpec(
@@ -1278,7 +1266,8 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
         except OSError:
             return [f"{OUTLINE_MD} is missing"]
         result["keys_digest"] = keys_digest(ctx)
-        return briefs.validate_outline(_read_json(briefs.outline_json_path(ctx.store)), md)
+        return briefs.validate_outline(_read_json(briefs.outline_json_path(ctx.store)), md,
+                                       views.known_keys(w))
     if spec.role == "finder":
         return _finder_errors(ctx, n, data, result)
     if spec.role == "annotator":
@@ -1326,7 +1315,8 @@ def _domain_numbers(ctx) -> list[int]:
 def keys_digest(ctx) -> str | None:
     """Today's ``keys_digest`` over every domain's ``bib-<n>`` record
     (``pipeline_steps.generation_digests``), or None while one is missing.
-    The outline and every section bind it: a key rename stales them."""
+    The outline and every section bind it: a key rename, or a rating change
+    under unchanged keys, stales them."""
     domains = _domain_numbers(ctx)
     if not domains:
         return None

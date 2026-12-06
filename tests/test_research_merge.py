@@ -752,15 +752,17 @@ def _bib_text(*entries):
         for key, title, author, year, doi, *extra in entries)
 
 
-def _bib_record(ctx, n, keys, captures=()):
+def _bib_record(ctx, n, keys, captures=(), importance=None):
     """A `bib-<n>` record as the bib step writes it: inputs the works file and
-    every annotations file, outputs the bib (hashed now) and its captures."""
+    every annotations file, outputs the bib (hashed now) and its captures;
+    each key `High` unless `importance` says otherwise."""
     w = ctx.workdir
     ctx.store.write_record(
         f"bib-{n}", inputs=ps.manifest(w, [rm.WORKS_REL, rb.annotations_rel(1),
                                            rb.annotations_rel(2)]),
         outputs=ps.manifest(w, [rb.bib_rel(n), *captures]),
         result={"step_status": "ok", "final_keys": {f"local{i}": k for i, k in enumerate(keys)},
+                "importance": {k: (importance or {}).get(k, "High") for k in keys},
                 "entries": len(keys), "bib_version": st.BIB_VERSION})
 
 
@@ -920,6 +922,26 @@ def test_keys_digest_follows_final_keys_only(lr):
     assert st.generation_digests(lr, [1, 2, 3]) is None
 
 
+def test_keys_digest_follows_each_keys_importance(lr):
+    """A rating change under unchanged keys moves a work into or out of the
+    planner's and the writers' views: it changes keys_digest. A record
+    without the importance of every key is malformed."""
+    keys = [lr.keys["Free Will"], lr.keys["Epistemic Luck"]]
+    _bib_record(lr, 2, keys)
+    d0 = st.generation_digests(lr, [1, 2])
+    _bib_record(lr, 2, keys, importance={lr.keys["Epistemic Luck"]: "Low"})
+    d1 = st.generation_digests(lr, [1, 2])
+    assert d1["keys_digest"] != d0["keys_digest"] and d1["bib_digest"] == d0["bib_digest"]
+    rec = lr.store.read_record("bib-2")
+    for bad in ({}, {lr.keys["Free Will"]: "High"}, {k: None for k in keys}):
+        lr.store.write_record("bib-2", inputs=rec["inputs"], outputs=rec["outputs"],
+                              result={**rec["result"], "importance": bad})
+        assert st.generation_digests(lr, [1, 2]) is None
+    res = {k: v for k, v in rec["result"].items() if k != "importance"}
+    lr.store.write_record("bib-2", inputs=rec["inputs"], outputs=rec["outputs"], result=res)
+    assert st.generation_digests(lr, [1, 2]) is None
+
+
 def test_display_uses_filled_metadata(lr):
     # The final bib entry carries what the fills wrote; works.json does not.
     key = lr.keys["Free Will"]
@@ -1074,12 +1096,14 @@ def test_a_bib_record_of_the_per_domain_build_is_not_current(lr):
 
 
 def test_a_bib_record_built_before_the_source_ids_sidecar_is_not_current(lr):
-    """PL-70: bib_version 2 predates the sidecar, so the bib step rebuilds it."""
-    assert st.BIB_VERSION == 3
+    """PL-70: bib_version 2 predates the sidecar, and 3 the importance of each
+    key, so the bib step rebuilds either."""
+    assert st.BIB_VERSION == 4
     rec = lr.store.read_record("bib-1")
-    lr.store.write_record("bib-1", inputs=rec["inputs"], outputs=rec["outputs"],
-                          result={**rec["result"], "bib_version": 2})
-    assert not st.bib_current(lr, 1)
+    for old in (2, 3):
+        lr.store.write_record("bib-1", inputs=rec["inputs"], outputs=rec["outputs"],
+                              result={**rec["result"], "bib_version": old})
+        assert not st.bib_current(lr, 1)
 
 
 def test_two_named_first_authors_on_one_page_are_two_works():

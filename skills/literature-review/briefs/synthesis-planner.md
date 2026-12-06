@@ -2,7 +2,7 @@ You work unattended: nobody can answer a question while you run, so make every d
 {attempt_note}
 ## Objective
 
-Design the structure of the review: an outline with an introduction, body sections organised by insight rather than by domain, and a conclusion, drawn from the bibliographies the domain researchers wrote. Each section is written later by its own writer, who sees only its heading, this outline and the bibliography files you assign to it, so the outline has to carry what that writer needs.
+Design the structure of the review: an outline with an introduction, body sections organised by insight rather than by domain, and a conclusion, drawn from the domain bibliographies. Each section is written later by its own writer, who sees only its heading, this outline and one bibliography file the pipeline builds for that section from your side file, so the outline has to carry what that writer needs.
 
 ## Inputs
 
@@ -14,7 +14,9 @@ Research idea (the user's full request):
 
 {target_length_line}
 
-Bibliography files, in the working directory: {bib_files}
+Bibliography views, relative to the working directory: {bib_files}
+
+Each `outline-domain-<n>.bib` holds domain n's notes block and the full entries of its works rated High or Medium. `low-works.md` lists every work rated Low on one line: its key, first author and year, title, evidence tier, its position in each domain that keeps it, and the domain bibliography (`literature-domain-<n>.bib`, in the working directory) that holds its full entry. Before you plan a Low work, read its full entry there.
 
 Plan of the review: `{plan_path}`
 
@@ -37,12 +39,13 @@ Write three files with the Write tool, in this order.
 ```json
 {{
   "sections": [
-    {{"n": 1, "heading": "## Introduction", "bib_files": ["<bibliography file name>"]}}
+    {{"n": 1, "heading": "## Introduction", "bib_files": ["literature-domain-<n>.bib"],
+     "works": ["<citekey>"]}}
   ]
 }}
 ```
 
-List every section of the review, the introduction and the conclusion included, in the order of the outline, numbered 1, 2, 3 without gaps. Copy each `heading` character for character from the outline, with its leading `## `. The `Writer Conventions` and `Notes for Synthesis Writer` blocks are not sections. `bib_files` names the bibliography files whose works the section draws on, taken from the list above. The pipeline hands each writer its heading and files from this file, and it refuses an outline whose Markdown and side file differ in the number or the wording of the headings.
+List every section of the review, the introduction and the conclusion included, in the order of the outline, numbered 1, 2, 3 without gaps. Copy each `heading` character for character from the outline, with its leading `## `. The `Writer Conventions` and `Notes for Synthesis Writer` blocks are not sections. `bib_files` names the domain bibliographies (`literature-domain-<n>.bib`) whose works the section draws on. `works` lists the citekey of every work the section plans to discuss, each the key a domain bibliography holds; it is `[]` for a section that discusses none. The pipeline builds each writer's one bibliography file from this side file and the outline, and that file holds exactly: the works the section's `works` list and its part of the outline name by citekey, every High and Medium work of its `bib_files`, and every work a tier override names. A work outside these is not in the writer's file and cannot be cited in that section. The pipeline refuses an outline whose Markdown and side file differ in the number or the wording of the headings, or whose `works` names a key no domain bibliography holds.
 
 3. Your report, last, to `{report_path}`, in exactly this JSON shape:
 
@@ -57,6 +60,6 @@ Write the report only after the other two files are saved. It is how the pipelin
 ## Boundaries
 
 - Write only the three files above.
-- Plan from the bibliography files and the plan. Discover no new works: a work that is not in the files has not been verified.
+- Plan from the bibliography views, the domain bibliographies' full entries of Low works, and the plan. Discover no new works: a work that is not in the bibliographies has not been verified.
 - A target length, when one is given above, governs the size of the review. Without one, size the review to the literature found.
 - This brief sets no citation year, citekey or year letter, and you set none: the outline refers to works as the bibliography files do.

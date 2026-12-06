@@ -176,6 +176,17 @@ def test_writer_template_carries_overrides_and_licence_rules():
     assert "never licenses a quotation" in text
 
 
+def test_writer_and_planner_templates_name_the_views():
+    writer = (BRIEFS / "writer.md").read_text(encoding="utf-8")
+    assert "Bibliography file to read: {bib_files}" in writer
+    assert "A work the outline names that is not in this file is not cited." in writer
+    planner = (BRIEFS / "synthesis-planner.md").read_text(encoding="utf-8")
+    assert "Bibliography views, relative to the working directory: {bib_files}" in planner
+    assert '"works": ["<citekey>"]' in planner
+    assert "read its full entry there" in planner
+    assert "whose `works` names a key no domain bibliography holds" in planner
+
+
 def test_assembler_template_carries_bib_edits_waivers_findings():
     text = (BRIEFS / "assembler.md").read_text(encoding="utf-8")
     assert "{findings_path}" in text and "{waivable_kinds}" in text
@@ -559,61 +570,94 @@ text
 """
 
 
+KNOWN = {"smith2020virtue", "jones2019trust"}
+
+
 def outline_data():
     return {"sections": [
-        {"n": 1, "heading": "## Introduction", "bib_files": ["literature-domain-1.bib"]},
+        {"n": 1, "heading": "## Introduction", "bib_files": ["literature-domain-1.bib"],
+         "works": ["smith2020virtue"]},
         {"n": 2, "heading": "## Section 1: What Autonomy Requires: Independence",
-         "bib_files": ["literature-domain-1.bib", "literature-domain-2.bib"]},
-        {"n": 3, "heading": "## Conclusion", "bib_files": []},
+         "bib_files": ["literature-domain-1.bib", "literature-domain-2.bib"],
+         "works": ["smith2020virtue", "jones2019trust"]},
+        {"n": 3, "heading": "## Conclusion", "bib_files": [], "works": []},
     ]}
 
 
 def test_validate_outline_agrees():
-    assert pb.validate_outline(outline_data(), OUTLINE_MD) == []
+    assert pb.validate_outline(outline_data(), OUTLINE_MD, KNOWN) == []
 
 
 def test_validate_outline_count_mismatch():
     d = outline_data()
     d["sections"].pop()
-    errors = pb.validate_outline(d, OUTLINE_MD)
+    errors = pb.validate_outline(d, OUTLINE_MD, KNOWN)
     assert errors and any("3" in e and "2" in e for e in errors)
     d = outline_data()
-    d["sections"].append({"n": 4, "heading": "## Extra", "bib_files": []})
-    assert pb.validate_outline(d, OUTLINE_MD)
+    d["sections"].append({"n": 4, "heading": "## Extra", "bib_files": [], "works": []})
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN)
 
 
 def test_validate_outline_reworded_heading():
     d = outline_data()
     d["sections"][1]["heading"] = "## Section 1: What Autonomy Needs: Independence"
-    errors = pb.validate_outline(d, OUTLINE_MD)
+    errors = pb.validate_outline(d, OUTLINE_MD, KNOWN)
     assert errors and any("Autonomy" in e for e in errors)
 
 
 def test_validate_outline_order_and_numbering():
     d = outline_data()
     d["sections"][1], d["sections"][2] = d["sections"][2], d["sections"][1]
-    assert pb.validate_outline(d, OUTLINE_MD)
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN)
     d = outline_data()
     d["sections"][2]["n"] = 7
-    assert pb.validate_outline(d, OUTLINE_MD)
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN)
 
 
 def test_validate_outline_heading_needs_its_prefix():
     d = outline_data()
     d["sections"][0]["heading"] = "Introduction"
-    assert pb.validate_outline(d, OUTLINE_MD)
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN)
 
 
 def test_validate_outline_shape():
     d = outline_data()
     d["sections"][0]["bib_files"] = "literature-domain-1.bib"
-    assert pb.validate_outline(d, OUTLINE_MD)
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN)
     d = outline_data()
     del d["sections"][0]["bib_files"]
-    assert pb.validate_outline(d, OUTLINE_MD)
-    assert pb.validate_outline({"sections": "x"}, OUTLINE_MD)
-    assert pb.validate_outline(None, OUTLINE_MD)
-    assert pb.validate_outline({"sections": []}, "# no sections\n")
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN)
+    assert pb.validate_outline({"sections": "x"}, OUTLINE_MD, KNOWN)
+    assert pb.validate_outline(None, OUTLINE_MD, KNOWN)
+    assert pb.validate_outline({"sections": []}, "# no sections\n", KNOWN)
+
+
+def test_validate_outline_needs_each_sections_works():
+    d = outline_data()
+    del d["sections"][2]["works"]
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN) == [
+        "sections[3].works must be a list of citekeys"]
+    d = outline_data()
+    d["sections"][0]["works"] = "smith2020virtue"
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN)
+    d = outline_data()
+    d["sections"][0]["works"] = [7]
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN)
+
+
+def test_validate_outline_refuses_a_key_no_bib_holds():
+    d = outline_data()
+    d["sections"][1]["works"].append("ghost2001x")
+    assert pb.validate_outline(d, OUTLINE_MD, KNOWN) == [
+        "sections[2].works names 'ghost2001x', which no domain bibliography holds"]
+
+
+def test_outline_blocks_skip_the_non_sections_and_fenced_headings():
+    blocks = pb.outline_blocks(OUTLINE_MD)
+    assert [h for h, _ in blocks] == [
+        "## Introduction", "## Section 1: What Autonomy Requires: Independence", "## Conclusion"]
+    assert "## Not a heading" not in "\n".join(blocks[1][1])
+    assert blocks[2][1] == [""]
 
 
 # --- helpers ------------------------------------------------------------------------

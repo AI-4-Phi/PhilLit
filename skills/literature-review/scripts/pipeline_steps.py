@@ -63,6 +63,7 @@ for _p in (str(_HERE), str(_HOOKS)):
 
 import dedupe_bib  # noqa: E402
 import pipeline_parse  # noqa: E402
+import pipeline_views  # noqa: E402
 from bib_comments import is_verbatim_block  # noqa: E402
 from bib_identity import (  # noqa: E402
     first_author_surname,
@@ -530,9 +531,9 @@ def _ledger_errors(ctx: Ctx, n: int) -> list[str]:
 
 
 # The shared build (PL-43 Part 2). A bib-<n> record of another version was
-# built from one domain's annotations (1) or without the source-ids sidecar
-# (2, before PL-70) and is never current.
-BIB_VERSION = 3
+# built from one domain's annotations (1), without the source-ids sidecar
+# (2, before PL-70) or without each key's importance (3) and is never current.
+BIB_VERSION = 4
 
 
 def bib_version_ok(rec: dict | None) -> bool:
@@ -664,7 +665,8 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
     """Build (``research_bib.build_shared_bib``: Merge's works, every
     domain's annotations, Describe's index), write, validate, enrich,
     clean and validate domain n's bib; write ``bib-<n>`` (``bib_version``
-    ``BIB_VERSION``, with the build's ``aliases``, its ``text_drops`` and the
+    ``BIB_VERSION``, with the build's ``aliases``, its ``text_drops``, each
+    final key's importance (``importance``, the token its entry carries) and the
     keys whose importance the citation flag raised, ``flag_raised``). An entry the cleaner leaves invalid is
     dropped and the bib rebuilt without it (``BIB_CLEAN_PASSES``). Raises on
     any other failure (no record then)."""
@@ -717,6 +719,7 @@ def _bib_domain(ctx: Ctx, n: int) -> dict:
               "final_keys": built.final_keys, "aliases": built.aliases, "drops": built.drops,
               "materialised": made,
               "text_drops": built.text_drops,
+              "importance": {k["key"]: k["importance"] for k in built.kept},
               "flag_raised": [k["key"] for k in built.kept if k["flag_raised"]],
               "enrichment": {k: enrich[k] for k in ("total", "enriched", "incomplete",
                                                     "incomplete_keys")},
@@ -964,8 +967,11 @@ def generation_digests(ctx: Ctx, domains) -> dict | None:
     its domain bib, never over the bytes on disk: the evidence barrier stamps
     fields into the bibs after the bib step, and that must not stale a
     record that depends on the bib step's work. ``keys_digest`` is the sha256
-    over each record's ``(n, sorted final keys)``: a pure key rename changes
-    it and nothing else."""
+    over each record's ``(n, sorted [final key, importance])``, both from the
+    record (``importance``: the token the bib step wrote into the key's
+    entry): a pure key rename or a rating change under unchanged keys changes
+    it, while other bib text under unchanged keys and ratings does not. A
+    record whose ``importance`` lacks a final key is malformed."""
     rb = _research_bib(ctx)
     bibs, keys = [], []
     for n in domains:
@@ -977,11 +983,14 @@ def generation_digests(ctx: Ctx, domains) -> dict | None:
             return None
         out = (rec.get("outputs") or {}).get(rb.bib_rel(n))
         final = (rec.get("result") or {}).get("final_keys")
+        level = (rec.get("result") or {}).get("importance")
         if not isinstance(out, str) or out == MISSING or not isinstance(final, dict) \
-                or not all(isinstance(v, str) for v in final.values()):
+                or not all(isinstance(v, str) for v in final.values()) \
+                or not isinstance(level, dict) \
+                or not all(isinstance(level.get(v), str) for v in final.values()):
             return None
         bibs.append([n, out])
-        keys.append([n, sorted(final.values())])
+        keys.append([n, sorted([k, level[k]] for k in final.values())])
     return {"bib_digest": _digest(bibs), "keys_digest": _digest(keys)}
 
 
@@ -1307,14 +1316,7 @@ def _folds(raw: str | None) -> set[str]:
     return {k for k in (title_key(raw), title_key(clean_bibtex_str(raw))) if k}
 
 
-def _tier_of(fields: dict) -> str | None:
-    """The entry's tier: the last known ``EVIDENCE-*`` token of ``keywords``."""
-    tier = None
-    for token in (fields.get("keywords") or "").split(","):
-        token = token.strip()
-        if token in TIER_RANK:
-            tier = token
-    return tier
+_tier_of = pipeline_views.tier_of     # the entry's tier: one owner
 
 
 def _surname_matches(named_author: str, surname_keys: set[str]) -> bool:

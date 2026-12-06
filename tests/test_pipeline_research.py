@@ -154,6 +154,8 @@ def _rename(ctx, n, old, new):
     res = dict(rec["result"])
     res["final_keys"] = {local: (new if key == old else key)
                          for local, key in res["final_keys"].items()}
+    res["importance"] = {(new if key == old else key): level
+                         for key, level in res["importance"].items()}
     ctx.store.write_record(f"bib-{n}", inputs=rec["inputs"],
                            outputs=ps.manifest(w, list(rec["outputs"])), result=res)
 
@@ -216,6 +218,67 @@ def test_nonshared_rename_stales_outline_and_writes(rv):
     again = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
     line = "No work is held by more than one domain's bibliography."
     assert line in brief and line in again
+
+
+def _settle_and_run(ctx, run, steps):
+    """Drop the hand-issued action, run the worker once; the units it issues."""
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s.pop("action", None)
+        ctx.store.save_state(s)
+    pl.run_worker(ctx, run, steps=steps.table())
+    action = state(ctx.workdir).get("action") or {}
+    return tuple(action.get("units") or ())
+
+
+def _play_settled(ctx):
+    w = ctx.workdir
+    agents = default_agents()
+    s = state(w)
+    for unit in s["action"]["units"]:
+        agents[unit.split("-")[0]](w, unit, s["action"]["attempts"][unit])
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        s["action"]["settled"] = True
+        ctx.store.save_state(s)
+
+
+def test_a_rating_change_under_unchanged_keys_reissues_the_outline_and_writers(rv):
+    """A work moves out of the views (High to Low, as a re-annotation or the
+    citation flag after a re-verify can do) while every key stays: the
+    worker issues the outline again, then the writers."""
+    w, _ws, run, ctx = rv
+    steps = researched(ctx)
+    written(ctx)
+    finals = sorted(ctx.store.read_record("bib-1")["result"]["final_keys"].values())
+    key = finals[1]
+    keys_before = st.generation_digests(ctx, [1, 2])
+    steps.importance = {key: "Low"}
+    ctx.store.drop_record("bib-1")                     # the bib step rebuilds domain 1
+    assert _settle_and_run(ctx, run, steps) == ("outline",)
+    assert ctx.store.read_record("bib-1")["result"]["importance"][key] == "Low"
+    assert sorted(ctx.store.read_record("bib-1")["result"]["final_keys"].values()) == finals
+    assert st.generation_digests(ctx, [1, 2])["keys_digest"] != keys_before["keys_digest"]
+    low = (w / "intermediate_files" / "views" / "low-works.md").read_text(encoding="utf-8")
+    assert f"- {key} |" in low
+    _play_settled(ctx)
+    pl.run_worker(ctx, run, steps=steps.table())
+    assert tuple(state(w)["action"]["units"]) == ("write-1", "write-2")
+
+
+def test_other_bib_text_under_unchanged_keys_and_ratings_stales_no_outline(rv):
+    w, _ws, run, ctx = rv
+    steps = researched(ctx)
+    written(ctx)
+    bib = w / "literature-domain-1.bib"
+    bib.write_text(bib.read_text(encoding="utf-8").replace("{Press}", "{Other Press}"),
+                   encoding="utf-8")
+    rec = ctx.store.read_record("bib-1")
+    ctx.store.write_record("bib-1", inputs=rec["inputs"],
+                           outputs=ps.manifest(w, list(rec["outputs"])), result=rec["result"])
+    units = _settle_and_run(ctx, run, steps)
+    assert "outline" not in units and not any(u.startswith("write-") for u in units)
+    assert "links" in steps.calls
 
 
 # --------------------------------------------------- describe kill windows

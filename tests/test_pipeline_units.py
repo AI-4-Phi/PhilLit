@@ -127,8 +127,9 @@ def test_agents_named_without_a_plugin_prefix():
 
 
 def test_pipeline_has_no_forbidden_literal():
-    text = Path(pl.__file__).read_text(encoding="utf-8")
-    assert not [f for f in FORBIDDEN if f in text]
+    for name in ("pipeline.py", "pipeline_views.py"):
+        text = (Path(pl.__file__).parent / name).read_text(encoding="utf-8")
+        assert not [f for f in FORBIDDEN if f in text], name
 
 
 # ------------------------------------------------------------ issue_units
@@ -177,7 +178,11 @@ def test_outline_brief_carries_target_length_bibs_and_overrides(rv):
     issue(ctx, ["outline"], "Outline")
     brief = (w / "intermediate_files" / "briefs" / "outline.md").read_text(encoding="utf-8")
     assert "Target length: 4000 words" in brief
-    assert "literature-domain-1.bib, literature-domain-2.bib" in brief
+    views = ("intermediate_files/views/outline-domain-1.bib, "
+             "intermediate_files/views/outline-domain-2.bib, intermediate_files/views/low-works.md")
+    assert views in brief
+    for rel in views.split(", "):                  # written before the unit is announced
+        assert (w / rel).is_file()
     assert "Tier override (user request): k1 (EVIDENCE-NONE)" in brief
     assert "No work is held by more than one domain's bibliography." in brief
 
@@ -191,17 +196,81 @@ def test_the_outline_brief_is_not_written_before_links(rv):
         issue(ctx, ["outline"], "Outline")
 
 
-def test_writer_bibs_include_the_bib_that_holds_an_override_key(rv):
+def test_the_writer_reads_one_section_view_with_the_override_work(rv):
     w, ws, run, ctx = rv
-    researched(ctx)
+    steps = FakeSteps()
+    steps.importance = {"author1x22020work": "Low", "author1x32020work": "Low"}
+    researched(ctx, steps=steps)
     write(w / "tier-overrides.md",
           'Tier override (user request): author2x3_2020, author2x32020work (no tier)\n')
-    outlined(ctx)                       # section 1 lists only domain 1
+    a = issue(ctx, ["outline"], "Outline")
+    synthesis_planner(w, a["attempts"]["outline"], works={1: ["author1x22020work"], 2: []})
+    assert pl.complete_unit(ctx, "outline", a["attempts"]["outline"]), rejections(w)
     issue(ctx, ["write-1"], "Write")
     brief = (w / "intermediate_files" / "briefs" / "write-1.md").read_text(encoding="utf-8")
-    assert "Bibliography files to read: literature-domain-1.bib, literature-domain-2.bib" in brief
+    assert "Bibliography file to read: intermediate_files/views/section-1.bib" in brief
+    assert "literature-domain-" not in brief.split("## Output", 1)[0]
     assert "Section heading, to be copied exactly: `## Section 1: Theme 1`" in brief
     assert "Tier override (user request): author2x3_2020" in brief
+    view = (w / "intermediate_files" / "views" / "section-1.bib").read_text(encoding="utf-8")
+    keys = [e["key"] for e in st_entries(w / "intermediate_files" / "views" / "section-1.bib")]
+    assert "author1x22020work" in keys                  # a named Low work
+    assert "author1x32020work" not in keys              # an unnamed Low work
+    assert "author1x12020work" in keys                  # a High work of its domain
+    # Of domain 2, only the override work (the brief's override key list
+    # names it under both keys; the domain bib holds one).
+    assert [k for k in keys if k.startswith("author2x")] == ["author2x32020work"]
+    assert "@book{author1x12020work," in view
+
+
+def st_entries(path):
+    import pipeline_steps as st  # noqa: PLC0415
+    return st.read_bib_entries(path)
+
+
+def test_an_outline_naming_a_work_no_bib_holds_is_refused(rv):
+    """The harness case: the outline unit from issue to accepted record with
+    the side file's works lists checked against the domain bibs."""
+    w, ws, run, ctx = rv
+    researched(ctx)
+    a = issue(ctx, ["outline"], "Outline")
+    synthesis_planner(w, a["attempts"]["outline"], works={1: ["ghost2001x"], 2: []})
+    assert not pl.complete_unit(ctx, "outline", a["attempts"]["outline"])
+    assert any("ghost2001x" in why for unit, why in rejections(w) if unit == "outline")
+    a = issue(ctx, ["outline"], "Outline", notes=[("outline", "retry")])
+    synthesis_planner(w, a["attempts"]["outline"], works={1: ["author1x12020work"],
+                                                          2: ["author2x12020work"]})
+    assert pl.complete_unit(ctx, "outline", a["attempts"]["outline"]), rejections(w)
+    data = json.loads((w / PIPE / "outline.json").read_text(encoding="utf-8"))
+    assert [s["works"] for s in data["sections"]] == [["author1x12020work"], ["author2x12020work"]]
+    assert pl.gather_facts(ctx, state(w)).outline_ok
+
+
+def test_the_section_view_is_rewritten_at_every_issue(rv):
+    w, ws, run, ctx = rv
+    steps = researched(ctx)
+    outlined(ctx)
+    issue(ctx, ["write-1"], "Write")
+    path = w / "intermediate_files" / "views" / "section-1.bib"
+    assert "@book{author1x22020work," in path.read_text(encoding="utf-8")
+    steps.importance = {"author1x22020work": "Low"}
+    ctx.store.drop_record("bib-1")
+    steps.table()["bib"](ctx, {"n_domains": 2})
+    issue(ctx, ["write-1"], "Write", notes=[("write-1", "retry")])
+    assert "@book{author1x22020work," not in path.read_text(encoding="utf-8")
+
+
+def test_a_write_record_binds_the_outline_markdown(rv):
+    w, ws, run, ctx = rv
+    researched(ctx)
+    outlined(ctx)
+    a = issue(ctx, ["write-1"], "Write")
+    writer(w, "write-1", a["attempts"]["write-1"])
+    assert pl.complete_unit(ctx, "write-1", a["attempts"]["write-1"]), rejections(w)
+    assert pl._unit_current(ctx, "write-1")
+    md = w / "synthesis-outline.md"
+    md.write_text(md.read_text(encoding="utf-8") + "\nAlso author2x12020.\n", encoding="utf-8")
+    assert not pl._unit_current(ctx, "write-1")
 
 
 def test_retry_note_and_fresh_attempt_id_on_reissue(rv):

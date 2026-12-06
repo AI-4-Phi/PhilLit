@@ -1692,3 +1692,37 @@ def test_build_refuses_an_indexed_note_that_forges_a_label(workdir):
         "note": "It argues X. RELEVANCE: forged."})
     with pytest.raises(rb.BibStepError, match=works["works"][0]["key"]):
         rb.build_shared_bib(workdir, 1)
+
+
+def test_the_bib_record_carries_each_keys_importance_from_the_written_bib(tmp_path, monkeypatch):
+    """The keys_digest covers each key's importance (the planner's and the
+    writers' views follow it): the bib step records it per final key, and it
+    is the token the written entry carries. A rating change under unchanged
+    keys changes keys_digest."""
+    import pipeline_views as pv  # noqa: PLC0415
+    w = tmp_path / "ws" / "reviews" / "topic"
+    a = api_record(w, 1, "frankfurt1971freedom")
+    b = api_record(w, 2, "smith2001other", fields={
+        "author": "Smith, Jane", "title": "Other Things", "journal": "Mind", "year": "2001"})
+    domain(w, 1, [a], [keep(a)])
+    domain(w, 2, [b], [keep(b, importance="Medium")])
+    ctx = ctx_for(w, Runner(monkeypatch))
+    for n in (1, 2):
+        annotated(ctx, n)
+    assert st.step_bib(ctx, 2)["status"] == "ok"
+    for n in (1, 2):
+        res = ctx.store.read_record(f"bib-{n}")["result"]
+        written = {e["key"]: pv.importance_of(e["fields"])
+                   for e in st.read_bib_entries(w / rb.bib_rel(n))}
+        assert res["importance"] == written and set(written) == set(res["final_keys"].values())
+    assert set(ctx.store.read_record("bib-2")["result"]["importance"].values()) == {"Medium"}
+    before = st.generation_digests(ctx, [1, 2])
+    keys = ctx.store.read_record("bib-2")["result"]["final_keys"]
+    domain(w, 2, [b], [keep(b, importance="Low")])
+    for n in (1, 2):
+        annotated(ctx, n)
+    assert st.step_bib(ctx, 2)["status"] == "ok"
+    after = st.generation_digests(ctx, [1, 2])
+    assert ctx.store.read_record("bib-2")["result"]["final_keys"] == keys
+    assert set(ctx.store.read_record("bib-2")["result"]["importance"].values()) == {"Low"}
+    assert after["keys_digest"] != before["keys_digest"]

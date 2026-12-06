@@ -462,12 +462,33 @@ def validate_plan(data: object, markdown: str) -> list[str]:
     return errors
 
 
-def validate_outline(data: object, markdown: str) -> list[str]:
+def outline_blocks(markdown: str) -> list[tuple[str, list[str]]]:
+    """The outline's sections as ``(heading, lines)``, in order: each ``## ``
+    line outside fenced code, then its lines to the next such line. The
+    ``Writer Conventions`` and ``Notes for Synthesis Writer`` blocks end the
+    section before them and are no sections themselves."""
+    blocks: list[tuple[str, list[str]]] = []
+    current: list[str] | None = None
+    for line in _markdown_lines(markdown):
+        if line.startswith("## "):
+            if line[3:].strip().lower() in _NOT_SECTIONS:
+                current = None
+            else:
+                current = []
+                blocks.append((line.strip(), current))
+            continue
+        if current is not None:
+            current.append(line)
+    return blocks
+
+
+def validate_outline(data: object, markdown: str, known_keys: set[str]) -> list[str]:
     """The outline's JSON side file against ``synthesis-outline.md``.
 
     Headings are the full ``## `` lines, compared verbatim and in order. The
     ``Writer Conventions`` and ``Notes for Synthesis Writer`` blocks are not
-    sections.
+    sections. Each section's ``works`` is a list of citekeys, each one a key
+    some domain bib holds (``known_keys``).
     """
     if not isinstance(data, dict) or not isinstance(data.get("sections"), list):
         return ['outline.json must be an object with a "sections" list']
@@ -482,13 +503,15 @@ def validate_outline(data: object, markdown: str) -> list[str]:
             errors.append(f"sections[{i}].heading must be a non-empty string")
         if _str_list_ok(s.get("bib_files")) is not None:
             errors.append(f"sections[{i}].bib_files must be a list of strings")
+        works = s.get("works")
+        if not isinstance(works, list) or not all(isinstance(k, str) for k in works):
+            errors.append(f"sections[{i}].works must be a list of citekeys")
+        else:
+            errors += [f"sections[{i}].works names {k!r}, which no domain bibliography holds"
+                       for k in works if k not in known_keys]
     if errors:
         return errors
-    heads = []
-    for line in _markdown_lines(markdown):
-        if line.startswith("## "):
-            if line[3:].strip().lower() not in _NOT_SECTIONS:
-                heads.append(line.strip())
+    heads = [head for head, _lines in outline_blocks(markdown)]
     if not heads:
         return ["the outline has no '## ' section headings"]
     sections = data["sections"]

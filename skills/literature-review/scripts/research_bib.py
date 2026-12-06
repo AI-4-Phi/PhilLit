@@ -837,15 +837,10 @@ def deliver_note(note: str, own: str, resolve) -> tuple[str, list[dict]]:
     return (head + "".join(t for _, t in shown)).strip(), removed
 
 
-def deliver_key_positions(text: str, resolve) -> tuple[str, list[dict]]:
-    """The delivered form of a KEY_POSITIONS section `key_positions_text`
-    wrote: each `Works:` key under `resolve(key)`, a key it gives None for
-    removed, a position left without works removed whole, and a `Relation:`
-    line printed with bare keys or removed when a token names no delivered
-    work. A section in any other shape (an older review's prose) is returned
-    unchanged. Returns the text and one `{"kind": "work" | "position" |
-    "relation", "position", "named"}` per removal (a removed position's
-    keys are named in its one record)."""
+def parse_key_positions(text: str) -> list[list] | None:
+    """The groups `[name, summary, keys, relation or None]` of a
+    KEY_POSITIONS section `key_positions_text` wrote, or None for a section
+    in any other shape (an older review's prose)."""
     groups: list[list] = []
     for line in text.split("\n"):
         m = _POSITION_LINE_RE.match(line)
@@ -857,8 +852,23 @@ def deliver_key_positions(text: str, resolve) -> tuple[str, list[dict]]:
                 and groups[-1][2] is not None:
             groups[-1][3] = line[len("  Relation: "):]
         else:
-            return text, []
+            return None
     if not groups or any(g[2] is None for g in groups):
+        return None
+    return groups
+
+
+def deliver_key_positions(text: str, resolve) -> tuple[str, list[dict]]:
+    """The delivered form of a KEY_POSITIONS section `key_positions_text`
+    wrote: each `Works:` key under `resolve(key)`, a key it gives None for
+    removed, a position left without works removed whole, and a `Relation:`
+    line printed with bare keys or removed when a token names no delivered
+    work. A section in any other shape (an older review's prose) is returned
+    unchanged. Returns the text and one `{"kind": "work" | "position" |
+    "relation", "position", "named"}` per removal (a removed position's
+    keys are named in its one record)."""
+    groups = parse_key_positions(text)
+    if groups is None:
         return text, []
     removed: list[dict] = []
     shown = []
