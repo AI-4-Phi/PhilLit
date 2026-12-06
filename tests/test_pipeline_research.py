@@ -519,8 +519,7 @@ def _per_domain_review(ctx):
 
 
 RETIRED = {"annotate-1", "annotate-2", "describe-1", "bib-1", "bib-2", "bib", "links", "gaps",
-           "barrier", "outline",
-           "write-1", "write-2", "refs", "check", "assemble-1"}
+           "barrier", "outline", "write-1", "write-2", "refs", "check", "assemble-1"}
 
 
 def test_retirement_interrupted_midway_completes(rv, monkeypatch):
@@ -812,6 +811,21 @@ def test_a_v2_review_past_deliver_finishes_on_its_old_files(rv):
     assert set(records) <= {p.name for p in (w / PIPE / "records").glob("*.json")}
     assert not [e for e in journal(w) if e["event"] == "pre_merge_units_retired"]
 
+
+def test_a_v2_review_with_a_deliver_intent_and_no_flag_is_not_retired(rv, monkeypatch):
+    """Deliver has begun when a deliver-intent verifies, before any Deliver
+    flag was saved (the split may already have moved files): nothing is
+    retired."""
+    w, _ws, _run, ctx = rv
+    researched(ctx)
+    outlined(ctx)
+    _as_v2(ctx)
+    assert not state(w).get("flags", {}).get("split_done")
+    records = sorted(p.name for p in (w / PIPE / "records").glob("*.json"))
+    monkeypatch.setattr(st, "intent_verifies", lambda _ctx: True)
+    assert st.retire_pre_merge_units(ctx) is None
+    assert state(w)["research_version"] == 2
+    assert sorted(p.name for p in (w / PIPE / "records").glob("*.json")) == records
 
 def test_a_late_report_of_a_v2_annotate_attempt_is_not_adopted(rv):
     """A v2 annotate action still out at the upgrade: retirement waits for it

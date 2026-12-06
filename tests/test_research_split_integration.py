@@ -752,6 +752,72 @@ def test_doi_strip_after_merge_joins_two_works_at_build(tmp_path, monkeypatch):
                              {"domain": 2, "key": key_b}]
 
 
+ABS_C = ("Smith replies to Jones on luck and agency, and holds that control alone does "
+         "not settle responsibility in the hard cases the debate turns on.")
+
+
+def test_delivery_prints_the_bib_step_s_key_tokens_under_build_s_keys(tmp_path, monkeypatch):
+    """Producer to deliverable: the bib step writes a comment and a relation
+    line naming works as `[key]` and a position's Works line; Build joins
+    one named work into another (a remap); the real split prints every
+    token bare under the delivered key and leaves no bracketed key in any
+    delivered file."""
+    doi_a, doi_b = "10.1111/rati.1", "10.1111/rati.2"
+    a = _record(1, "jones2010luck", {**LUCK, "doi": doi_a}, abstract=ABS_A)
+    b1 = _record(1, "jones2010luckb", {**LUCK, "doi": doi_b}, abstract=ABS_B)
+    c = _record(1, "smith2011reply", {"author": "Smith, Ann", "title": "A Reply on Luck",
+                                      "journal": "Ratio", "year": "2011"}, abstract=ABS_C)
+    b = _record(2, "jones2010luck", {**LUCK, "doi": doi_b}, abstract=ABS_B)
+    ctx = _handmade(tmp_path, monkeypatch, {1: [a, b1, c], 2: [b]},
+                    {(1, "jones2010luck"): cr("Luck and Agency", 2010, family="Jones",
+                                              given="Bob", doi=doi_a, container="Ratio")},
+                    abstracts={1: {doi_a}, 2: {doi_a}})
+    w = ctx.workdir
+    rm.write_merge(w, 2)
+    keep = {"decision": "keep", "reason": "on topic", "importance": "High", "tags": ["t"]}
+    anns = {1: {"version": 3, "domain": 1, "overview": OVERVIEW, "works": [
+                {"key": "jones2010luck", **keep}, {"key": "jones2010luckb", **keep},
+                {"key": "smith2011reply", **keep, "comment": "Replies to [jones2010luckb]."}],
+                "positions": [{"name": "Control views", "summary": "Control settles it.",
+                               "works": ["jones2010luck", "jones2010luckb", "smith2011reply"],
+                               "relation": "The works here answer [jones2010luck]."}]},
+            2: {"version": 3, "domain": 2, "overview": OVERVIEW, "positions": [],
+                "works": [{"key": "jones2010luck", **keep}]}}
+    for n, ann in anns.items():
+        wj(w, rb.annotations_rel(n), ann)
+    works = _describe_all(w, anns)
+    key_a = next(x["key"] for x in works["works"] if x["fields"].get("doi") == doi_a)
+    key_b = next(x["key"] for x in works["works"] if x["fields"].get("doi") == doi_b)
+    key_c = next(x["key"] for x in works["works"] if x["fields"]["title"] == "A Reply on Luck")
+    for n in (1, 2):
+        built = rb.build_shared_bib(w, n)
+        assert built.text_drops == [], built.text_drops
+        _e, _clean, errs = st._bib_pass(ctx, n, built, set(), [],
+                                        ps.sha256_file(w / rm.WORKS_REL), [])
+        assert errs == [], errs
+    assert _entry(w, 1, key_c)["note"] == f"POSITION: Control views COMMENT: Replies to [{key_b}]."
+    report = _barrier(ctx, monkeypatch)
+    assert report["status"] == "complete", report.get("degraded_by") or report
+    merged, parsed, _out = _build_dedupe(ctx)
+    assert parsed["key_remaps"] == [(key_b, key_a)]
+    bib = w / "literature-all.bib"
+    plan = w / "lit-review-plan.md"
+    plan.write_text("# Plan\n", encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(SCRIPTS / "split_delivery.py"), str(bib),
+                           "--plan", str(plan), "--remap", key_b, key_a],
+                          cwd=str(w), capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "SPLIT-NOTICE" not in proc.stdout
+    annotated = {e["key"]: e["fields"]
+                 for e in st.read_bib_entries(w / "literature-all-annotated.bib")}
+    assert annotated[key_c]["note"] == f"POSITION: Control views COMMENT: Replies to {key_a}."
+    notes = (w / "research-notes-all.md").read_text(encoding="utf-8")
+    assert (f"- Control views: 2 works - Control settles it.\n  Works: {key_a}, {key_c}\n"
+            f"  Relation: The works here answer {key_a}.") in notes
+    for name in ("literature-all.bib", "literature-all-annotated.bib", "research-notes-all.md"):
+        text = (w / name).read_text(encoding="utf-8")
+        assert not any(f"[{k}]" in text for k in (key_a, key_b, key_c)), name
+
 def test_noller_pair_reaches_build_as_two_entries(tmp_path, monkeypatch):
     noller = {"author": "Noller, Jörg", "journal": "Synthese", "year": "2026"}
     ej, ev = "10.1007/s11229-026-0001", "10.1007/s11229-026-0002"

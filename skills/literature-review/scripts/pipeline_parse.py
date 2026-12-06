@@ -741,7 +741,8 @@ _SPLIT_KEYS = ("written", "errors", "notices")
 
 @_guarded
 def parse_split(rc, out, err) -> dict:
-    """`split_delivery.py MERGED.bib [--plan P]`: everything on stdout.
+    """`split_delivery.py MERGED.bib [--plan P] [--remap OLD NEW]... [--refused K]...`:
+    everything on stdout.
 
     `SPLIT-ERROR:` / `SPLIT-NOTICE:` lines, then one JSON line (absent on the
     exit-1 and already-split paths). rc 0: JSON with no errors, "ok" (notices
