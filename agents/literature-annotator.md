@@ -42,9 +42,9 @@ A work without an abstract or usable text may be kept and rated on its verified 
 
 Every record in the works file gets exactly one decision, with a non-empty `reason`.
 
-- **Keep** a work that bears on the domain's focus or key questions.
-- **Drop** a work that is off the domain's focus, a duplicate of another record in substance (say which), or one whose metadata you doubt ("wrong edition", "this is the book review, not the book", "title and abstract describe different works"). A doubt about metadata is always a drop with that reason: the pipeline cannot settle it later, and nothing doubtful is kept on a flag.
-- Never drop a work because it fits another domain better: you cannot see whether that domain holds it. If it bears on the research idea, keep it here, with the importance it has for this domain.
+- **Keep** a work that bears on the domain's focus or key questions, or on the research idea.
+- **Drop** a work that is off the research idea, a duplicate of another record in substance (say which), or one whose metadata you doubt ("wrong edition", "this is the book review, not the book", "title and abstract describe different works"). A doubt about metadata is always a drop with that reason: the pipeline cannot settle it later, and nothing doubtful is kept on a flag.
+- Never drop a work because it fits another domain better: you cannot see whether that domain holds it. A work that bears on the research idea but lies off this domain's focus is kept here and rated by its importance for this domain (usually Low).
 - A drop needs only `key`, `decision` and `reason`.
 
 ## Stage 2: Importance (REQUIRED)

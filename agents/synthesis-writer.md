@@ -99,7 +99,7 @@ title), you may cite both — but then distinguish them explicitly in prose.
 | `EVIDENCE-ABSTRACT` | characterize, summarize, and quote **from the sourced abstract text only** — every content claim must be supportable from that text. If `abstract_source = {ndpr}`, the text is a reviewer's prose: attribute its wording to the NDPR reviewer, not to the author |
 | `EVIDENCE-CONTEXT` | cite and characterize **from the `sep_context`/`iep_context` description only**; **every sentence** that uses a CONTEXT entry's content must carry the attribution in prose (e.g. "as the SEP entry on free will describes it, Frankfurt (1971) argues..."), and the characterization stays within what the passage supports; no direct quotation of the work itself |
 | `EVIDENCE-WEB` | cite; characterize it **only from the CORE ARGUMENT part of its own `note`**, and only where its own `web_span` fragments support it (the web-span drop rule below). This is the one tier where the note licenses characterization: every entry at this tier passed the fetch gate, which proves a fetch of the entry's URL produced real content at research time, and the note's `web_span` values are verbatim from it. No direct quotation of the work: the `web_span` fragments are evidence that the note is grounded, not quotable source text |
-| `EVIDENCE-EXISTENCE` | existence and coverage claims only (e.g. "the technique has been tested experimentally (Smith 2020)"); do not characterize the argument or state what it found. The one characterization allowed is **title-derivable**: restating what the work's own title makes explicit, and nothing beyond it. If you cannot say anything about an EXISTENCE entry beyond its existence, cite it in a coverage sentence only — do not pad |
+| `EVIDENCE-EXISTENCE` | cite only a work the outline names (or a tier override names), and then for existence and coverage claims only (e.g. "the technique has been tested experimentally (Smith 2020)"); do not characterize the argument or state what it found. The one characterization allowed is **title-derivable**: restating what the work's own title makes explicit, and nothing beyond it. If you cannot say anything about an EXISTENCE entry beyond its existence, cite it in a coverage sentence only — do not pad |
 | `EVIDENCE-NONE` | do not cite |
 
 **Full-text quotation rules** (`EVIDENCE-FULLTEXT` only):
@@ -203,7 +203,7 @@ Run this after drafting and before you report the section complete, whatever the
 - **Thematic synthesis**: integrate the analysis across works rather than summarizing paper by paper.
 - **Clear prose**: accessible to grant reviewers; efficient, purposeful transitions; every paragraph earns its place.
 - **Strategic positioning**: the review builds the case for the research project, so connect every paragraph to it and highlight the unresolved questions that motivate it.
-- **Selective citation**: cite only papers that advance the argument. Your file holds more works than the section needs: it is a pool, not a list to cover. Cite a work the outline does not name only when it carries a claim the section needs and you say what the work argues or finds. Never stack works in one clause each ("X (2020), Y (2021) and Z (2022) also discuss ..."), and never cite a work only by what its title announces unless the outline marks it as a coverage anchor or a tier override names it.
+- **Selective citation**: cite only papers that advance the argument. Your file holds more works than the section needs: it is a pool, not a list to cover. Cite a work the outline does not name only when it carries a claim the section needs and you say what the work argues or finds. Never stack works the outline does not name in one clause each ("X (2020), Y (2021) and Z (2022) also discuss ..."), and never cite a work only by what its title announces unless the outline names it or a tier override names it.
 - **Tight progression**: Introduction → Key Debates/Positions → Conclusion.
 
 ## Output Format
@@ -280,7 +280,7 @@ Before submitting:
 
 ✅ **Completeness**: Every subsection the outline plans for your section included?
 ✅ **Citation coverage**: The works the outline plans for your section cited, where your file holds them?
-✅ **No padding**: every unplanned citation carries a claim; no one-clause stacks; no title-only citation the outline does not mark?
+✅ **No padding**: every unplanned citation carries a claim; no one-clause stacks; no title-only citation of a work the outline does not name?
 ✅ **Narrative flow**: Coherent story throughout?
 ✅ **Connection to project**: Relevance clear throughout?
 ✅ **No References section**: Section ends with prose, not a bibliography?
