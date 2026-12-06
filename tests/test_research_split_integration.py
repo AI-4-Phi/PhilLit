@@ -279,7 +279,7 @@ def test_a_broaden_keeps_the_first_round_and_verify_and_bib_union_both(tmp_path,
     the second round points at another work, and Verify and the bib step
     build the domain from both rounds."""
     import pipeline as pl
-    from pipeline_harness import FakeSteps, annotator, describer, planner, report
+    from pipeline_harness import FakeSteps, annotator, planner, report
 
     ws = tmp_path / "ws"
     w = ws / "reviews" / "topic"
@@ -329,9 +329,7 @@ def test_a_broaden_keeps_the_first_round_and_verify_and_bib_union_both(tmp_path,
     s = worker()                                      # verify, merge, then the annotator
     assert s["action"]["units"] == ["annotate-1"]
     settle(lambda unit, attempt: annotator(w, unit, attempt))
-    assert worker()["action"]["units"] == ["describe-1"]
-    settle(lambda unit, attempt: describer(w, unit, attempt))
-    s = worker()                                      # bib, links: one entry, thin: broaden
+    s = worker()      # no describer (no web work); bib, links: one entry, thin: broaden
     assert s["action"]["units"] == ["find-1"] and s["broadened"] == ["find-1"]
     assert s["attempts"]["annotate-1"] == 0
     first = ps.Store(w).read_record("bib-1")["result"]
@@ -355,8 +353,7 @@ def test_a_broaden_keeps_the_first_round_and_verify_and_bib_union_both(tmp_path,
     brief = (w / "intermediate_files" / "briefs" / "annotate-1.md").read_text(encoding="utf-8")
     assert pl.briefs.RETRY_NOTE not in brief          # a fresh annotation, not a retry
     settle(lambda unit, attempt: annotator(w, unit, attempt))
-    # The new work has no abstract: its work part is the fixed sentence, so
-    # Describe has nothing to do.
+    # No web work: Describe has nothing to do.
     s = worker()                                      # bib: two entries, still thin, accepted
     assert ps.Store(w).read_record("bib-1")["result"]["entries"] == 2
     assert s["action"]["units"] == ["outline"]
@@ -524,12 +521,11 @@ def _describe_all(w, anns):
     works = json.loads((w / rm.WORKS_REL).read_text(encoding="utf-8"))
     load = rb._json_loader(w)
     for cid, work in rd.needed(works, anns, load_capture=load).items():
-        web = work.get("web") is not None
         wj(w, rd.index_rel(cid), {
             "version": rd.INDEX_VERSION, "id": cid, "abstained": False,
             "note": f"Described: {work['fields']['title']}.",
-            "web_span": [SPAN] if web else [], "fill": {},
-            "basis_sha256": work["capture_sha256"] if web else work["abstract_sha256"],
+            "web_span": [SPAN], "fill": {},
+            "basis_sha256": work["capture_sha256"],
             "batch": 1, "attempt": "a1", "manifest_sha256": "0" * 64})
     return works
 
@@ -627,7 +623,8 @@ def test_shared_work_keeps_the_whole_note(tmp_path, monkeypatch, case):
         assert "pages=5-20" in cleans[2]["summary"]["cleaned_entries"][key]
     parts = [(n, NAMES[n], next(a for a in anns[n]["works"] if a["key"] == "frankfurt1971freedom"))
              for n in (1, 2)]
-    whole = _flat(rb.note_text(f"Described: {work['fields']['title']}.", parts))
+    # a work with an abstract is not described: its work part is the fixed sentence
+    whole = _flat(rb.note_text(rd.NO_TEXT_WORK_PART, parts))
     assert e1["note"] == e2["note"] == whole
     assert "Domain 1 (Free will)" in whole and "Domain 2 (Moral luck)" in whole
     report = _barrier(ctx, monkeypatch)

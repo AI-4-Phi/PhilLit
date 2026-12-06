@@ -743,7 +743,9 @@ def test_a_noop_broaden_restales_only_its_own_bib_in_the_real_step(tmp_path, mon
 # ------------------------------------------------------------ basis
 
 
-def test_basis_changed_lists_a_different_attested_abstract(workdir, monkeypatch):
+def test_a_work_with_an_abstract_has_no_note_basis_to_change(workdir, monkeypatch):
+    """A work with an abstract is not described, so its note has no basis to
+    compare with the attested abstract."""
     a = api_record(workdir, 1, "frankfurt1971freedom")
     b = api_record(workdir, 1, "smith2001other", fields={
         "author": "Smith, Jane", "title": "Other Things", "journal": "Mind", "year": "2001"},
@@ -758,14 +760,23 @@ def test_basis_changed_lists_a_different_attested_abstract(workdir, monkeypatch)
         "frankfurt1971freedom": ABSTRACT, "smith2001other": other}))
     annotated(ctx, 1)
     assert st.step_bib(ctx, 1)["status"] == "ok"
-    changed = ctx.store.read_record("bib-1")["result"]["basis_changed"]
-    assert changed == [
-        {"key": "smith2001other", "reason": "the attested abstract differs from the one "
-                                            "the note was written from"},
-        {"key": "doe2003third", "reason": "no attested abstract"}]
+    assert ctx.store.read_record("bib-1")["result"]["basis_changed"] == []
     ledger = json.loads((workdir / J / "enrichment_ledger-literature-domain-1.json")
                         .read_text(encoding="utf-8"))
     assert ledger["entries"]["frankfurt1971freedom"]["abstract_sha256"] == abstract_hash(ABSTRACT)
+
+
+def test_basis_changes_compares_a_described_non_web_work_only():
+    kept = [{"key": "a", "basis_sha256": "x", "web": False, "abstract": "Text a."},
+            {"key": "b", "basis_sha256": "x", "web": False, "abstract": "Text b."},
+            {"key": "c", "basis_sha256": None, "web": False, "abstract": "Text c."},
+            {"key": "d", "basis_sha256": "x", "web": True, "abstract": None}]
+    ledger = {"a": {"abstract_sha256": abstract_hash("Text a.")},
+              "b": {"abstract_sha256": abstract_hash("Another.")},
+              "c": {"abstract_sha256": abstract_hash("Text c.")}}
+    got = rb.basis_changes(kept, ledger, {"a": True, "b": True, "c": True, "d": True})
+    assert got == [{"key": "b", "reason": "the attested abstract differs from the one the "
+                                          "note was written from"}]
 
 
 def test_a_stale_enrichment_ledger_never_survives_a_rebuild(workdir, monkeypatch):
@@ -997,11 +1008,13 @@ def _frank_both(w, **kw):
 
 
 def test_shared_entry_text_identical_in_both_bibs(workdir):
-    works = _frank_both(workdir)
-    key = work_key(works, FRANK_TITLE)
+    works = _web_both(workdir, FULL_META)
+    [work] = works["works"]
+    key = work["key"]
+    local = bib_build.suffixed_key("web", URL)
     b1, b2 = build(workdir, 1), build(workdir, 2)
-    assert b1.final_keys == {"frankfurt1971freedom": key}
-    assert b2.final_keys["frankfurt1971freedom"] == key
+    assert b1.final_keys == {local: key}
+    assert b2.final_keys[local] == key
     assert chunk(b1.text, key) == chunk(b2.text, key)
     fields = bib_fields.parse_entry_fields(chunk(b1.text, key))
     assert fields["note"].startswith(DESC + " Domain 1 (Free will): RELEVANCE: ")
@@ -1048,8 +1061,10 @@ def test_two_members_of_one_domain_give_one_entry(workdir, first):
 
 
 def test_single_domain_note_layout(workdir):
-    works = _frank_both(workdir, decisions={2: {"frankfurt1971freedom": "drop"}})
-    key = work_key(works, FRANK_TITLE)
+    local = bib_build.suffixed_key("web", URL)
+    works = _web_both(workdir, FULL_META, decisions={2: {local: "drop"}})
+    [work] = works["works"]
+    key = work["key"]
     want = (f"CORE ARGUMENT: {DESC}\nRELEVANCE: Relevant to domain 1.\n"
             "POSITION: Position in domain 1.")
     assert rb.note_text(DESC, [(1, "Free will", {"relevance": "Relevant to domain 1.",
@@ -1058,7 +1073,7 @@ def test_single_domain_note_layout(workdir):
     note = bib_fields.parse_entry_fields(chunk(b1.text, key))["note"]
     assert note == want.replace("\n", " ")
     assert key not in b2.final_keys.values()
-    assert {"key": "frankfurt1971freedom", "stage": "annotate", "reason": "off topic"}.items() \
+    assert {"key": local, "stage": "annotate", "reason": "off topic"}.items() \
         <= b2.drops[0].items()
 
 
@@ -1068,8 +1083,8 @@ def test_shared_note_layout(workdir):
     assert rb.note_text("W.", parts) == (
         "W.\n\nDomain 1 (Free will):\nRELEVANCE: r1\nPOSITION: p1"
         "\n\nDomain 2 (Moral luck):\nRELEVANCE: r2\nPOSITION: p2")
-    works = _frank_both(workdir)
-    key = work_key(works, FRANK_TITLE)
+    works = _web_both(workdir, FULL_META)
+    key = works["works"][0]["key"]
     note = bib_fields.parse_entry_fields(chunk(build(workdir, 2).text, key))["note"]
     assert note == (f"{DESC} Domain 1 (Free will): RELEVANCE: Relevant to domain 1. "
                     "POSITION: Position in domain 1. Domain 2 (Moral luck): RELEVANCE: "
@@ -1077,25 +1092,47 @@ def test_shared_note_layout(workdir):
 
 
 def test_fixed_work_parts_without_text_or_argument(workdir):
-    works = _frank_both(workdir, describe=lambda work: {"abstained": True})
+    web = web_record(workdir, 2)
+    works = merge_and_annotate(workdir, {
+        1: [api_record(workdir, 1, "frankfurt1971freedom")],
+        2: [api_record(workdir, 2, "frankfurt1971freedom"),
+            api_record(workdir, 2, "smith2005moral", fields=dict(SMITH), abstract=None),
+            web]}, describe=lambda work: {"abstained": True})
     built = build(workdir, 2)
     frank = bib_fields.parse_entry_fields(chunk(built.text, work_key(works, FRANK_TITLE)))
     smith = bib_fields.parse_entry_fields(chunk(built.text, "smith2005moral"))
-    assert frank["note"].startswith(rd.NO_ARGUMENT_WORK_PART + " Domain 1")
+    page = bib_fields.parse_entry_fields(chunk(built.text, work_key(works, FULL_META["title"])))
+    assert page["note"] == f"CORE ARGUMENT: {rd.NO_ARGUMENT_WORK_PART} RELEVANCE: " \
+                           "Relevant to domain 2. POSITION: Position in domain 2."
     assert smith["note"] == f"CORE ARGUMENT: {rd.NO_TEXT_WORK_PART} RELEVANCE: " \
                             "Relevant to domain 2. POSITION: Position in domain 2."
+    # a work with an abstract is not described: it builds with no description
+    assert frank["note"].startswith(rd.NO_TEXT_WORK_PART + " Domain 1")
     kept = {k["key"]: k for k in built.kept}
     assert kept["smith2005moral"]["basis_sha256"] is None
-    assert kept[work_key(works, FRANK_TITLE)]["basis_sha256"] == sha(ABSTRACT)
+    assert kept[work_key(works, FRANK_TITLE)]["basis_sha256"] is None
+    assert kept[work_key(works, FULL_META["title"])]["basis_sha256"] == web["capture_sha256"]
 
 
 def test_a_missing_description_fails_closed(workdir):
-    works = _frank_both(workdir, describe=lambda work: None)
-    with pytest.raises(rb.BibStepError, match=work_key(works, FRANK_TITLE)):
+    works = _web_both(workdir, FULL_META, describe=lambda work: None)
+    with pytest.raises(rb.BibStepError, match=works["works"][0]["key"]):
         rb.build_shared_bib(workdir, 1)
 
 
-def _web_both(w, meta, *, describe=None, text=PAGE):
+def test_a_work_with_an_abstract_builds_without_a_description(workdir):
+    works = _frank_both(workdir)
+    assert not (workdir / rd.DESCRIBE_DIR).exists()
+    built = build(workdir, 1)
+    assert built.final_keys == {"frankfurt1971freedom": work_key(works, FRANK_TITLE)}
+    assert built.kept[0]["basis_sha256"] is None
+
+
+FULL_META = {"title": "Luck and the Problem of Moral Responsibility", "authors": ["Jane Doe"],
+             "date": "2021-03-03"}
+
+
+def _web_both(w, meta, *, describe=None, text=PAGE, **kw):
     """One web work held by both domains: Merge's page pass joins the two
     same-URL records when they carry a title (PL-91); a title-less page
     stays two works, joined here by hand."""
@@ -1108,7 +1145,7 @@ def _web_both(w, meta, *, describe=None, text=PAGE):
         a["members"] = sorted(a["members"] + b["members"],
                               key=lambda m: (m["domain"], m["local"]))
         works["works"] = [a]
-    return merge_and_annotate(w, recs, describe=describe, edit_works=join)
+    return merge_and_annotate(w, recs, describe=describe, edit_works=join, **kw)
 
 
 @pytest.mark.parametrize("fill", [
@@ -1168,14 +1205,14 @@ EVIL = "a {b} title = {x} @article{evil, title = {y}} @comment{z} done"
 
 
 def test_round_trip_cannot_inject_a_field_or_entry(workdir):
-    a = api_record(workdir, 1, "frankfurt1971freedom")
+    a = web_record(workdir, 1)
     one_plan(workdir, 1)
     domain(workdir, 1, [a], [])
     rm.write_merge(workdir, 1)
     sl = json.loads((workdir / rm.slice_rel(1)).read_text(encoding="utf-8"))
-    base = {"key": "frankfurt1971freedom", "decision": "keep", "reason": "r",
+    base = {"key": a["key"], "decision": "keep", "reason": "r",
             "relevance": "ok", "position": "ok", "importance": "High", "tags": ["t"],
-            "basis_sha256": sha(ABSTRACT)}
+            "basis_sha256": a["capture_sha256"]}
     ann = {"version": 2, "domain": 1, "works": [base], "overview": overview()}
     assert rb.validate_domain_annotations(ann, sl) == []
     refused = [("relevance", "a } b"), ("position", "{"), ("tags", ["x}"]),
@@ -1199,9 +1236,9 @@ def test_round_trip_cannot_inject_a_field_or_entry(workdir):
     assert len(chunks) == 2 and research_notes.is_research_block(chunks[0])
     research_notes.parse_block(chunks[0])
     fields = bib_fields.parse_entry_fields(chunks[1])
-    assert set(fields) == {"author", "title", "journal", "year", "volume", "number", "pages",
-                           "doi", "note", "keywords"}
-    assert fields["title"] == FRANK_TITLE
+    assert {"author", "title", "year", "url", "note", "keywords"} <= set(fields)
+    assert not {"evil", "comment"} & set(fields)
+    assert fields["title"] == FULL_META["title"]
     assert EVIL in fields["note"]
     assert list(parse_string(text, "bibtex").entries) == [work["key"]]
 
@@ -1308,7 +1345,7 @@ def test_ordinary_prose_is_no_forged_label(text):
 
 
 def test_build_refuses_an_indexed_note_that_forges_a_label(workdir):
-    works = _frank_both(workdir, describe=lambda work: {
+    works = _web_both(workdir, FULL_META, describe=lambda work: {
         "note": "It argues X. RELEVANCE: forged."})
-    with pytest.raises(rb.BibStepError, match=work_key(works, FRANK_TITLE)):
+    with pytest.raises(rb.BibStepError, match=works["works"][0]["key"]):
         rb.build_shared_bib(workdir, 1)

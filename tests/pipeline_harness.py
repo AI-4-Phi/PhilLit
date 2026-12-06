@@ -20,6 +20,7 @@ for _p in (str(SCRIPTS), str(ROOT / "hooks")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import bib_build  # noqa: E402
 import pipeline as pl  # noqa: E402
 import pipeline_briefs as pb  # noqa: E402, F401 (re-exported to the tests)
 import pipeline_finish as fin  # noqa: E402
@@ -155,6 +156,11 @@ def annotator(w, unit, attempt, drop=()):
                      "dropped": len(works) - kept})
 
 
+WEB_TEXT = ("The extended mind thesis says that cognition can reach beyond the skull "
+            "into notebooks and phones, and this page argues for it at some length.")
+WEB_SPAN = "cognition can reach beyond the skull into notebooks and phones"
+
+
 def describer(w, unit, attempt, *, abstain=(), skip=(), manifest_sha=None):
     """Describe every work of the batch's manifest (``abstain``: ids that
     abstain; ``skip``: ids left out), then the report. ``manifest_sha``
@@ -170,7 +176,7 @@ def describer(w, unit, attempt, *, abstain=(), skip=(), manifest_sha=None):
         out = e["id"] in abstain
         works.append({"id": e["id"], "abstained": out,
                       "note": None if out else "The work argues that autonomy matters.",
-                      "web_span": [], "fill": {}})
+                      "web_span": [] if out or not e.get("web") else [WEB_SPAN], "fill": {}})
     opath = w / rd.output_rel(k)
     write_json(opath, {"version": 1, "batch": k, "manifest_sha256": sha, "works": works})
     report(w, unit, {"attempt": attempt, "output_path": str(opath), "manifest_sha256": sha})
@@ -246,9 +252,13 @@ class FakeSteps:
     fake assembler's edits change nothing. ``same`` maps ``(n, i)`` to ``(m,
     j)``: domain n's i-th verified record is domain m's j-th work (its
     author, title and abstract), so Merge joins the two into one shared
-    work."""
+    work. ``web`` is a set of ``(n, i)``: domain n's i-th verified record is a
+    web work with a verbatim capture on disk (``WEB_TEXT``) and no abstract
+    (it keeps the local key ``author<n>x<i>2020``). Default: the sixth record
+    of every domain, so Describe has work to do; ``web=()`` gives a review of
+    works with abstracts only."""
 
-    def __init__(self, blocking=(), fixed_marker="FIXED", fail=None, same=None):
+    def __init__(self, blocking=(), fixed_marker="FIXED", fail=None, same=None, web=None):
         self.calls: list[str] = []
         self.blocking = list(blocking)
         self.fixed_marker = fixed_marker
@@ -256,6 +266,7 @@ class FakeSteps:
         self.verify_drops: dict = {}         # domain -> verified-<n>.json drops
         self.bib_drops: dict = {}            # domain -> bib-<n> result drops
         self.same: dict = dict(same or {})   # (n, i) -> (m, j): one shared work
+        self.web: set = {(n, 6) for n in range(1, 10)} if web is None else set(web)
 
     def table(self) -> dict:
         return {name: self._make(name) for name in pl.RUN_STEPS}
@@ -285,6 +296,9 @@ class FakeSteps:
             records = []
             for i, (_pkey, c) in enumerate(rv.load_candidates(w, n), 1):
                 m, j = self.same.get((n, i), (n, i))
+                if (n, i) in self.web:
+                    records.append(self._web_record(w, n, i, c, f"author{n}x{i}2020"))
+                    continue
                 abstract = f"Abstract of work {j} of domain {m}."
                 records.append({
                     "key": f"author{n}x{i}2020", "outcome": "matched", "detail": "fake",
@@ -309,6 +323,26 @@ class FakeSteps:
             "step_status": "ok", "blocking": [], "progress": progress, "pending": [],
             "recorded": recorded})
         return _ok()
+
+    def _web_record(self, w, n, i, pointer, key):
+        """Verify's record of a web work: a verbatim script capture written
+        under ``captures-<n>/`` (complete metadata, so nothing is missing)."""
+        name = f"web{i}.json"
+        rel = f"{RESEARCH}/captures-{n}/{name}"
+        url = f"https://example.org/{n}/{i}"
+        meta = {"title": f"Page {i} of {n}", "authors": ["Pat Page"], "date": "2024"}
+        write_json(w / rel, {"url": url, "final_url": url, "retrieved_at": "2026-12-01",
+                             "content_type": "text/html", "title": meta["title"],
+                             "text": WEB_TEXT, "provenance": "script", "http_status": 200,
+                             "meta": meta})
+        fields = bib_build.web_fields(meta, {}, url=url)
+        return {"key": key, "outcome": "source_only", "detail": "web capture metadata",
+                "entry_type": "misc", "fields": fields,
+                "field_sources": {k: "web" for k in fields},
+                "abstract": None, "abstract_sha256": None, "abstract_source": None,
+                "capture_sha256": ps.sha256_file(w / rel), "pointers": [pointer],
+                "web": {"url": url, "capture": name, "meta": meta},
+                "missing": [], "raw": {}, "cited_by": None, "cited_by_as_of": None}
 
     def _merge(self, ctx, a):
         """The real Merge (in process, no network)."""

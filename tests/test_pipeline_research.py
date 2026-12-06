@@ -17,6 +17,7 @@ from pipeline_harness import (  # noqa: E402
     NAME,
     PIPE,
     RESEARCH,
+    WEB_SPAN,
     FakeSteps,
     annotator,
     default_agents,
@@ -101,11 +102,12 @@ def written(ctx):
 def test_effective_broaden_stale_set(rv):
     """New verified works in domain 2: merge, annotate-2, every bib and links
     go stale, annotate-1 (its slice unchanged) stays, and Describe gets the
-    new works only."""
+    new web works only."""
     w, _ws, _run, ctx = rv
     steps = researched(ctx)
     before = indexed(w)
     slice1 = (w / rm.slice_rel(1)).read_bytes()
+    steps.web.add((2, 7))                              # the new web work Describe gets
     broaden(ctx, 2, steps, works=8)
     f = facts(ctx)
     assert f.merge_ok and (w / rm.slice_rel(1)).read_bytes() == slice1
@@ -219,8 +221,8 @@ def test_nonshared_rename_stales_outline_and_writes(rv):
 # --------------------------------------------------- describe kill windows
 
 
-def _annotated_review(ctx):
-    steps = FakeSteps()
+def _annotated_review(ctx, steps=None):
+    steps = steps or FakeSteps()
     planned(ctx)
     found(ctx)
     steps.table()["verify"](ctx, {"n_domains": 2})
@@ -257,6 +259,46 @@ def _complete(ctx, action):
         s.pop("action", None)
         ctx.store.save_state(s)
     return ok
+
+
+def test_a_web_works_describe_unit_runs_from_issue_to_accepted_record(rv):
+    """The harness's web works (the sixth record of each domain) are the only
+    works Describe gets: a batch of them, a manifest of captures, an index
+    entry with the span the describer copied from the capture."""
+    w, _ws, _run, ctx = rv
+    _annotated_review(ctx)
+    [ids] = _plan(ctx).new
+    assert len(ids) == 2
+    action = _issue_describe(ctx)
+    manifest = json.loads((w / rd.manifest_rel(1)).read_text(encoding="utf-8"))
+    assert [e["id"] for e in manifest["works"]] == sorted(ids)
+    for e in manifest["works"]:
+        assert "abstract" not in e and e["web"]["capture_path"].startswith(f"{RESEARCH}/captures-")
+        assert e["basis_sha256"] == e["web"]["capture_sha256"]
+    brief = (w / "intermediate_files" / "briefs" / "describe-1.md").read_text(encoding="utf-8")
+    assert "abstract" not in brief.lower()
+    describer(w, "describe-1", action["attempts"]["describe-1"])
+    assert _complete(ctx, action) == {"describe-1": True}
+    assert indexed(w) == set(ids)
+    for cid in ids:
+        entry = rd.described(w, {cid})[cid]
+        assert entry["web_span"] == [WEB_SPAN] and entry["abstained"] is False
+        assert entry["basis_sha256"] in {e["basis_sha256"] for e in manifest["works"]}
+    assert _plan(ctx) == pl.DescribePlan()
+
+
+def test_a_review_of_works_with_abstracts_runs_no_describer(rv):
+    w, _ws, _run, ctx = rv
+    steps = _annotated_review(ctx, FakeSteps(web=()))
+    assert _plan(ctx) == pl.DescribePlan() and not (w / rd.DESCRIBE_DIR).exists()
+    with ctx.store.state_lock():
+        s = ctx.store.load_state()
+        d = pl.decide(s, pl.gather_facts(ctx, s))
+        assert not (d.kind == "agents" and any(u.startswith("describe-") for u in d.units)), d
+    steps.table()["bib"](ctx, {"n_domains": 2})
+    steps.table()["links"](ctx, {"n_domains": 2})
+    f = facts(ctx)
+    assert f.research_ok == {1, 2} and f.links_ok and f.describe_plan == pl.DescribePlan()
 
 
 def test_kill_after_registration_before_manifest(rv):

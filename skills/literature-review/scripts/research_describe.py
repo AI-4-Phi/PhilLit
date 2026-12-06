@@ -1,11 +1,15 @@
 """Describe's contract: the content id of a work description, and which works
 need one (PL-43 Part 2).
 
-Describe is an agent step that writes the short, shared description of a work
-(its core argument, and for a web work the fills and the span). The agent never
-names a citekey: it names a CONTENT ID, an exact lookup into code-written
-inputs. This module owns that id and the one predicate that decides whether a
-work needs a description.
+Describe is an agent step that writes the short, shared description of a WEB
+work: its core argument, the verbatim span and the fills, all from the work's
+capture. A work with an abstract gets no description (its domain annotators
+read the abstract themselves). The agent never names a citekey: it names a
+CONTENT ID, an exact lookup into code-written inputs. This module owns that id
+and the one predicate that decides whether a work needs a description:
+`needs_description` (some domain keeps the work, it is a web work, and
+`web_evidence` accepts its capture). Scheduling, the note's rendering,
+staleness and the summary's "not described" list all ask it.
 
 **The work dict.** A "work" is a record of Merge's `works.json`:
 `{key, content_id, members, pick, outcome, detail, entry_type, fields,
@@ -14,30 +18,29 @@ raw, source_id, disagreements, dedupe_events}`. The keys read:
 
 * `fields` -- the work's bib fields (`title`, `year`, `author`, `editor`, `url`),
   as `bib_build` wrote them.
-* `web` -- `None` for a non-web work; for a web work `{"url", "capture_path",
-  "meta", "missing"}`. `missing` lists the field names the capture metadata
-  lacks, which Describe may fill (a non-web work has none: its fillable fields
-  are `[]`). The capture itself is not in the record: a caller passes
-  `load_capture(capture_path) -> dict | None` (the review folder's loader).
-* `abstract_sha256` -- the sha256 of the abstract's text, or `None`.
+* `web` -- `None` for a non-web work (it has no basis); for a web work
+  `{"url", "capture_path", "meta", "missing"}`. `missing` lists the field names
+  the capture metadata lacks, which Describe may fill. The capture itself is
+  not in the record: a caller passes `load_capture(capture_path) -> dict |
+  None` (the review folder's loader).
 * `capture_sha256` -- the sha256 of a web work's capture text, or `None`.
 
 Anything else on the dict (key, an earlier `content_id`, members, raws, field
-sources) is ignored, so a rename or a moved file never changes an id. A web
-work fails CLOSED: with no loader, a loader that returns None or raises, or a
-capture `web_evidence.capture_provenance` refuses, it has no basis.
+sources, the abstract) is ignored, so a rename or a moved file never changes an
+id. A web work fails CLOSED: with no loader, a loader that returns None or
+raises, or a capture `web_evidence.capture_provenance` refuses, it has no
+basis.
 
 **The content id** is the full sha256 hex of the canonical JSON (sorted keys,
 compact separators, `ensure_ascii=False`, UTF-8 bytes) of
 
     {"contract": DESCRIBE_CONTRACT,
      "work": {"title_key", "year", "surname_key", "url"},
-     "basis": {"kind": "abstract" | "capture", "sha256"},
-     "fillable": sorted web["missing"] (a web work), else []}
+     "basis": {"kind": "capture", "sha256"},
+     "fillable": sorted web["missing"]}
 
-The work part holds rename-independent identity only: a preprint and its
-published version with one abstract, or two mirrors serving one page, differ in
-year or url and so get two ids. `title_key` and the surname key come from
+The work part holds rename-independent identity only: two mirrors serving one
+page differ in url and so get two ids. `title_key` and the surname key come from
 `bib_identity` (`title_key`; `title_key` of `first_author_surname`, the pair
 `fallback_key` builds), never a local rule. `ids_unique` refuses a digest shared
 by two payloads that differ (Merge calls it and fails on any).
@@ -123,7 +126,7 @@ from research_bib import _FILL_KEYS as FILL_KEYS  # noqa: E402
 from research_bib import fill_errors, forged_label_errors, text_errors  # noqa: E402
 from web_evidence import MAX_SPANS, SPAN_DELIM, span_shape_error  # noqa: E402
 
-DESCRIBE_CONTRACT = 4
+DESCRIBE_CONTRACT = 5
 
 # Written by code as a work's description when it has none to give. Plain text:
 # one line, no braces, backslashes, pipes or percent signs (the bib step writes
@@ -160,24 +163,25 @@ def _loaded_capture(work: dict, load_capture: Loader | None) -> dict | None:
 
 def description_basis(work: dict, *, load_capture: Loader | None = None
                       ) -> tuple[str, str] | None:
-    """`(kind, sha256)` of the text Describe reads, or None when the work has
-    none. A web work's basis is its capture (`capture_sha256`), and only when
-    the loaded capture passes `web_evidence.capture_provenance` (a verbatim
-    fetcher, a 2xx scripted fetch); any other work's is its abstract."""
-    if _is_web(work):
-        digest = work.get("capture_sha256")
-        capture = _loaded_capture(work, load_capture) if digest else None
-        if capture is None or capture_provenance(capture) is not None:
-            return None
-        return ("capture", digest)
-    digest = work.get("abstract_sha256")
-    return ("abstract", digest) if digest else None
+    """`("capture", sha256)` of the text Describe reads, or None when the work
+    has none. Only a web work has one: its capture (`capture_sha256`), and
+    only when the loaded capture passes `web_evidence.capture_provenance` (a
+    verbatim fetcher, a 2xx scripted fetch). A work with an abstract has no
+    basis."""
+    if not _is_web(work):
+        return None
+    digest = work.get("capture_sha256")
+    capture = _loaded_capture(work, load_capture) if digest else None
+    if capture is None or capture_provenance(capture) is not None:
+        return None
+    return ("capture", digest)
 
 
 def needs_description(work: dict, kept_by: set[int], *,
                       load_capture: Loader | None = None) -> bool:
-    """True when some domain kept the work and it has a usable basis. The one
-    predicate `needed` and `build_shared_bib` both ask."""
+    """True when some domain kept the work and it is a web work with an
+    accepted capture. The one predicate `needed`, `build_shared_bib` and the
+    summary ask."""
     return bool(kept_by) and description_basis(
         work, load_capture=load_capture) is not None
 
@@ -204,7 +208,7 @@ def _payload(work: dict, load_capture: Loader | None = None) -> dict:
     basis = description_basis(work, load_capture=load_capture)
     if basis is None:
         raise ValueError("a work without a description basis has no content id")
-    fillable = (work["web"].get("missing") or []) if _is_web(work) else []
+    fillable = work["web"].get("missing") or []
     return {
         "contract": DESCRIBE_CONTRACT,
         "work": work_part(work),
@@ -420,7 +424,7 @@ def plan_batches(batches: dict, id_attempts: dict, missing: set, needed: set
 
 
 def _basis_sha(work: dict) -> str | None:
-    return work.get("capture_sha256") if _is_web(work) else work.get("abstract_sha256")
+    return work.get("capture_sha256")
 
 
 def manifest(works_by_id: dict, ids, k: int) -> dict:
@@ -438,7 +442,6 @@ def manifest(works_by_id: dict, ids, k: int) -> dict:
                    "missing": sorted(work["web"].get("missing") or [])}
         entries.append({"id": cid, "entry_type": work.get("entry_type"),
                         "fields": work.get("fields") or {},
-                        "abstract": work.get("abstract"),
                         "basis_sha256": _basis_sha(work), "web": web})
     return {"version": MANIFEST_VERSION, "batch": int(k), "works": entries}
 

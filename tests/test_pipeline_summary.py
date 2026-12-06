@@ -173,6 +173,7 @@ Guidance.
 # (filled by ``work``): the real ``research_describe.content_id``, which the
 # summary recomputes.
 _IDS: dict = {}
+_CAPTURE = {"provenance": "agent", "fetched_with": "mcp__fetch__fetch", "text": "page text"}
 
 
 def cid(name: str) -> str:
@@ -184,13 +185,16 @@ def ptr(n: int, i: int) -> dict:
 
 
 def work(key, members, *, fields=None, basis=None, web=None, disagreements=(), outcome="matched"):
-    """A Merge work; ``basis`` names an abstract (its hash stands in for the
-    text), which gives the work a description basis and its content id."""
+    """A Merge work; ``basis`` names a web work's capture (its hash stands in
+    for the text; ``build_research`` writes the file), which gives the work a
+    description basis and its content id."""
     w = _work(key, members, fields=fields, web=web, disagreements=disagreements,
               outcome=outcome)
     if basis:
-        w["abstract_sha256"] = hashlib.sha256(basis.encode("utf-8")).hexdigest()
-        w["content_id"] = _IDS[basis] = rd.content_id(w)
+        w["capture_sha256"] = hashlib.sha256(basis.encode("utf-8")).hexdigest()
+        w["web"] = {"url": f"https://example.org/{key}", "capture_path": f"{RES}/captures-1/{key}.json",
+                    "meta": {}, "missing": []}
+        w["content_id"] = _IDS[basis] = rd.content_id(w, load_capture=lambda p: _CAPTURE)
     return w
 
 
@@ -237,8 +241,11 @@ def build_research(ctx):
     muller = work("muller2020trust", [(2, "muller2")], fields=f("M{\\\"u}ller, Max", "Trust", "2020"))
     wang = work("wang2022failed", [(2, "wang2")], basis="wang",
                 fields=f("Wang, Wei", "A Failed Batch", "2022"))
-    write_json(ctx, f"{RES}/works.json", {"version": 1, "merge_version": 1, "works": [
-        smith, lange1, lange2, review, gone, muller, wang]})
+    works = [smith, lange1, lange2, review, gone, muller, wang]
+    for w in works:
+        if w["capture_sha256"]:
+            write_json(ctx, w["web"]["capture_path"], _CAPTURE)
+    write_json(ctx, f"{RES}/works.json", {"version": 1, "merge_version": 1, "works": works})
     record(ctx, "merge", {"step_status": "ok", "blocking": [], "merge_version": 1, "domains": 2,
                           "works": 7, "shared": 1, "disagreements": 1})
     write_json(ctx, f"{RES}/verified-1.json", {"version": 1, "domain": 1, "drops": [
@@ -637,21 +644,23 @@ def test_merge_disagreements_show_every_members_value(tmp_path):
             in sm.render_digest(data, "x"))
 
 
-def test_not_described_splits_into_four_reasons(tmp_path):
+def test_not_described_splits_into_three_reasons_and_lists_web_works_only(tmp_path):
     ctx = make_ctx(tmp_path)
     build_rich(ctx)
     data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
     nd = data["not_described"]
     assert {k: [x["key"] for x in v] for k, v in nd.items()} == {
-        "no_basis": ["muller2020trust"], "no_verbatim_page": ["gone2021post"],
+        "no_verbatim_page": ["gone2021post"],
         "abstained": ["lange2026deference"], "failed_batch": ["wang2022failed"]}
     assert nd["failed_batch"][0]["batch"] == 1 and nd["failed_batch"][0]["attempts"] == 2
     section = md.split("## Not described", 1)[1].split("\n## ", 1)[0]
-    for key in ("muller2020trust", "gone2021post", "lange2026deference", "wang2022failed"):
+    for key in ("gone2021post", "lange2026deference", "wang2022failed"):
         assert f"\n{key} (" in section
-    assert "smith2019deep" not in section and "lange2026epistemic" not in section
-    assert ("Argument not described for 4 kept works: 1 no abstract text, 1 page without "
-            "verbatim text, 1 abstained by the describer, 1 failed batch (see Not described)."
+    # a kept work with an abstract or no text at all is no web work: not listed
+    for key in ("muller2020trust", "smith2019deep", "lange2026epistemic"):
+        assert key not in section
+    assert ("Argument not described for 3 kept works: 1 page without verbatim text, "
+            "1 abstained by the describer, 1 failed batch (see Not described)."
             in sm.render_digest(data, "x"))
 
 

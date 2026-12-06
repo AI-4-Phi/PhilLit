@@ -173,12 +173,6 @@ smith2 (intermediate_files/json/s2_2_main.json record 1): off the domain's quest
 
 ## Not described
 
-No abstract text was available, so the note says the argument is not described:
-
-```
-muller2020trust (Müller 2020, "Trust"), kept by Machine testimony
-```
-
 The page has no usable verbatim text, so the note says the argument is not described and the entry has no fills or span:
 
 ```

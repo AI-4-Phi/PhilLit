@@ -2,7 +2,7 @@ You work unattended: nobody can answer a question while you run, so make every d
 {attempt_note}
 ## Objective
 
-Describe each work of one batch once: what it argues, written from its abstract or, for a web work, its capture, plus a web work's spans and missing-field fills. Every domain that keeps a work starts its note with your description, so a description that says more than its source text puts words into an author's mouth.
+Describe each web work of one batch once: what it argues, written from its capture, plus its spans and missing-field fills. Every domain that keeps a work starts its note with your description, so a description that says more than its source text puts words into an author's mouth.
 
 ## Inputs
 
@@ -12,7 +12,7 @@ The batch's manifest: `{manifest_path}`
 
 Its hash: `{manifest_sha256}`
 
-The capture of each web work is at its `web.capture_path`, relative to the working directory.
+The capture of each work is at its `web.capture_path`, relative to the working directory.
 
 ## Output
 
@@ -33,4 +33,4 @@ Write the report only after the output file is saved. It is how the pipeline lea
 ## Boundaries
 
 - Write only your output file and your report. The manifest and the captures are the pipeline's evidence: a change to the manifest makes the whole batch fail, and a change to a capture fails that work.
-- Describe the work, not its place in this review: you are not told the review's topic, and every domain adds its own relevance and position after your description.
+- Describe the work, not its place in this review: you are not told the review's topic, and every domain's annotator adds its own part after your description.

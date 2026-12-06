@@ -78,68 +78,55 @@ def test_helpers_build_the_exact_works_json_shape():
     assert set(paper()) == WORK_KEYS
     assert set(web()) == WORK_KEYS
     assert set(web()["web"]) == {"url", "capture_path", "meta", "missing"}
-    assert rd.content_id(paper()) and rd.content_id(web(), load_capture=loader())
+    assert rd.content_id(web(), load_capture=loader())
 
 
 def test_id_ignores_paths_and_keys():
-    a = paper()
-    b = paper(key="other-key", content_id="x", members=[[2, "z"]],
-              source_id={"source": "s", "id": "1"})
+    ld = loader()
+    a = web()
+    b = web(key="other-key", content_id="x", members=[[2, "z"]],
+            source_id={"source": "s", "id": "1"}, abstract="An abstract.",
+            abstract_sha256=_sha("An abstract."))
     b["fields"] = dict(a["fields"], journal="Noûs", pages="1-9")
-    assert rd.content_id(a) == rd.content_id(b)
-    assert len(rd.content_id(a)) == 64
+    assert rd.content_id(a, load_capture=ld) == rd.content_id(b, load_capture=ld)
+    assert len(rd.content_id(a, load_capture=ld)) == 64
     w1, w2 = web(), web()
     w2["web"]["capture_path"] = "research/captures-2/elsewhere.json"
     assert (rd.content_id(w1, load_capture=loader())
             == rd.content_id(w2, load_capture=loader()))
 
 
-def test_id_changes_with_basis_kind_hash_fillable_and_contract(monkeypatch):
-    base = paper()
-    ref = rd.content_id(base)
-    other = paper(abstract="Another text.", abstract_sha256=_sha("Another text."))
-    assert rd.content_id(other) != ref
-    # fillable
+def test_id_changes_with_basis_hash_fillable_and_contract(monkeypatch):
     ld = loader()
+    base = web()
+    ref = rd.content_id(base, load_capture=ld)
+    other = web(capture_sha256=_sha("another page"))
+    assert rd.content_id(other, load_capture=ld) != ref
+    # fillable
     w1, w2 = web(missing=["author"]), web(missing=["author", "date"])
     assert rd.content_id(w1, load_capture=ld) != rd.content_id(w2, load_capture=ld)
     assert (rd.content_id(web(missing=["date", "author"]), load_capture=ld)
             == rd.content_id(w2, load_capture=ld))
-    # a non-web work has no fillable fields, whatever else it carries
-    assert rd._payload(base)["fillable"] == []
-    # basis kind alone: same work, same hash, only the kind differs
-    real = rd.description_basis
-    monkeypatch.setattr(rd, "description_basis",
-                        lambda w, **kw: ("abstract", real(w)[1]))
-    abstract_id = rd.content_id(base)
-    monkeypatch.setattr(rd, "description_basis",
-                        lambda w, **kw: ("capture", real(w)[1]))
-    assert rd.content_id(base) != abstract_id
-    monkeypatch.setattr(rd, "description_basis", real)
+    assert rd._payload(base, ld)["basis"]["kind"] == "capture"
     # contract
     monkeypatch.setattr(rd, "DESCRIBE_CONTRACT", rd.DESCRIBE_CONTRACT + 1)
-    assert rd.content_id(base) != ref
+    assert rd.content_id(base, load_capture=ld) != ref
 
 
-def test_preprint_and_published_with_one_abstract_get_two_ids():
-    a = paper()
-    b = paper()
-    b["fields"] = dict(a["fields"], year="2025")
-    assert a["abstract_sha256"] == b["abstract_sha256"]
-    assert rd.content_id(a) != rd.content_id(b)
-    c = paper()
-    c["fields"] = dict(a["fields"], url="https://arxiv.org/abs/1")
-    d = paper()
-    d["fields"] = dict(a["fields"], url="https://journal.org/1")
-    assert rd.content_id(c) != rd.content_id(d)
-    # two mirrors serving one page
+def test_two_versions_of_a_page_get_two_ids():
     ld = loader()
+    a = web()
+    b = web()
+    b["fields"] = dict(a["fields"], year="2024")
+    assert a["capture_sha256"] == b["capture_sha256"]
+    assert rd.content_id(a, load_capture=ld) != rd.content_id(b, load_capture=ld)
+    # two mirrors serving one page
     assert (rd.content_id(web(), load_capture=ld)
             != rd.content_id(web(url="https://mirror.org/a"), load_capture=ld))
     # a different first author is a different work
-    e = paper()
+    e = web()
     e["fields"] = dict(a["fields"], author="Smith, Ann")
-    assert rd.content_id(e) != rd.content_id(a)
+    assert rd.content_id(e, load_capture=ld) != rd.content_id(a, load_capture=ld)
 
 
 def test_web_without_verbatim_text_needs_no_description():
@@ -178,11 +165,16 @@ def test_web_fails_closed_without_a_usable_loader():
         raise AssertionError("content_id of a basis-less work must raise")
 
 
-def test_basis_null_needs_none():
-    assert rd.description_basis(paper(abstract=None, abstract_sha256=None)) is None
+def test_a_work_with_an_abstract_needs_no_description():
+    assert rd.description_basis(paper()) is None
+    assert rd.needs_description(paper(), {1, 2}) is False
     assert rd.needs_description(paper(abstract=None, abstract_sha256=None), {1}) is False
-    assert rd.description_basis(paper()) == ("abstract", paper()["abstract_sha256"])
-    assert rd.needs_description(paper(), {1, 2}) is True
+    assert rd.ids_unique([paper(), paper(key="other")]) == []
+    with pytest.raises(ValueError):
+        rd.content_id(paper())
+    # a web work needs one whatever its abstract field holds
+    assert rd.needs_description(web(abstract="Some text.", abstract_sha256=_sha("Some text.")),
+                                {1}, load_capture=loader()) is True
 
 
 def test_dropped_everywhere_needs_none():
@@ -198,13 +190,14 @@ def test_fixed_work_parts_are_safe_single_lines():
 
 
 def test_ids_unique_refuses_one_digest_for_two_payloads(monkeypatch):
-    a, b = paper(), paper(key="zzz")
-    assert rd.ids_unique([a, b, copy.deepcopy(a)]) == []
-    c = paper(abstract="Another.", abstract_sha256=_sha("Another."))
+    ld = loader()
+    a, b = web(), web(key="zzz")
+    assert rd.ids_unique([a, b, copy.deepcopy(a)], load_capture=ld) == []
+    c = web(capture_sha256=_sha("Another."))
     monkeypatch.setattr(rd, "_digest", lambda payload: "0" * 64)
-    errors = rd.ids_unique([a, c])
+    errors = rd.ids_unique([a, c], load_capture=ld)
     assert len(errors) == 1 and "0" * 64 in errors[0]
-    assert rd.ids_unique([a, copy.deepcopy(a)]) == []
+    assert rd.ids_unique([a, copy.deepcopy(a)], load_capture=ld) == []
 
 
 def test_shared_objects_are_aliases():
@@ -246,11 +239,16 @@ def disk_web(workdir, rel=CAP_REL, missing=("authors",), **over):
     return w
 
 
-def numbered(i):
-    text = f"Abstract number {i}."
-    w = paper(key=f"k{i}", abstract=text, abstract_sha256=_sha(text),
-              members=[{"domain": 1, "local": f"l{i}"}])
+def numbered(i, workdir):
+    """The i-th web work, its capture written under ``workdir``."""
+    rel = f"{research_bib.RESEARCH_DIR}/captures-1/num{i}.json"
+    path = Path(workdir) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**GOOD, "text": f"Page number {i}."}), encoding="utf-8")
+    w = web(missing=["authors"], url=f"https://example.org/p{i}", key=f"k{i}",
+            capture_sha256=sha256_file(path), members=[{"domain": 1, "local": f"l{i}"}])
     w["fields"] = dict(w["fields"], title=f"Work {i}")
+    w["web"]["capture_path"] = rel
     return w
 
 
@@ -286,63 +284,56 @@ def issued(workdir, works, k=1):
 
 # ------------------------------------------------------------ needed
 
-def test_needed_maps_kept_works_with_a_basis_to_their_ids(tmp_path):
-    a = numbered(1)
-    b = numbered(2)
+def test_needed_maps_kept_web_works_with_a_capture_to_their_ids(tmp_path):
+    a = numbered(1, tmp_path)
+    b = numbered(2, tmp_path)
     b["members"] = [{"domain": 2, "local": "x"}]
-    c = numbered(3)
+    c = numbered(3, tmp_path)
     c["members"] = [{"domain": 1, "local": "l3"}, {"domain": 2, "local": "y"}]
-    nobasis = numbered(4)
-    nobasis.update(abstract=None, abstract_sha256=None)
+    nobasis = numbered(4, tmp_path)
+    nobasis["capture_sha256"] = None
+    paper_work = paper(members=[{"domain": 1, "local": "l5"}])
     w = disk_web(tmp_path, members=[{"domain": 2, "local": "w"}])
-    anns = {1: ann(1, {"l1": "keep", "l3": "drop", "l4": "keep"}),
+    anns = {1: ann(1, {"l1": "keep", "l3": "drop", "l4": "keep", "l5": "keep"}),
             2: ann(2, {"x": "drop", "y": "keep", "w": "keep"})}
-    got = rd.needed({"works": [a, b, c, nobasis, w]}, anns,
-                    load_capture=_load(tmp_path))
-    assert set(got) == {rd.content_id(a), rd.content_id(c),
-                        rd.content_id(w, load_capture=_load(tmp_path))}
-    assert got[rd.content_id(a)] is a
+    ld = _load(tmp_path)
+    got = rd.needed({"works": [a, b, c, nobasis, paper_work, w]}, anns, load_capture=ld)
+    assert set(got) == {rd.content_id(a, load_capture=ld), rd.content_id(c, load_capture=ld),
+                        rd.content_id(w, load_capture=ld)}
+    assert got[rd.content_id(a, load_capture=ld)] is a
     # without a loader a web work fails closed
-    assert rd.content_id(w, load_capture=_load(tmp_path)) not in rd.needed(
-        [a, b, c, nobasis, w], anns)
+    assert rd.needed([a, b, c, nobasis, paper_work, w], anns) == {}
 
 
-def test_needed_and_needs_description_share_the_predicate(monkeypatch):
-    calls = []
-    real = rd.needs_description
-
-    def spy(work, kept_by, **kw):
-        calls.append(set(kept_by))
-        return real(work, kept_by, **kw)
-    monkeypatch.setattr(rd, "needs_description", spy)
-    rd.needed([numbered(1)], {1: ann(1, {"l1": "keep"})})
-    assert calls == [{1}]
+def test_a_review_of_works_with_abstracts_needs_no_description():
+    works = [paper(members=[{"domain": 1, "local": "l1"}]),
+             paper(key="b", members=[{"domain": 1, "local": "l2"}],
+                   fields={"title": "Other", "year": "2024", "author": "Roe, Rae"})]
+    anns = {1: ann(1, {"l1": "keep", "l2": "keep"})}
+    assert rd.needed(works, anns) == {}
 
 
 # ------------------------------------------------------------ manifests
 
 def test_manifest_shape_sorted_by_id(tmp_path):
-    works = [numbered(i) for i in range(3)] + [disk_web(tmp_path)]
+    works = [numbered(i, tmp_path) for i in range(1, 4)] + [disk_web(tmp_path)]
     by_id, man, sha = issued(tmp_path, works, k=4)
     assert set(man) == {"version", "batch", "works"}
     assert man["version"] == 1 and man["batch"] == 4
     assert [e["id"] for e in man["works"]] == sorted(by_id)
     for e in man["works"]:
-        assert set(e) == {"id", "entry_type", "fields", "abstract", "basis_sha256", "web"}
+        assert set(e) == {"id", "entry_type", "fields", "basis_sha256", "web"}
         w = by_id[e["id"]]
-        if w["web"]:
-            assert e["web"] == {"url": w["web"]["url"], "capture_path": CAP_REL,
-                                "capture_sha256": w["capture_sha256"],
-                                "meta": w["web"]["meta"], "missing": ["authors"]}
-            assert e["basis_sha256"] == w["capture_sha256"]
-        else:
-            assert e["web"] is None and e["basis_sha256"] == w["abstract_sha256"]
+        assert e["web"] == {"url": w["web"]["url"], "capture_path": w["web"]["capture_path"],
+                            "capture_sha256": w["capture_sha256"],
+                            "meta": w["web"]["meta"], "missing": ["authors"]}
+        assert e["basis_sha256"] == w["capture_sha256"]
     assert sha == sha256_file(tmp_path / rd.manifest_rel(4))
     assert rd.manifest_rel(4) == f"{research_bib.RESEARCH_DIR}/describe/batch-4.json"
 
 
 def test_write_manifest_adopts_equal_bytes_and_refuses_others(tmp_path):
-    works = [numbered(1), numbered(2)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
     by_id, man, sha = issued(tmp_path, works)
     assert rd.write_manifest(tmp_path, 1, json.loads(json.dumps(man))) == sha
     other = rd.manifest(by_id, sorted(by_id)[:1], 1)
@@ -352,7 +343,7 @@ def test_write_manifest_adopts_equal_bytes_and_refuses_others(tmp_path):
 
 
 def test_retry_uses_the_manifest_not_the_work_map(tmp_path):
-    works = [numbered(1), numbered(2)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
     by_id, man, sha = issued(tmp_path, works)
     batch = {"ids": sorted(by_id), "manifest_sha256": sha, "attempts": 1}
     changed = {i: copy.deepcopy(w) for i, w in by_id.items()}
@@ -364,7 +355,7 @@ def test_retry_uses_the_manifest_not_the_work_map(tmp_path):
 
 
 def test_never_issued_manifest_is_adopted_only_with_equal_bytes(tmp_path):
-    works = [numbered(1), numbered(2)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
     by_id, man, sha = issued(tmp_path, works)
     fresh = {"ids": sorted(by_id), "manifest_sha256": None}
     path = tmp_path / rd.manifest_rel(1)
@@ -374,11 +365,11 @@ def test_never_issued_manifest_is_adopted_only_with_equal_bytes(tmp_path):
 
 
 def test_edited_never_issued_manifest_is_rewritten(tmp_path):
-    works = [numbered(1), numbered(2)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
     by_id, man, sha = issued(tmp_path, works)
     path = tmp_path / rd.manifest_rel(1)
     edited = copy.deepcopy(man)
-    edited["works"][0]["abstract"] = "Tampered."      # same id list
+    edited["works"][0]["fields"]["title"] = "Tampered."      # same id list
     path.write_bytes(rd.manifest_bytes(edited))
     fresh = {"ids": sorted(by_id), "manifest_sha256": None}
     assert rd.issue_manifest(tmp_path, 1, fresh, by_id) == (man, sha)
@@ -393,7 +384,7 @@ def test_edited_never_issued_manifest_is_rewritten(tmp_path):
 
 
 def test_issue_refuses_a_manifest_changed_or_lost_after_issue(tmp_path):
-    by_id, man, sha = issued(tmp_path, [numbered(1)])
+    by_id, man, sha = issued(tmp_path, [numbered(1, tmp_path)])
     batch = {"ids": sorted(by_id), "manifest_sha256": sha, "attempts": 1}
     path = tmp_path / rd.manifest_rel(1)
     path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
@@ -471,7 +462,7 @@ def _run(tmp_path, works, k, attempts_seq):
 
 
 def test_one_invalid_description_indexes_the_rest(tmp_path):
-    works = [numbered(1), numbered(2), numbered(3)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path), numbered(3, tmp_path)]
     by_id, man, sha = issued(tmp_path, works)
     bad = sorted(by_id)[1]
     descs = [dict(good_desc(e), note="") if e["id"] == bad else good_desc(e)
@@ -492,8 +483,8 @@ def test_one_invalid_description_indexes_the_rest(tmp_path):
 
 
 def test_id_failing_twice_blocks_naming_it(tmp_path):
-    works = [numbered(1), numbered(2)]
-    bad = sorted(rd.content_id(w) for w in works)[0]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
+    bad = sorted(rd.content_id(w, load_capture=_load(tmp_path)) for w in works)[0]
     by_id, batch, ida = _run(tmp_path, works, 3, [f"bad:{bad}", f"bad:{bad}"])
     assert ida == {bad: 2} and batch["attempts"] == 2
     missing = set(by_id) - set(rd.described(tmp_path, set(by_id)))
@@ -504,7 +495,7 @@ def test_id_failing_twice_blocks_naming_it(tmp_path):
 
 
 def test_exhausted_all_needed_batch_blocks(tmp_path):
-    works = [numbered(1), numbered(2)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
     by_id, batch, ida = _run(tmp_path, works, 1, ["none", "none"])
     assert batch["attempts"] == 2 and batch["report_failures"] == 2 and ida == {}
     plan = rd.plan_batches({"1": batch}, ida, set(by_id), set(by_id))
@@ -514,8 +505,8 @@ def test_exhausted_all_needed_batch_blocks(tmp_path):
 
 
 def test_exhausted_with_valid_reports_rebatches_once_failed_ids(tmp_path):
-    works = [numbered(1), numbered(2), numbered(3)]
-    x, y, _ = sorted(rd.content_id(w) for w in works)
+    works = [numbered(1, tmp_path), numbered(2, tmp_path), numbered(3, tmp_path)]
+    x, y, _ = sorted(rd.content_id(w, load_capture=_load(tmp_path)) for w in works)
     by_id, batch, ida = _run(tmp_path, works, 1, [f"bad:{x}", f"bad:{y}"])
     assert batch["attempts"] == 2 and batch.get("report_failures", 0) == 0
     assert ida == {x: 1, y: 1}
@@ -527,8 +518,8 @@ def test_exhausted_with_valid_reports_rebatches_once_failed_ids(tmp_path):
 
 
 def test_valid_then_whole_failure_rebatches_the_failed_id(tmp_path):
-    works = [numbered(1), numbered(2)]
-    x = sorted(rd.content_id(w) for w in works)[0]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
+    x = sorted(rd.content_id(w, load_capture=_load(tmp_path)) for w in works)[0]
     by_id, batch, ida = _run(tmp_path, works, 1, [f"bad:{x}", "none"])
     assert batch["attempts"] == 2 and batch["report_failures"] == 1
     assert ida == {x: 1}
@@ -537,7 +528,7 @@ def test_valid_then_whole_failure_rebatches_the_failed_id(tmp_path):
 
 
 def test_exhausted_partly_orphaned_rebatches_without_blocking(tmp_path):
-    works = [numbered(1), numbered(2), numbered(3)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path), numbered(3, tmp_path)]
     by_id, batch, ida = _run(tmp_path, works, 1, ["none", "none"])
     orphan, *live = sorted(by_id)
     plan = rd.plan_batches({"1": batch}, ida, set(by_id), set(live))
@@ -550,11 +541,11 @@ def test_exhausted_partly_orphaned_rebatches_without_blocking(tmp_path):
 
 
 def test_manifest_edited_after_issue_fails_the_attempt(tmp_path):
-    works = [numbered(1), numbered(2)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
     by_id, man, sha = issued(tmp_path, works)
     path = tmp_path / rd.manifest_rel(1)
     edited = copy.deepcopy(man)
-    edited["works"][0]["abstract"] = "Tampered."
+    edited["works"][0]["fields"]["title"] = "Tampered."
     path.write_bytes(rd.manifest_bytes(edited))
     # the report even binds the edited manifest's hash: still refused
     res = rd.accept(tmp_path, out_for(edited), 1, "att-0", manifest_sha256=sha)
@@ -595,7 +586,7 @@ def test_changed_fillable_set_is_a_new_id(tmp_path):
 
 
 def test_index_entry_survives_its_batch_record_going_stale(tmp_path):
-    by_id, man, sha = issued(tmp_path, [numbered(1)])
+    by_id, man, sha = issued(tmp_path, [numbered(1, tmp_path)])
     rd.accept(tmp_path, out_for(man, sha), 1, "att-0", manifest_sha256=sha)
     (tmp_path / rd.manifest_rel(1)).unlink()
     (cid,) = by_id
@@ -610,11 +601,11 @@ def test_index_entry_survives_its_batch_record_going_stale(tmp_path):
 
 
 def test_second_acceptance_of_an_indexed_id_does_not_overwrite(tmp_path):
-    by_id, man, sha = issued(tmp_path, [numbered(1)])
+    by_id, man, sha = issued(tmp_path, [numbered(1, tmp_path)])
     (cid,) = by_id
     rd.accept(tmp_path, out_for(man, sha), 1, "att-0", manifest_sha256=sha)
     before = (tmp_path / rd.index_rel(cid)).read_bytes()
-    _, man2, sha2 = issued(tmp_path, [numbered(1)], k=2)
+    _, man2, sha2 = issued(tmp_path, [numbered(1, tmp_path)], k=2)
     later = out_for(man2, sha2, [good_desc(e, note="Another note.") for e in man2["works"]])
     res = rd.accept(tmp_path, later, 2, "att-0", manifest_sha256=sha2)
     assert res.accepted == [cid]
@@ -622,7 +613,7 @@ def test_second_acceptance_of_an_indexed_id_does_not_overwrite(tmp_path):
 
 
 def test_unreadable_index_file_counts_as_missing_and_is_replaced(tmp_path):
-    by_id, man, sha = issued(tmp_path, [numbered(1)])
+    by_id, man, sha = issued(tmp_path, [numbered(1, tmp_path)])
     (cid,) = by_id
     path = tmp_path / rd.index_rel(cid)
     path.parent.mkdir(parents=True)
@@ -637,7 +628,7 @@ def test_unreadable_index_file_counts_as_missing_and_is_replaced(tmp_path):
 
 
 def test_abstained_description_is_indexed_without_a_note(tmp_path):
-    by_id, man, sha = issued(tmp_path, [numbered(1), disk_web(tmp_path)])
+    by_id, man, sha = issued(tmp_path, [numbered(1, tmp_path), disk_web(tmp_path)])
     descs = [good_desc(e, abstained=True, note=None, web_span=[]) for e in man["works"]]
     res = rd.accept(tmp_path, out_for(man, sha, descs), 1, "att-0", manifest_sha256=sha)
     assert res.errors == [] and res.failed == {}
@@ -649,15 +640,15 @@ def test_abstained_description_is_indexed_without_a_note(tmp_path):
 
 @pytest.fixture
 def batch1(tmp_path):
-    works = [numbered(1), disk_web(tmp_path)]
+    works = [numbered(1, tmp_path), disk_web(tmp_path)]
     by_id, man, sha = issued(tmp_path, works)
-    web_id = next(i for i, w in by_id.items() if w["web"])
-    paper_id = next(i for i in by_id if i != web_id)
-    return tmp_path, man, sha, web_id, paper_id
+    web_id = next(i for i, w in by_id.items() if w["web"]["capture_path"] == CAP_REL)
+    other_id = next(i for i in by_id if i != web_id)
+    return tmp_path, man, sha, web_id, other_id
 
 
 def _errs(batch1, mutate=None, desc=None):
-    workdir, man, sha, web_id, paper_id = batch1
+    workdir, man, sha, web_id, other_id = batch1
     out = desc if desc is not None else out_for(man, sha)
     if mutate:
         mutate(out, {d["id"]: d for d in out["works"]})
@@ -665,7 +656,7 @@ def _errs(batch1, mutate=None, desc=None):
 
 
 def _by_id(batch1, mutate):
-    workdir, man, sha, web_id, paper_id = batch1
+    workdir, man, sha, web_id, other_id = batch1
     out = out_for(man, sha)
     mutate(out, {d["id"]: d for d in out["works"]})
     return rd.check_descriptions(out, man, workdir=workdir)
@@ -700,7 +691,7 @@ def _web(b):
     return b[3]
 
 
-def _paper(b):
+def _other(b):
     return b[4]
 
 
@@ -709,7 +700,7 @@ def test_the_describers_basis_is_never_checked_and_the_index_stamps_the_manifest
         batch1, basis):
     """PL-95: a hand-copied hash, wrong or missing, fails no description; the
     index takes each work's basis from the manifest entry."""
-    workdir, man, sha, _web_id, _paper_id = batch1
+    workdir, man, sha, _web_id, _other_id = batch1
     out = out_for(man, sha)
     for d in out["works"]:
         if basis != "absent":
@@ -723,16 +714,14 @@ def test_the_describers_basis_is_never_checked_and_the_index_stamps_the_manifest
 
 
 @pytest.mark.parametrize("which,mutate,needle", [
-    ("paper", lambda d: d.update(note=""), "note"),
-    ("paper", lambda d: d.update(note="   "), "note"),
-    ("paper", lambda d: d.update(note=None), "note"),
-    ("paper", lambda d: d.update(note="An {unbalanced note."), "unbalanced braces"),
-    ("paper", lambda d: d.update(note="Caf\\'e argues."), "LaTeX"),
-    ("paper", lambda d: d.update(abstained="no"), "abstained"),
-    ("paper", lambda d: d.update(extra=1), "unknown keys"),
-    ("paper", lambda d: d.pop("fill"), "fill"),
-    ("paper", lambda d: d.update(web_span=[SPAN]), "not a web work"),
-    ("paper", lambda d: d.update(fill={"author": ["Doe, Jane"]}), "not a web work"),
+    ("other", lambda d: d.update(note=""), "note"),
+    ("other", lambda d: d.update(note="   "), "note"),
+    ("other", lambda d: d.update(note=None), "note"),
+    ("other", lambda d: d.update(note="An {unbalanced note."), "unbalanced braces"),
+    ("other", lambda d: d.update(note="Caf\\'e argues."), "LaTeX"),
+    ("other", lambda d: d.update(abstained="no"), "abstained"),
+    ("other", lambda d: d.update(extra=1), "unknown keys"),
+    ("other", lambda d: d.pop("fill"), "fill"),
     ("web", lambda d: d.update(web_span=[]), "no web_span"),
     ("web", lambda d: d.update(web_span="a span"), "web_span is not a list"),
     ("web", lambda d: d.update(web_span=["one two three four five"]), "6-40 words"),
@@ -750,7 +739,7 @@ def test_the_describers_basis_is_never_checked_and_the_index_stamps_the_manifest
                                fill={"authors": ["Doe, Jane"]}), "abstaining description has a fill"),
 ])
 def test_per_work_errors(batch1, which, mutate, needle):
-    target = _web(batch1) if which == "web" else _paper(batch1)
+    target = _web(batch1) if which == "web" else _other(batch1)
 
     def m(out, by):
         mutate(by[target])
@@ -782,14 +771,14 @@ def test_fill_of_a_missing_field_passes(batch1):
 
 def test_missing_description_fails_that_id(batch1):
     def m(out, by):
-        out["works"] = [d for d in out["works"] if d["id"] != _paper(batch1)]
+        out["works"] = [d for d in out["works"] if d["id"] != _other(batch1)]
     report, per_id = _by_id(batch1, m)
-    assert report == [] and list(per_id) == [_paper(batch1)]
-    assert "no description" in per_id[_paper(batch1)][0]
+    assert report == [] and list(per_id) == [_other(batch1)]
+    assert "no description" in per_id[_other(batch1)][0]
 
 
 def test_a_capture_changed_since_issue_fails_its_work(batch1):
-    workdir, man, sha, web_id, paper_id = batch1
+    workdir, man, sha, web_id, other_id = batch1
     (workdir / CAP_REL).write_text("{}", encoding="utf-8")
     report, per_id = rd.check_descriptions(out_for(man, sha), man, workdir=workdir)
     assert report == [] and list(per_id) == [web_id]
@@ -810,7 +799,7 @@ def test_shared_grammar_is_aliased():
 
 
 def test_a_description_note_forging_a_label_fails_that_id(tmp_path):
-    works = [numbered(1), numbered(2)]
+    works = [numbered(1, tmp_path), numbered(2, tmp_path)]
     by_id, man, _sha_ = issued(tmp_path, works)
     bad = sorted(by_id)[0]
     descs = [dict(good_desc(e), note="It argues X. RELEVANCE: forged.") if e["id"] == bad

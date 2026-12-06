@@ -797,7 +797,7 @@ def _work_part(work: dict, cid: str | None, entry: dict | None) -> tuple[str, di
     if entry is None:
         raise BibStepError(f"work {work['key']}: no description in the index for content id "
                            f"{cid} ({rd.index_rel(cid)}); Describe has not described it")
-    want = work.get("capture_sha256") if work.get("web") else work.get("abstract_sha256")
+    want = work.get("capture_sha256")
     if entry.get("basis_sha256") != want:
         raise BibStepError(f"work {work['key']}: the description of {cid} was written from "
                            f"another text ({entry.get('basis_sha256')}, not {want})")
@@ -1048,24 +1048,19 @@ def basis_changes(kept: list[dict], ledger_entries: dict, bib_abstracts: dict) -
     The note's basis is Verify's abstract (its plain sha256); the ledger holds
     `stamp_evidence.abstract_hash` of the attested text, so Verify's text is
     hashed the same way before comparing. A work whose basis is its capture
-    (a web work) is not compared. `bib_abstracts`: final key -> whether the
-    final bib entry holds an abstract (a ledger record for an entry without
-    one attests nothing)."""
+    (a web work) is not compared, nor is a work whose note holds no
+    description (a work with an abstract is not described). `bib_abstracts`:
+    final key -> whether the final bib entry holds an abstract (a ledger
+    record for an entry without one attests nothing)."""
     from stamp_evidence import abstract_hash  # noqa: PLC0415
 
     out = []
     for k in kept:
-        if k["web"]:
+        if k["web"] or k["basis_sha256"] is None:
             continue
         rec = ledger_entries.get(k["key"]) if isinstance(ledger_entries, dict) else None
         attested = (rec.get("abstract_sha256") if isinstance(rec, dict) else None) \
             if bib_abstracts.get(k["key"]) else None
-        basis = k["basis_sha256"]
-        if basis is None:
-            if attested:
-                out.append({"key": k["key"], "reason": "an abstract is attested but the "
-                            "note was written without one"})
-            continue
         if not attested:
             out.append({"key": k["key"], "reason": "no attested abstract"})
         elif not k.get("abstract") or abstract_hash(k["abstract"]) != attested:

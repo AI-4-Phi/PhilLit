@@ -815,15 +815,16 @@ def _disagreements(res: dict) -> list[dict]:
 
 
 def _not_described(ctx, state: dict, res: dict) -> dict:
-    """The works some domain kept whose bib note has no description of their
-    argument, by reason. A work without a description basis
-    (``research_describe.description_basis``) has none (a web work: a page
-    without verbatim text); a work with one is read under today's content
-    id, recomputed as Build does (Merge's ``content_id`` goes stale when the
+    """The web works some domain kept whose bib note has no description of
+    their argument, by reason. Only a web work is ever described
+    (``research_describe.needs_description``), so a work with an abstract is
+    not listed. A web work with no accepted capture (a page without verbatim
+    text) has none; one with a capture is read under today's content id,
+    recomputed as Build does (Merge's ``content_id`` goes stale when the
     describe contract changes): described, abstained (the index's
     ``abstained``) or, with its id missing from the index after its batch or
     the id used every attempt, a failed batch."""
-    out = {"no_basis": [], "no_verbatim_page": [], "abstained": [], "failed_batch": []}
+    out = {"no_verbatim_page": [], "abstained": [], "failed_batch": []}
     if not res["works"]:
         return out
     import research_describe as rd  # noqa: PLC0415
@@ -831,15 +832,17 @@ def _not_described(ctx, state: dict, res: dict) -> dict:
     load = _json_loader(ctx.workdir)
     held = []
     for work in res["works"] or []:
+        if not work.get("web"):
+            continue
         kept = _keeping(work, res)
         if not kept:
             continue
         item = {"key": work["key"], "work": _work_label(work),
                 "domains": [res["names"].get(n, str(n)) for n in kept]}
-        if rd.description_basis(work, load_capture=load) is None:
-            out["no_verbatim_page" if work.get("web") else "no_basis"].append(item)
-        else:
+        if rd.needs_description(work, set(kept), load_capture=load):
             held.append((rd.content_id(work, load_capture=load), item))
+        else:
+            out["no_verbatim_page"].append(item)
     index = rd.described(ctx.workdir, [cid for cid, _ in held])
     batches = state.get("describe_batches") if isinstance(state.get("describe_batches"), dict) else {}
     id_attempts = state.get("describe_id_attempts") \
@@ -1305,7 +1308,6 @@ def _md_disagreements(data: dict) -> list[str]:
 
 
 _NOT_DESCRIBED = (
-    ("no_basis", "No abstract text was available, so the note says the argument is not described:"),
     ("no_verbatim_page", "The page has no usable verbatim text, so the note says the argument "
                          "is not described and the entry has no fills or span:"),
     ("abstained", "The describer abstained, because the text does not state the argument:"),
@@ -1675,7 +1677,7 @@ def render_digest(data: dict, summary_rel: str) -> str:
                      "work disagree (see Merge disagreements).")
     nd = c["not_described"]
     if any(nd.values()):
-        words = {"no_basis": "no abstract text", "no_verbatim_page": "page without verbatim text",
+        words = {"no_verbatim_page": "page without verbatim text",
                  "abstained": "abstained by the describer", "failed_batch": "failed batch"}
         lines.append(f"Argument not described for {_n(sum(nd.values()), 'kept work')}: " + ", ".join(f"{nd[k]} {words[k]}" for k in words if nd[k])
                      + " (see Not described).")

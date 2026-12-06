@@ -402,7 +402,8 @@ def test_an_annotator_attempt_is_checked_against_the_works_slice(rv):
     assert rec["result"]["kept"] == 5 and rec["result"]["dropped"] == 1
     assert rec["result"]["annotations_version"] == 2
     assert set(rec["inputs"]) == {"intermediate_files/briefs/annotate-1.md",
-                                  f"{RESEARCH}/works-1.json"}
+                                  f"{RESEARCH}/works-1.json",
+                                  f"{RESEARCH}/captures-1/web6.json"}   # the slice's web work
     assert pl.annotate_current(ctx, 1)
     # A v1 file (a note, no relevance) is refused.
     v1 = json.loads(json.dumps(good))

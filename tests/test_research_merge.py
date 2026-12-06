@@ -55,6 +55,11 @@ def web(key, url, capture, title=None, authors=(), date=None):
             "missing": [k for k in ("title", "authors", "date") if not meta.get(k)], "raw": {}}
 
 
+def _verbatim(rel):
+    """A verbatim capture for any path (a fetcher that is not a summary)."""
+    return {"provenance": "agent", "fetched_with": "mcp__fetch__fetch", "text": "page text"}
+
+
 def vf(n, *records):
     return {"version": 1, "domain": n, "records": list(records), "drops": []}
 
@@ -188,12 +193,13 @@ def test_a_malformed_record_still_fails_merge_naming_it():
 def test_one_content_id_for_two_different_works_fails_merge(monkeypatch):
     """Two works whose description payloads differ but share a digest (a
     collision, forced here) would share one description: Merge refuses."""
-    a = rec("smith2020free", "Free Will", abstract="Free will is real.")
-    b = rec("jones2019luck", "Moral Luck", "2019", "Jones, Ann", abstract="Luck matters.")
-    assert merged({1: vf(1, a, b)})                       # distinct ids: fine
+    a = web("weba", "https://example.org/a", "a.json", title="Free Will")
+    b = web("webb", "https://example.org/b", "b.json", title="Moral Luck")
+    load = _verbatim
+    assert merged({1: vf(1, a, b)}, load_capture=load)    # distinct ids: fine
     monkeypatch.setattr(research_describe, "_digest", lambda payload: "0" * 64)
     with pytest.raises(rm.MergeError) as exc:
-        merged({1: vf(1, a, b)})
+        merged({1: vf(1, a, b)}, load_capture=load)
     assert "0" * 64 in str(exc.value)
 
 
@@ -212,13 +218,20 @@ def test_source_id_is_the_picks_own_source():
     assert only_work(merged({1: vf(1, r)}, load_raw=lambda p: None)[0])["source_id"] is None
 
 
-def test_content_id_only_with_a_basis():
+def test_content_id_only_for_a_web_work_with_an_accepted_capture():
     with_abs = rec("smith2020free", "Free Will", abstract="An abstract")
     without = rec("jones2019luck", "Luck", "2019", "Jones, Ann")
-    works, _ = merged({1: vf(1, with_abs, without)})
+    page = web("weba", "https://example.org/a", "a.json", title="A Page")
+    summary = web("webb", "https://example.org/b", "b.json", title="Another Page")
+
+    def load(rel):
+        return _verbatim(rel) if rel.endswith("a.json") else {
+            "provenance": "agent", "fetched_with": "WebFetch", "text": "a summary"}
+    works, _ = merged({1: vf(1, with_abs, without, page, summary)}, load_capture=load)
     by = {w["pick"]["local"]: w for w in works["works"]}
-    assert isinstance(by["smith2020free"]["content_id"], str)
-    assert by["jones2019luck"]["content_id"] is None
+    assert isinstance(by["weba"]["content_id"], str)
+    for local in ("smith2020free", "jones2019luck", "webb"):
+        assert by[local]["content_id"] is None
 
 
 # ------------------------------------------------------------------------ keys

@@ -51,9 +51,10 @@ Rules, first match wins:
    domain), Verify (the ``verify`` step), Merge (the ``merge`` step, every
    domain's verified works at once: ``works.json`` and one slice per
    domain), the annotator (``annotate-<n>``, an agent, per domain), the
-   describer (``describe-<k>``, an agent per batch of works: first the ids
-   that block, then the batches to reissue from their manifest and the new
-   batches, all in one decision), the bib step (``bib``) and ``links``.
+   describer (``describe-<k>``, an agent per batch of kept web works with an
+   accepted capture, none for a review without any: first the ids that block,
+   then the batches to reissue from their manifest and the new batches, all
+   in one decision), the bib step (``bib``) and ``links``.
    Each agent group issues every domain without a current record in one
    decision; 2 attempts each, and a domain is exhausted only after the
    others have been tried. ``verify`` runs while a domain's ``verify-<n>``
