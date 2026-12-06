@@ -440,6 +440,7 @@ def test_kept_and_dropped(workdir, monkeypatch):
     assert rec["result"]["entries"] == 1
     assert rec["result"]["drops"] == [{"key": "smith2001other", "pointers": b["pointers"],
                                        "stage": "annotate", "reason": "a duplicate edition"}]
+    assert rec["result"]["text_drops"] == [] and rec["result"]["flag_raised"] == []
     assert ctx.store.is_current("bib-1") and st.bib_current(ctx, 1)
     fields = bib_entries(workdir)[0]["fields"]
     assert fields["keywords"].startswith("free-will, High")
@@ -1334,6 +1335,24 @@ def test_the_surname_check_is_a_whole_word_case_insensitive_match(workdir):
     assert rb._names_author("Frankfurters only.", {"fields": {"author": "Frankfurt, H."}}) \
         is False
     assert rb._names_author("Anything.", {"fields": {"editor": "Doe, J."}}) is False
+
+
+@pytest.mark.parametrize("names_him", [True, False])
+def test_a_web_work_s_comment_is_checked_against_its_capture(workdir, names_him):
+    text = PAGE + (" It answers Frankfurt on the will." if names_him else "")
+    web = web_record(workdir, 1, text=text)
+    works = merge_and_annotate(workdir, {1: [api_record(workdir, 1, "f1"), web]},
+                               {1: {web["key"]: {"comment": "Answers [f1]."}}})
+    fkey, wkey = work_key(works, FRANK_TITLE), work_key(works, FULL_META["title"])
+    built = build(workdir, 1)
+    note = bib_fields.parse_entry_fields(chunk(built.text, wkey))["note"]
+    if names_him:
+        assert note == f"CORE ARGUMENT: {DESC} COMMENT: Answers [{fkey}]."
+        assert built.text_drops == []
+    else:
+        assert note == f"CORE ARGUMENT: {DESC}"
+        assert [d["reason"] for d in built.text_drops] == [
+            "the named work's first author is not in the work's text"]
 
 
 def test_key_positions_rendered_by_code(workdir):
