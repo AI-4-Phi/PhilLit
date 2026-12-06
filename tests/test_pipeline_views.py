@@ -1,5 +1,5 @@
 """pipeline_views: the files the synthesis planner and each writer read,
-built by code from the stamped domain bibs (PL-98, design D4)."""
+built by code from the stamped domain bibs."""
 
 from __future__ import annotations
 

@@ -343,8 +343,8 @@ def test_writer_and_planner_know_the_status_notice_rule():
 
 
 def test_planner_reads_the_views_and_names_every_planned_work():
-    """PL-98 D4: the planner reads code-built views (High and Medium in full,
-    Low as one line each), plans from High first without a quota, and names
+    """The planner reads code-built views (High and Medium in full,
+    Low as one line each), selects by position, and names
     every planned work by citekey in its section and in the side file's
     `works`: the writer's file is built from that list."""
     planner = (REPO_ROOT / "agents" / "synthesis-planner.md").read_text(encoding="utf-8")
