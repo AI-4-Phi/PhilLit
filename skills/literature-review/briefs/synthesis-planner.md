@@ -16,7 +16,7 @@ Research idea (the user's full request):
 
 Bibliography views, relative to the working directory: {bib_files}
 
-Each `outline-domain-<n>.bib` holds domain n's notes block and the full entries of its works rated High or Medium. `low-works.md` lists every work rated Low on one line: its key, first author and year, title, evidence tier, its position in each domain that keeps it, and the domain bibliography (`literature-domain-<n>.bib`, in the working directory) that holds its full entry. Before you plan a Low work, read its full entry there.
+Each `outline-domain-<n>.bib` holds domain n's notes block and the full entries of its works rated High or Medium. `low-works.md` lists every work rated Low on one line: its key, first author and year, title, evidence tier, its position in each domain that keeps it, and the domain bibliography (`literature-domain-<n>.bib`, in the working directory) that holds its full entry. Before you plan a Low work, read its full entry there. To read it, Grep the key in that domain bibliography and Read only that entry with `offset` and `limit`; never Read a whole `literature-domain-<n>.bib`.
 
 Plan of the review: `{plan_path}`
 

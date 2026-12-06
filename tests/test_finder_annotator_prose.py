@@ -190,10 +190,22 @@ def test_annotator_states_its_role_and_never_describes():
     assert "one key per bracket" in brief and "no other square brackets" in brief
     assert "Omit the `comment` key" in text and "Omit `relation` when there is none" in text
     assert "No `@` and no square bracket in a group's name or summary" in text
+    # a relation line names works, worded as the annotator's analysis; the
+    # author-named rule binds comments only
+    rel = ("worded as your analysis, never as what one named work says about another, "
+           "and attributes nothing to a page")
+    assert rel in text.split("## Before you write the report", 1)[1]
+    assert "attributes nothing to a named work" not in text
+    assert "In a comment, state a relation between two works only when" in brief
+    assert "Use each name once" in text
+    assert "a run of ten or more `=`" in text
+    sample = "The works in this group oppose [key] on whether competence alone suffices"
+    assert sample in text
+    assert sample.replace("[key]", "[pritchard2005epistemic]") in text
     assert "by author and year" in text
     # the example's relation line is the annotator's analysis of its group, and
     # names a work with a text of its own, never a web page's "reading"
-    assert '"relation": "The works in this group reject' in text
+    assert '"relation": "The works in this group oppose' in text
     block = text.split("## The annotations file", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
     ann = json.loads(block)
     named = {k for g in ann["positions"] for k in research_bib.tokens(g.get("relation") or "")}

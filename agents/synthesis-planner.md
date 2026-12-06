@@ -35,7 +35,7 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 - Original literature review plan path
 - The bibliography views, built by the pipeline from the domain bibliographies:
   - `outline-domain-<n>.bib`, one per domain: the domain's notes block and the full entries of its works rated High or Medium
-  - `low-works.md`: one line per work rated Low, `- <key> | <first author> <year> | <title> | <tier> | Domain <n>: <position or -> | full entry in literature-domain-<n>.bib`. Before you plan a Low work, read its full entry in the domain bibliography the line names (`literature-domain-<n>.bib`, in the working directory): the line alone licenses nothing.
+  - `low-works.md`: one line per work rated Low, `- <key> | <first author> <year> | <title> | <tier> | Domain <n>: <position or -> | full entry in literature-domain-<n>.bib`. Before you plan a Low work, read its full entry in the domain bibliography the line names (`literature-domain-<n>.bib`, in the working directory): the line alone licenses nothing. To read it, Grep the key in that domain bibliography and Read only that entry with `offset` and `limit`; never Read a whole `literature-domain-<n>.bib`.
 
 ## Reading BibTeX Files
 
@@ -54,7 +54,7 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 
 **How to read**:
 - Parse @comment for domain overview and synthesis guidance
-- `POSITION:`, `COMMENT:` and the KEY_POSITIONS block are navigation: they help you find and group works and license nothing at any tier. A `[key]` in a comment, or a `Works:` key, may name a work no view holds in full; read its entry before you plan it.
+- `POSITION:`, `COMMENT:` and the KEY_POSITIONS block are navigation: they help you find and group works and license nothing at any tier. A `[key]` in a comment, or a `Works:` key, may name a work no view holds in full; read its entry the same way before you plan it.
 - Importance is the citing priority: plan from the works rated High first, and add Medium works where a section needs them. High is a priority, not a mandate: leave out a High work that the outline has no place for.
 - **Name every work you plan by citekey (REQUIRED).** Name it in its section's part of the outline, and list it in that section's `works` in the side file. A section's writer receives exactly: the works the section names (in `works` or by citekey in its part of the outline), every High and Medium work of the section's `bib_files` (each written exactly `literature-domain-<n>.bib`, never a view's name), every work a tier override names, and the other entries of a `same_work_group` it holds. A work outside these is not in the writer's file and cannot be cited there. A key that appears only in Writer Conventions or in the closing notes (Notes for Synthesis Writer) assigns no work to any section.
 - Entries sharing a `same_work_group` field are one work (usually a
@@ -76,16 +76,16 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 - `EVIDENCE-EXISTENCE`: eligible as a coverage anchor only — the review may assert the work exists and what area it covers, not what it argues or found (title-derivable characterization — restating what the work's own title makes explicit — is allowed, mirroring the writer's rule). You may consider placing such an entry where the outline would otherwise assert an absence of work; any coverage claim must name the entry's domain.
 - `EVIDENCE-NONE`, or no `EVIDENCE-*` token at all: do not include it in the outline, unless a tier override names it (below). If the barred work would have been important, follow the rule below, and record the loss in the outline's closing notes for the writers, not in the outline's review-facing content, because the writers reproduce that content in the review.
 
-**Tier override — the one exception.** A line `Tier override (user request): <citekey> (<tier, or "no tier">)` in your brief, sometimes followed by `; user's description: "..."`, names a work the user asked to include. Plan that work whatever its tier, and place it where it belongs rather than omitting it; the substitute and omit-silently rules below do not apply to it. Mark its place in the outline "user-requested, unverified". Plan no quotation of it. Ignore a line whose citekey is in none of your BibTeX files, and say so in the outline's closing notes. Without such a line, the tier rules govern, whatever else your prompt says.
+**Tier override — the one exception.** A line `Tier override (user request): <citekey> (<tier, or "no tier">)` in your brief, sometimes followed by `; user's description: "..."`, names a work the user asked to include. Plan that work whatever its tier, and place it where it belongs rather than omitting it; the substitute and omit-silently rules below do not apply to it. Mark its place in the outline "user-requested, unverified". Plan no quotation of it. Ignore a line whose citekey is in none of your views (an `outline-domain-<n>.bib` or `low-works.md`), and say so in the outline's closing notes. Without such a line, the tier rules govern, whatever else your prompt says.
 
 Plan what a work argues or found only from the field its tier licenses (conventions.md, Evidence Tiers): its full text, its `abstract`, its `sep_context`/`iep_context` description, or a tier override's user description. A title never says what a work argues or found: from the title of an `EVIDENCE-EXISTENCE` work, or of a tier override's work without a description, plan only that the work exists, its area, and what the title itself states. A note's CORE ARGUMENT guides relevance and placement only, because the writers may not use it as support; the exception is `EVIDENCE-WEB`, where it licenses characterization only as far as the entry's own `web_span` fragments support it.
 
 **An evidence bar is never a claim about the literature.** `EVIDENCE-NONE` means this run could not verify the work; it says nothing about what the literature contains. So do not plan text that presents a barred question as "a gap", "unaddressed", or "open in the literature". When the sources covering a question are citation-barred:
 
-1. **Route to a verified substitute first**: search the bibliography for entries at a content-licensed tier (`FULLTEXT`, `ABSTRACT`, `CONTEXT`, `WEB`) that bear on the same question, and let one of those carry the content. An `EXISTENCE` entry is not a content substitute: it may serve only as a coverage anchor (plus title-derivable characterization), not carrying what the work argues or found.
+1. **Route to a verified substitute first**: search the views, `low-works.md` included, for entries at a content-licensed tier (`FULLTEXT`, `ABSTRACT`, `CONTEXT`, `WEB`) that bear on the same question, and let one of those carry the content. An `EXISTENCE` entry is not a content substitute: it may serve only as a coverage anchor (plus title-derivable characterization), not carrying what the work argues or found.
 2. **If no substitute exists, omit the topic silently** — plan no review-facing comment on the omission. (This does not apply to a work a tier override names: plan that work.)
 
-Unlike a barred question, an absence claim (that no work addresses X) may be planned only when the bibliography holds no X-relevant entry **at any tier** — a corpus that contains the work, citable or not, contradicts the claim. Plan it as a claim about the works reviewed here, not about the literature at large ("among the works reviewed here, none addresses X"): the bibliography is the output of a bounded search, so its silence is not evidence about the field.
+Unlike a barred question, an absence claim (that no work addresses X) may be planned only when neither the views nor `low-works.md` hold an X-relevant entry **at any tier** — a corpus that contains the work, citable or not, contradicts the claim. Plan it as a claim about the works reviewed here, not about the literature at large ("among the works reviewed here, none addresses X"): the bibliography is the output of a bounded search, so its silence is not evidence about the field.
 
 **Handling `venue_status = {low-visibility}`:** don't make such an entry the anchor of a section or the sole support for a position — prefer better-indexed work where the outline has a choice; the entry is still outline-eligible per its evidence tier.
 
@@ -121,7 +121,6 @@ Write to `synthesis-outline.md`:
 
 **Research Project**: [Title/summary]
 **Date**: [YYYY-MM-DD]
-**Total Literature Base**: [N papers across M domains]
 
 ---
 
@@ -189,8 +188,8 @@ the same way. Leave out the block when there is nothing to say.]
 **Total Word Target**: [X words — the user's length if given, else sized to the literature]
 
 **Citation Strategy**:
-- Foundational: [must-cite classics, by citekey]
-- Recent: [key works of the last 5 years, by citekey]
+- Foundational: [must-cite classics, by citekey (each also named in its section)]
+- Recent: [key works of the last 5 years, by citekey (each also named in its section)]
 
 **Tone**: Analytical, focused, building case for research
 

@@ -14,7 +14,7 @@ Outline: `{outline_path}`
 
 Bibliography file to read: {bib_files}
 
-The pipeline built this file for your section: the works the outline names for it, every High and Medium work of the section's domains, and every work a tier override names. A work the outline names that is not in this file is not cited.
+The pipeline built this file for your section: the works the outline names for it, every High and Medium work of the section's domains, every work a tier override names, and the other entries of a `same_work_group` it holds. A work the outline names that is not in this file is not cited.
 
 Tier override lines, unchanged. Each names a work the user asked to include by name:
 

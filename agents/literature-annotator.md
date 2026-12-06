@@ -66,11 +66,12 @@ Write `positions`: the domain's position groups. Each group is an object with:
 - `name`: the position, in a few words ("Competence views").
 - `summary`: one line on what the works of the group hold.
 - `works`: the keys of its member works, each a kept work.
-- `relation` (optional): one line on how the group stands to other groups or how its members differ. Word it as your analysis of the domain ("The works in this group reject the anti-luck condition of [key]."), never as what one named work says about another, and attribute nothing to a web page. Omit `relation` when there is none.
+- `relation` (optional): one line on how the group stands to other groups or how its members differ. Word it as your analysis of how the group stands to other groups or works ("The works in this group oppose [key] on whether competence alone suffices for knowledge."), never as what one named work says about another, and attribute nothing to a web page. Omit `relation` when there is none.
 
 Rules:
 
 - Put only works you keep in a group, each once. Put a work in at most one group, or in none. Leave a work that fits no position ungrouped.
+- Use each name once.
 - Write no catch-all group: never a group named `Other`, `Miscellaneous`, `Various` or `General`.
 - Write `[]` when the domain has no position groups.
 
@@ -108,7 +109,7 @@ The `overview` object holds the domain's notes, exactly these four keys, each a 
 
 Write no `KEY_POSITIONS`: the pipeline writes it from `positions`. Name works in the overview by author and year ("Sosa 2007"), never as `[key]`: the pipeline does not rewrite the overview.
 
-These texts are written into the domain's notes block, so the block's grammar binds them: no line may start with an ALL-CAPS word or phrase and a colon (write sub-labels as bullets: `- For: ...`, never `FOR: ...`), no line may be a run of `=`, and the text contains no `@`. Base the overview on the works you keep.
+These texts are written into the domain's notes block, so the block's grammar binds them: no line may begin, at its first character, with an ALL-CAPS word or phrase and a colon (write sub-labels as bullets: `- For: ...`, never `FOR: ...`), no line may be a run of ten or more `=`, and the text contains no `@`. Base the overview on the works you keep.
 
 ## Text rules for every field
 
@@ -145,7 +146,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
   "positions": [
     {"name": "Competence views", "summary": "Knowledge is success from the agent's competence.",
      "works": ["sosa2007virtue", "greco2010achieving"],
-     "relation": "The works in this group reject the separate anti-luck condition of [pritchard2005epistemic]."}
+     "relation": "The works in this group oppose [pritchard2005epistemic] on whether competence alone suffices for knowledge."}
   ],
   "overview": {
     "DOMAIN_OVERVIEW": "...",
@@ -162,7 +163,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
 
 - [ ] Stage 1: every record of the works file has one decision with a reason; no key twice, no key that is not a record's.
 - [ ] Stage 2: every kept work has an importance and tags; no tag is `High`, `Medium` or `Low`; High goes by the criteria, about 10-20 per domain.
-- [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; no name or summary holds a square bracket; each relation line is your analysis and attributes nothing to a named work or a page.
+- [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; no name is used twice; no name or summary holds a square bracket; each relation line is worded as your analysis, never as what one named work says about another, and attributes nothing to a page.
 - [ ] Stage 4: every comment is one sentence on one line that says what the abstract does not, names other works only as `[key]` of works you keep, holds no other square brackets, and states a relation only when this work's text names the other author; no comment summarises the work.
 - [ ] No kept work has a `note`, `web_span`, `fill`, `relevance` or `position`.
 - [ ] The overview has the four keys, no `KEY_POSITIONS`, names works by author and year (never `[key]`), and no line in it starts with an ALL-CAPS label or holds an `@`.

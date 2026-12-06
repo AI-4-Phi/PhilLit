@@ -436,6 +436,38 @@ def test_the_writer_brief_licenses_the_note_only_at_the_web_tier():
     assert "`note` only for an `EVIDENCE-WEB` work, and only its `CORE ARGUMENT:` part" in brief
 
 
+def test_the_planner_reads_a_low_entry_by_key_and_scopes_its_rules_to_low_works():
+    planner = (REPO_ROOT / "agents" / "synthesis-planner.md").read_text(encoding="utf-8")
+    brief = (REPO_ROOT / "skills" / "literature-review" / "briefs" /
+             "synthesis-planner.md").read_text(encoding="utf-8")
+    for text in (planner, brief):
+        assert "Grep the key in that domain bibliography" in text
+        assert "never Read a whole `literature-domain-<n>.bib`" in text
+    override = planner.split("**Tier override", 1)[1].split("\n\n", 1)[0]
+    substitute = planner.split("**Route to a verified substitute first**", 1)[1].split("\n", 1)[0]
+    absence = planner.split("Unlike a barred question", 1)[1].split("\n\n", 1)[0]
+    for part in (override, substitute, absence):
+        assert "`low-works.md`" in part, part[:60]
+    assert "Total Literature Base" not in planner
+    assert "(each also named in its section)" in planner
+
+
+def test_the_writer_knows_its_file_holds_same_work_group_partners():
+    writer = (REPO_ROOT / "agents" / "synthesis-writer.md").read_text(encoding="utf-8")
+    brief = (REPO_ROOT / "skills" / "literature-review" / "briefs" / "writer.md").read_text(
+        encoding="utf-8")
+    for text in (writer, brief):
+        assert ("every work a tier override names, and the other entries of a "
+                "`same_work_group` it holds") in text
+
+
+def test_the_describer_matches_the_writers_web_rule():
+    for rel in ("agents/literature-describer.md", "skills/literature-review/briefs/describer.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "description alone" not in text and "adds its own part" not in text, rel
+        assert "may add a position or a comment" in text, rel
+
+
 # --- the workflow's agents: frontmatter and the brief/report contract -------------
 
 _INTERNAL = "Internal to the PhilLit review workflow. Not for direct use."
@@ -514,7 +546,7 @@ _DESCRIBER_PROMPT_SHA256 = {
     3: "9d0b40c2ffa8f822baea73b2cd379ce9884b70a57304573e53fcba673248fe89",
     4: "5603f2a4356aa07088cf81082d19356995ec8ee9fddefd16ba96b40a5338206d",
     5: "0462a0d9cf1f0a3492a46fccce6d98bc019eb53839f5c515b28898fabc0f6850",
-    6: "df7df8fdbde4b05e4b25153cb4f03778ffb11637034caef358ecb871b5d18e12",
+    6: "7b678bb09822983eb65bd0a4ca4091393a04e67a6c9fc08210f3aab7348d9964",
 }
 
 
