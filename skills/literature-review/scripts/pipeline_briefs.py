@@ -482,13 +482,18 @@ def outline_blocks(markdown: str) -> list[tuple[str, list[str]]]:
     return blocks
 
 
-def validate_outline(data: object, markdown: str, known_keys: set[str]) -> list[str]:
+def validate_outline(data: object, markdown: str, known_keys: set[str],
+                     domain_bibs: set[str]) -> list[str]:
     """The outline's JSON side file against ``synthesis-outline.md``.
 
     Headings are the full ``## `` lines, compared verbatim and in order. The
     ``Writer Conventions`` and ``Notes for Synthesis Writer`` blocks are not
     sections. Each section's ``works`` is a list of citekeys, each one a key
-    some domain bib holds (``known_keys``).
+    some domain bib holds (``known_keys``), and each ``bib_files`` entry is
+    the name of a domain bib (``domain_bibs``, ``literature-domain-<n>.bib``)
+    exactly: an entry that names none would leave the section's view
+    without a domain. ``bib_files`` may be empty: the section then draws
+    only on the works it names.
     """
     if not isinstance(data, dict) or not isinstance(data.get("sections"), list):
         return ['outline.json must be an object with a "sections" list']
@@ -503,6 +508,11 @@ def validate_outline(data: object, markdown: str, known_keys: set[str]) -> list[
             errors.append(f"sections[{i}].heading must be a non-empty string")
         if _str_list_ok(s.get("bib_files")) is not None:
             errors.append(f"sections[{i}].bib_files must be a list of strings")
+        else:
+            accepted = ", ".join(sorted(domain_bibs)) or "none"
+            errors += [f"sections[{i}].bib_files names {b!r}, which is no domain bibliography: "
+                       f"write each as literature-domain-<n>.bib, one of {accepted}"
+                       for b in s["bib_files"] if b not in domain_bibs]
         works = s.get("works")
         if not isinstance(works, list) or not all(isinstance(k, str) for k in works):
             errors.append(f"sections[{i}].works must be a list of citekeys")

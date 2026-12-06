@@ -354,6 +354,7 @@ def test_planner_reads_the_views_and_names_every_planned_work():
     assert "**Name every work you plan by citekey (REQUIRED).**" in planner
     assert "list it in that section's `works`" in planner
     assert "A section's writer receives exactly" in planner
+    assert "(each written exactly `literature-domain-<n>.bib`, never a view's name)" in planner
     assert "assigns no work to any section" in planner
     assert "Every planned work named by citekey in its section and listed in that section's `works` (REQUIRED)" \
         in planner.split("### Quality Checks", 1)[1]

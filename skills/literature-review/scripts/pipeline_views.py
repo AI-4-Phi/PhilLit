@@ -40,7 +40,13 @@ for _p in (str(_HERE), str(_HOOKS)):
         sys.path.insert(0, _p)
 
 from bib_comments import is_verbatim_block  # noqa: E402
-from stamp_evidence import TIER_RANK, entry_header, parse_entry_fields, split_entries  # noqa: E402
+from stamp_evidence import (  # noqa: E402
+    TIER_RANK,
+    entry_header,
+    importance_token,
+    parse_entry_fields,
+    split_entries,
+)
 
 VIEWS_DIR = "intermediate_files/views"
 LOW_WORKS_REL = f"{VIEWS_DIR}/low-works.md"
@@ -48,9 +54,6 @@ OUTLINE_MD = "synthesis-outline.md"
 IMPORTANCE = ("High", "Medium", "Low")      # research_bib.IMPORTANCE (a test pins the two)
 
 _DOMAIN_BIB_RE = re.compile(r"^literature-domain-(\d+)\.bib$")
-# A section's ``bib_files`` name the domain bibs; a planner view's name is
-# read as its domain's bib.
-_SECTION_BIB_RE = re.compile(r"^(?:literature|outline)-domain-(\d+)\.bib$")
 # A citekey in the outline is a token: no key character next to it.
 _KEY_CHAR = r"[\w\-:]"
 
@@ -68,18 +71,16 @@ def _tokens(fields: dict) -> list[str]:
 
 
 def importance_of(fields: dict) -> str | None:
-    """The entry's importance: the last ``High``/``Medium``/``Low`` token of
-    ``keywords``, matched as a whole comma-separated token; None without one."""
-    level = None
-    for token in _tokens(fields):
-        if token in IMPORTANCE:
-            level = token
-    return level
+    """The entry's importance: ``stamp_evidence.importance_token`` of its
+    ``keywords`` (the first ``High``/``Medium``/``Low`` token, the one the
+    barrier's stamp keeps); None without one."""
+    return importance_token(fields.get("keywords"))
 
 
 def tier_of(fields: dict) -> str | None:
     """The entry's evidence tier: the last known ``EVIDENCE-*`` token of
-    ``keywords``, matched as a whole token; None without one."""
+    ``keywords``, matched as a whole token; None without one. The barrier's
+    stamp leaves at most one."""
     tier = None
     for token in _tokens(fields):
         if token in TIER_RANK:
@@ -183,6 +184,7 @@ def planner_view(workdir: Path) -> dict[str, str]:
     lines = []
     for key, item in low.items():
         shown = research_merge.display_of(item["fields"])
+        shown["title"] = shown["title"].replace("|", "/")   # `|` separates the line's parts
         who = " ".join(x for x in (shown["first_author"], shown["year"]) if x) or "-"
         parts = [key, who, shown["title"] or "-", tier_of(item["fields"]) or "-"]
         parts += [f"Domain {n}: {pos}" for n, pos in item["domains"]]
@@ -204,7 +206,8 @@ def section_works(section: dict, markdown: str, known_keys: set[str]) -> list[st
     from its heading to the next ``## `` heading; the ``Writer Conventions``
     and ``Notes for Synthesis Writer`` blocks belong to no section), in that
     order, each once. The n-th section is the n-th block, when its heading is
-    the section's."""
+    the section's. A key inside fenced code is not matched (accepted: the
+    outline names works in prose)."""
     import pipeline_briefs  # noqa: PLC0415
 
     found = [k for k in section.get("works") or [] if isinstance(k, str)]
@@ -220,10 +223,18 @@ def section_works(section: dict, markdown: str, known_keys: set[str]) -> list[st
     return list(dict.fromkeys(found))
 
 
+def domain_bib_names(workdir: Path) -> set[str]:
+    """The names a section's ``bib_files`` may hold: the domain bibs on disk."""
+    return {name for _n, name in _domain_bibs(workdir)}
+
+
 def _section_domains(section: dict, domains) -> list[int]:
+    """The domains of the section's ``bib_files``, each named exactly
+    ``literature-domain-<n>.bib`` (``pipeline_briefs.validate_outline``
+    refuses any other name before a view is built)."""
     out = []
     for name in section.get("bib_files") or []:
-        m = _SECTION_BIB_RE.match(Path(name).name) if isinstance(name, str) else None
+        m = _DOMAIN_BIB_RE.match(name) if isinstance(name, str) else None
         if m and int(m.group(1)) in domains and int(m.group(1)) not in out:
             out.append(int(m.group(1)))
     return out

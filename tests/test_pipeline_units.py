@@ -246,6 +246,22 @@ def test_an_outline_naming_a_work_no_bib_holds_is_refused(rv):
     assert pl.gather_facts(ctx, state(w)).outline_ok
 
 
+def test_an_outline_naming_a_planner_view_in_bib_files_is_refused(rv):
+    """The harness case: a bib_files entry that names no domain bib is refused
+    with the accepted form, never dropped from the section's view."""
+    w, ws, run, ctx = rv
+    researched(ctx)
+    a = issue(ctx, ["outline"], "Outline")
+    synthesis_planner(w, a["attempts"]["outline"], works={1: [], 2: []})
+    path = w / PIPE / "outline.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["sections"][0]["bib_files"] = ["intermediate_files/views/outline-domain-1.bib"]
+    write_json(path, data)
+    assert not pl.complete_unit(ctx, "outline", a["attempts"]["outline"])
+    assert any("write each as literature-domain-<n>.bib" in why
+               for unit, why in rejections(w) if unit == "outline")
+
+
 def test_the_section_view_is_rewritten_at_every_issue(rv):
     w, ws, run, ctx = rv
     steps = researched(ctx)

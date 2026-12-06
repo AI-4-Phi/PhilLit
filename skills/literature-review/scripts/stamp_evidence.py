@@ -225,6 +225,17 @@ _EVIDENCE_TOKEN_RE = re.compile(r"^EVIDENCE-[A-Za-z0-9_-]+$", re.IGNORECASE)
 _HEADER_RE = re.compile(r"@(\w+)\s*\{([^,\s]+)\s*,")
 
 
+def importance_token(keywords_value: str | None) -> str | None:
+    """The entry's importance: the FIRST ``High``/``Medium``/``Low`` token of a
+    ``keywords`` value (before any cleaning marker), matched as a whole
+    comma-separated token; the one a stamp keeps. None without one."""
+    body = keywords_value or ""
+    m = _MARKER_RE.search(body)
+    if m:
+        body = body[: m.start()]
+    return next((t.strip() for t in body.split(",") if t.strip() in IMPORTANCE_TOKENS), None)
+
+
 def stamp_keywords(keywords_value: str | None, tier: str | None) -> str:
     body = keywords_value or ""
     marker = ""
@@ -238,7 +249,8 @@ def stamp_keywords(keywords_value: str | None, tier: str | None) -> str:
         if t not in IMPORTANCE_TOKENS and t not in DROP_TOKENS
         and not _EVIDENCE_TOKEN_RE.match(t)
     ]
-    importance = [t for t in tokens if t in IMPORTANCE_TOKENS][:1]
+    first = importance_token(keywords_value)
+    importance = [first] if first else []
     parts = topics + importance + ([tier] if tier else [])
     if marker:
         parts.append(marker)

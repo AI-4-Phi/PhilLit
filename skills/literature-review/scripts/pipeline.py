@@ -1267,7 +1267,7 @@ def _semantic_errors(ctx, unit: str, spec: UnitSpec, n, data: dict, result: dict
             return [f"{OUTLINE_MD} is missing"]
         result["keys_digest"] = keys_digest(ctx)
         return briefs.validate_outline(_read_json(briefs.outline_json_path(ctx.store)), md,
-                                       views.known_keys(w))
+                                       views.known_keys(w), views.domain_bib_names(w))
     if spec.role == "finder":
         return _finder_errors(ctx, n, data, result)
     if spec.role == "annotator":

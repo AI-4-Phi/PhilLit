@@ -269,9 +269,17 @@ def test_the_importance_levels_are_research_bibs():
     assert pv.IMPORTANCE == rb.IMPORTANCE
 
 
-def test_a_planner_view_name_in_bib_files_reads_as_its_domain(w):
-    _outline(w)
-    sec = {"n": 1, "heading": "## Introduction",
-           "bib_files": ["intermediate_files/views/outline-domain-2.bib", "../../etc.bib"],
-           "works": []}
-    assert keys_of(pv.section_view(w, sec, set()))[:1] == ["nagel1979luck"]
+def test_the_first_importance_token_counts_as_the_barrier_keeps_it():
+    from stamp_evidence import stamp_keywords  # noqa: PLC0415
+    value = "luck, Medium, High"
+    assert pv.importance_of({"keywords": value}) == "Medium"
+    assert stamp_keywords(value, "EVIDENCE-WEB") == "luck, Medium, EVIDENCE-WEB"
+
+
+def test_a_bar_in_a_title_does_not_split_a_low_line(tmp_path):
+    (tmp_path / "literature-domain-1.bib").write_text(
+        bib(block("1. A", []), entry("a2000x", "A, B", "2000", "Either | Or", "Low")),
+        encoding="utf-8")
+    low = pv.planner_view(tmp_path)["intermediate_files/views/low-works.md"]
+    line = next(x for x in low.splitlines() if x.startswith("- a2000x"))
+    assert line.count(" | ") == 5 and "Either / Or" in line
