@@ -90,19 +90,6 @@ author = {Smith, John and Jones, Mary and Brown, David}
 **@misc**: author, title, year, howpublished OR url
 - Use for papers with no venue info, web sources, preprints
 
-**@misc (arXiv preprint)** — template:
-```bibtex
-@misc{authorYYYYkeyword,
-  author = {Last, First},
-  title = {Title of Paper},
-  year = {YYYY},
-  howpublished = {arXiv:XXXX.XXXXX},
-  note = {arXiv:XXXX.XXXXX. POSITION: ... COMMENT: ...},
-  keywords = {topic-tag, preprint, Medium}
-}
-```
-Combine the arXiv ID and the note in a **single `note` field**. Do NOT use separate `note` fields for the ID and the annotation.
-
 ### The `note` field's layout
 
 Code writes the note's labels and joins its parts; agent text reaches it only as the parts below, and a part that holds `CORE ARGUMENT:`, `POSITION:`, `COMMENT:`, `RELEVANCE:` or `Domain <n> (` is refused. The parts:
@@ -255,10 +242,7 @@ If no venue information is available from any source, use `@misc` entry type ins
 
 Format: `topic-tag, position-tag, Importance-level`
 
-Importance levels:
-- `High` — Core paper, must cite
-- `Medium` — Important context
-- `Low` — Peripheral but relevant
+The importance level is the citing priority; see Importance (`High`, `Medium`, `Low`) above.
 
 Example: `keywords = {compatibilism, free-will, High}`
 

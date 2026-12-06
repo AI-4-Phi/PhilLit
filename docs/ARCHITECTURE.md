@@ -150,11 +150,11 @@ Each invocation:
 - Writes one complete section
 - Independent markdown file
 
-Views (`pipeline_views.py`, built by code from the domain bibs when a unit is issued, copying entry text byte for byte):
+Views (`pipeline_views.py`, built by code when a unit is issued from the domain bibs of the plan's domains, never from a file found by its name; entry text is copied byte for byte):
 - The planner reads `outline-domain-<n>.bib` per domain (the domain's `@comment` blocks and every entry not rated `Low`) and `low-works.md` (one line per `Low` work: key, first author and year, title, tier, its position in each keeping domain, and the domain bib that holds its full entry). It reads a Low work's full entry in that domain bib before it plans the work.
-- The planner's side file `outline.json` lists each section's `bib_files` (domain bib names) and `works` (the citekeys the section plans to discuss); the pipeline refuses a `works` key no domain bib holds and a `bib_files` name that is no domain bib.
-- A writer's file `section-<n>.bib` holds the verbatim blocks of the section's `bib_files`, their entries not rated `Low`, every work the section names (in `works` or by citekey in its part of the outline) or a tier override names, from any domain bib, and the other members of a `same_work_group` of an included entry. A `Low` work that no section names reaches no writer (`known-limitations.md`).
-- The views are not attested state: a unit's reissue rebuilds them from today's bibs, and an accepted outline or section goes stale through `keys_digest`.
+- The planner's side file `outline.json` lists each section's `bib_files` (domain bib names) and `works` (the citekeys the section plans to discuss); the pipeline refuses a `bib_files` name that is no domain bib of the plan, and drops a `works` key no domain bib holds (the outline record lists it, and the run summary reports it).
+- A writer's file `section-<n>.bib` holds the verbatim blocks of the section's `bib_files`, their entries not rated `Low`, every work the section names (in `works` or by citekey in its part of the outline) or a tier override names, from any domain bib, and the other members of a `same_work_group` of an included entry. Its KEY_POSITIONS lines list only the keys the file holds, and a relation line naming another is left out. A `Low` work that no section names reaches no writer (`known-limitations.md`).
+- The views are not attested state: a unit's reissue rebuilds them from today's bibs, and an accepted outline or section goes stale through `keys_digest`. `block_ledger_write.py` denies a file-tool write to them.
 
 Pipeline:
 - A section counts as done when its file has the outline's heading and its report file is valid; a writer whose source check did not run is re-run once, and blocks the review if it still did not

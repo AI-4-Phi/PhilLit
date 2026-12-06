@@ -37,7 +37,7 @@ Edge cases the pipeline accepts and will not fix: each is rare, or loses a DOI, 
 
 ## Writers' files
 
-- **A Low work no section names reaches no writer.** A section writer receives the works its section names, the High and Medium works of its domains and the user-named works. A work rated Low that no section names is in no writer's file, so a review can leave out a work it should discuss. The synthesis planner sees every Low work as one line and can name one. Card PL-99 ("Monitor whether cutting Low works from writers' files leaves out works a review should discuss") tracks whether this costs a review a work.
+- **A Low work no section names reaches no writer.** A section writer receives the works its section names, the High and Medium works of its domains, the user-named works, and the other entries of a `same_work_group` of any work it receives. A work rated Low that none of these brings in is in no writer's file, so a review can leave out a work it should discuss. The synthesis planner sees every Low work as one line and can name one. Card PL-99 ("Monitor whether cutting Low works from writers' files leaves out works a review should discuss") tracks whether this costs a review a work.
 
 ## Time
 
