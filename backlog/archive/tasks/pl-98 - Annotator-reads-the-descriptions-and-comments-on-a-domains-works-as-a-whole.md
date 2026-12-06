@@ -1,9 +1,10 @@
 ---
 id: PL-98
 title: Annotator reads the descriptions and comments on a domain's works as a whole
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-05T20:18:13Z'
+updated_date: '2026-12-06T20:03:33Z'
 labels:
   - agents
   - notes
