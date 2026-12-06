@@ -44,6 +44,7 @@ Every record in the works file gets exactly one decision, with a non-empty `reas
 
 - **Keep** a work that bears on the domain's focus or key questions.
 - **Drop** a work that is off the domain's focus, a duplicate of another record in substance (say which), or one whose metadata you doubt ("wrong edition", "this is the book review, not the book", "title and abstract describe different works"). A doubt about metadata is always a drop with that reason: the pipeline cannot settle it later, and nothing doubtful is kept on a flag.
+- Never drop a work because it fits another domain better: you cannot see whether that domain holds it. If it bears on the research idea, keep it here, with the importance it has for this domain.
 - A drop needs only `key`, `decision` and `reason`.
 
 ## Stage 2: Importance (REQUIRED)
@@ -54,7 +55,7 @@ Give every kept work an `importance`: `High`, `Medium` or `Low`. It is the prior
 - **Medium, cite where a section needs it.** It develops, applies, tests or answers a High work, or is a recent work that moves the debate.
 - **Low, bibliography only.** It bears on the domain but adds no position or evidence a High or Medium work does not carry.
 - Guide: 10-20 High works per domain, before the citation-count criterion adds its own.
-- High is a priority, not a mandate: the synthesis planner plans from the High works first and may leave one out.
+- High is a priority, not a mandate: the synthesis planner prefers a position's High works and may leave one out.
 - The evidence tier is not a criterion.
 
 You do not see citation counts: the pipeline applies that criterion itself and raises a highly cited work to High. Rate every work on the other criteria.
@@ -168,7 +169,7 @@ Write it with the Write tool to the path the brief names (fix a mistake in it la
 
 ## Before you write the report — checklist
 
-- [ ] Stage 1: every record of the works file has one decision with a reason; no key twice, no key that is not a record's.
+- [ ] Stage 1: every record of the works file has one decision with a reason; no key twice, no key that is not a record's; no work dropped because it fits another domain.
 - [ ] Stage 2: every kept work has an importance and tags; no tag is `High`, `Medium` or `Low`; High goes by the criteria, about 10-20 per domain.
 - [ ] Stage 3: `positions` is written (`[]` if none); every member is a kept work in at most one group; no catch-all group; no name is used twice; no name or summary holds a square bracket; no name contains `: <n> works - `; each relation line is worded as your analysis, never as what one named work says about another, and attributes nothing to a page.
 - [ ] Stage 4: every comment is one sentence on one line that says what the abstract does not, names other works only as `[key]` of works you keep, holds no other square brackets, and states a relation only when this work's text names the other author; no comment summarises the work; a work without an abstract or usable text has no comment and is in a position only when its title or venue alone places it.

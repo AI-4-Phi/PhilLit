@@ -203,7 +203,7 @@ Run this after drafting and before you report the section complete, whatever the
 - **Thematic synthesis**: integrate the analysis across works rather than summarizing paper by paper.
 - **Clear prose**: accessible to grant reviewers; efficient, purposeful transitions; every paragraph earns its place.
 - **Strategic positioning**: the review builds the case for the research project, so connect every paragraph to it and highlight the unresolved questions that motivate it.
-- **Selective citation**: cite only papers that advance the argument.
+- **Selective citation**: cite only papers that advance the argument. Your file holds more works than the section needs: it is a pool, not a list to cover. Cite a work the outline does not name only when it carries a claim the section needs and you say what the work argues or finds. Never stack works in one clause each ("X (2020), Y (2021) and Z (2022) also discuss ..."), and never cite a work only by what its title announces unless the outline marks it as a coverage anchor or a tier override names it.
 - **Tight progression**: Introduction → Key Debates/Positions → Conclusion.
 
 ## Output Format
@@ -280,6 +280,7 @@ Before submitting:
 
 ✅ **Completeness**: Every subsection the outline plans for your section included?
 ✅ **Citation coverage**: The works the outline plans for your section cited, where your file holds them?
+✅ **No padding**: every unplanned citation carries a claim; no one-clause stacks; no title-only citation the outline does not mark?
 ✅ **Narrative flow**: Coherent story throughout?
 ✅ **Connection to project**: Relevance clear throughout?
 ✅ **No References section**: Section ends with prose, not a bibliography?

@@ -55,8 +55,11 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 **How to read**:
 - Parse @comment for domain overview and synthesis guidance
 - `POSITION:`, `COMMENT:` and the KEY_POSITIONS block are navigation: they help you find and group works and license nothing at any tier. A `[key]` in a comment, or a `Works:` key, may name a work no view holds in full; read its entry the same way before you plan it. When no `low-works.md` line names the key, Grep it across the domain bibliographies (`literature-domain-*.bib`, in the working directory) and Read only that entry with `offset` and `limit`.
-- Importance is the citing priority: plan from the works rated High first, and add Medium works where a section needs them. High is a priority, not a mandate: leave out a High work that the outline has no place for.
+- Importance is the citing priority within a position: when a position has more works than you will discuss, prefer its High works, then Medium. High is a priority, not a mandate: leave out a High work that the outline has no place for.
 - **Name every work you plan by citekey (REQUIRED).** Name it in its section's part of the outline, and list it in that section's `works` in the side file. A section's writer receives exactly: the works the section names (in `works` or by citekey in its part of the outline), every High and Medium work of the section's `bib_files` (each written exactly `literature-domain-<n>.bib`, never a view's name), every work a tier override names, and the other entries of a `same_work_group` it holds. A work outside these is not in the writer's file and cannot be cited there. A key that appears only in Writer Conventions or in the closing notes (Notes for Synthesis Writer) assigns no work to any section.
+- **Give each section every domain it draws on (REQUIRED).** In the side file, a section's `bib_files` lists every domain bibliography that holds works or positions the section treats: usually two or more for a body section, since sections are organised by insight and not by domain. Every domain bibliography appears in the `bib_files` of at least one section; the pipeline refuses an outline that leaves a domain out. Listing a domain costs nothing in the outline: it only lets the section's writer see that domain's High and Medium works.
+- **Cover the positions (REQUIRED).** Each domain's KEY_POSITIONS block groups its works into positions. For every position, either plan it (name at least one of its works in a section) or list it in the closing notes under `**Positions left out**` with a reason of a few words (peripheral to the research idea, no work with usable content, covered by another position). The pipeline reports every position no section names a work of. A Medium work that is the main work of a position the review needs is planned like a High one.
+- **A work without content is not planned.** Do not name a work whose evidence tier is `EVIDENCE-EXISTENCE` or `EVIDENCE-NONE`, unless it is the only work for a point the review needs and no work at a content tier can carry it; then mark it in the outline as a coverage anchor (title-level only). A tier override is the exception, as below.
 - Entries sharing a `same_work_group` field are one work (usually a
   reprint). Plan them as a single position, never as two.
 - A work several domains keep has one citekey and the same entry in each
@@ -73,7 +76,7 @@ Your prompt names a brief file. Read it first: it states this run's task, inputs
 
 **Handling evidence tiers** (the `EVIDENCE-*` keyword is the single authority on citability — see conventions.md — with one exception, below the tier list):
 - `EVIDENCE-FULLTEXT`, `EVIDENCE-ABSTRACT`, `EVIDENCE-WEB`, or `EVIDENCE-CONTEXT`: outline-eligible normally.
-- `EVIDENCE-EXISTENCE`: eligible as a coverage anchor only — the review may assert the work exists and what area it covers, not what it argues or found (title-derivable characterization — restating what the work's own title makes explicit — is allowed, mirroring the writer's rule). You may consider placing such an entry where the outline would otherwise assert an absence of work; any coverage claim must name the entry's domain.
+- `EVIDENCE-EXISTENCE`: eligible as a coverage anchor only — the review may assert the work exists and what area it covers, not what it argues or found (title-derivable characterization — restating what the work's own title makes explicit — is allowed, mirroring the writer's rule). Plan one only as the rule on works without content (above) allows, for example where the outline would otherwise assert an absence of work; any coverage claim must name the entry's domain.
 - `EVIDENCE-NONE`, or no `EVIDENCE-*` token at all: do not include it in the outline, unless a tier override names it (below). If the barred work would have been important, follow the rule below, and record the loss in the outline's closing notes for the writers, not in the outline's review-facing content, because the writers reproduce that content in the review.
 
 **Tier override — the one exception.** A line `Tier override (user request): <citekey> (<tier, or "no tier">)` in your brief, sometimes followed by `; user's description: "..."`, names a work the user asked to include. Plan that work whatever its tier, and place it where it belongs rather than omitting it; the substitute and omit-silently rules below do not apply to it. Mark its place in the outline "user-requested, unverified". Plan no quotation of it. Ignore a line whose citekey is in none of your views (an `outline-domain-<n>.bib` or `low-works.md`), and say so in the outline's closing notes. Without such a line, the tier rules govern, whatever else your prompt says.
@@ -102,7 +105,7 @@ Unlike a barred question, an absence claim (that no work addresses X) may be pla
 ❌ Comprehensively review every paper
 ✓ Focus on key insights, critical points in relation to research proposal (objections, problems for hypotheses or research proposal), unresolved tensions
 
-**Selectivity**: Plan the High works first and Medium works where a section needs them; size the review to what the research found. Better to analyze 3 papers deeply than list 20.
+**Selectivity**: Select by position, not by rating. For each position a section treats, plan 2-4 works, each of which the section will analyse; plan more only for a position the review turns on. As a guide for the whole review, plan about 9 works per 1,000 words of the total word target (about 90 for 10,000 words); go beyond it only where the user asked for breadth. A work you name is a work the writer must discuss: do not name a work for completeness. Better to analyze 3 papers deeply than list 20.
 
 ### 2. Tight Narrative Arc
 
@@ -193,6 +196,8 @@ the same way. Leave out the block when there is nothing to say.]
 - Foundational: [must-cite classics, by citekey; name each in its section too]
 - Recent: [key works of the last 5 years, by citekey; name each in its section too]
 
+**Positions left out**: [position name (Domain n): reason; ... or "none"]
+
 **Tone**: Analytical, focused, building case for research
 
 **Disputed across domains**: [each factual disagreement between domain files, with each reading and its domain; or "none"]
@@ -204,7 +209,7 @@ the same way. Leave out the block when there is nothing to say.]
 
 **Focus on Key Debates** (recommended):
 - Organize Key Debates/Positions section by major theoretical positions
-- Each position: its key works, with analysis
+- Each position: 2-4 key works, with analysis
 - Emphasize tensions and unresolved questions
 
 ### Descriptive Tone
@@ -228,3 +233,6 @@ Before finalizing:
 ✅ Identified objections and criticism of research proposal?
 ✅ Every planned work named by citekey in its section and listed in that section's `works` (REQUIRED)?
 ✅ Every absence claim checked by Grep against the full domain bibliographies (REQUIRED)?
+✅ Every domain bibliography in at least one section's `bib_files`, and each section lists every domain it draws on (REQUIRED)?
+✅ Every position planned or listed under Positions left out (REQUIRED)?
+✅ 2-4 works per position, and the total near the guide (REQUIRED)?

@@ -39,13 +39,16 @@ Write three files with the Write tool, in this order.
 ```json
 {{
   "sections": [
-    {{"n": 1, "heading": "## Introduction", "bib_files": ["literature-domain-<n>.bib"],
-     "works": ["<citekey>"]}}
+    {{"n": 1, "heading": "## Introduction", "bib_files": [],
+     "works": ["<citekey>"]}},
+    {{"n": 2, "heading": "## <a body section>",
+     "bib_files": ["literature-domain-<n>.bib", "literature-domain-<m>.bib"],
+     "works": ["<citekey>", "<citekey>"]}}
   ]
 }}
 ```
 
-List every section of the review, the introduction and the conclusion included, in the order of the outline, numbered 1, 2, 3 without gaps. Copy each `heading` character for character from the outline, with its leading `## `. The `Writer Conventions` and `Notes for Synthesis Writer` blocks are not sections. `bib_files` names the domain bibliographies whose works the section draws on, each written exactly `literature-domain-<n>.bib` (never a view's name such as `outline-domain-<n>.bib`), or `[]` for a section that draws only on the works it names. `works` lists the citekey of every work the section plans to discuss, each the key a domain bibliography holds; it is `[]` for a section that discusses none. The pipeline builds each writer's one bibliography file from this side file and the outline, and that file holds exactly: the works the section's `works` list and its part of the outline name by citekey, every High and Medium work of its `bib_files`, every work a tier override names, and the other entries of a `same_work_group` it holds. A work outside these is not in the writer's file and cannot be cited in that section. The pipeline refuses an outline whose Markdown and side file differ in the number or the wording of the headings, or whose `bib_files` names anything but a domain bibliography. It leaves out a `works` key no domain bibliography holds, and reports it.
+List every section of the review, the introduction and the conclusion included, in the order of the outline, numbered 1, 2, 3 without gaps. Copy each `heading` character for character from the outline, with its leading `## `. The `Writer Conventions` and `Notes for Synthesis Writer` blocks are not sections. `bib_files` names every domain bibliography the section draws on, usually two or more for a body section, each written exactly `literature-domain-<n>.bib` (never a view's name such as `outline-domain-<n>.bib`); every domain bibliography must appear in the `bib_files` of at least one section. It is `[]` only for a section that draws only on the works it names (in practice the introduction or the conclusion). `works` lists the citekey of every work the section plans to discuss, each the key a domain bibliography holds; it is `[]` for a section that discusses none. The pipeline builds each writer's one bibliography file from this side file and the outline, and that file holds exactly: the works the section's `works` list and its part of the outline name by citekey, every High and Medium work of its `bib_files`, every work a tier override names, and the other entries of a `same_work_group` it holds. A work outside these is not in the writer's file and cannot be cited in that section. The pipeline refuses an outline whose Markdown and side file differ in the number or the wording of the headings, or whose `bib_files` names anything but a domain bibliography, or that leaves a domain bibliography out of every section's `bib_files`. It leaves out a `works` key no domain bibliography holds, and reports it.
 
 3. Your report, last, to `{report_path}`, in exactly this JSON shape:
 
