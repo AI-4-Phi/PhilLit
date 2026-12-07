@@ -22,9 +22,9 @@ _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
 from bib_validator import LATEX_ESCAPES  # noqa: E402
 from bib_identity import (  # noqa: E402
-    ascii_variants, contract_fold, doi_sets_conflict, fallback_key,
-    is_preprint_doi, normalize_doi, same_work_key, same_work_year, title_key,
-    translit_fold,
+    ascii_variants, contract_fold, dois_name_two_works, fallback_key,
+    is_preprint_doi, normalize_doi, same_work_key, same_work_year,
+    surname_roster, title_key, translit_fold,
 )
 from cleaning_marker import has_marker, marker_removed_fields  # noqa: E402
 
@@ -481,6 +481,24 @@ def _two_works(a, b) -> bool:
     return doi_names_two_works(ta, sa, tb, sb)
 
 
+# What one version of a work may give another (dedupe_bib's rule, PL-102).
+_VERSION_FREE_FIELDS = ("abstract", "sep_context", "iep_context")
+
+
+def _roster(entry) -> tuple[str, ...]:
+    """`bib_identity.surname_roster` of one pybtex entry."""
+    def names(role):
+        return " and ".join(str(p) for p in entry.persons.get(role, []))
+    return surname_roster(names("author"), names("editor"))
+
+
+def _verified_fulltext(entry) -> bool:
+    """The barrier stamped this copy EVIDENCE-FULLTEXT and it names its text
+    (dedupe_bib._has_verified_fulltext, on a pybtex entry)."""
+    tokens = {t.strip() for t in (entry.fields.get("keywords", "") or "").split(",")}
+    return "EVIDENCE-FULLTEXT" in tokens and bool((entry.fields.get("fulltext_file") or "").strip())
+
+
 def _doi_kind(entry) -> str | None:
     """"preprint" (an arXiv or SSRN DOI), "published" (any other DOI) or
     None: a preprint loses to its published version (dedupe_bib's rule)."""
@@ -521,15 +539,16 @@ def _apply_cleaner_verdicts(winner, loser) -> None:
         winner.fields["keywords"] = (kw + ", " + marker) if kw else marker
 
 
-def _union_substantive_fields(winner, loser) -> None:
+def _union_substantive_fields(winner, loser, fields=None) -> None:
     """Union the loser's substantive fields into the winner.
 
-    Copies every field in _SUBSTANTIVE_FIELDS that the loser has and the winner
-    lacks (or has empty). Operates on raw field values so the merged entry
-    re-serializes cleanly.
+    Copies every field in `fields` (default _SUBSTANTIVE_FIELDS) that the
+    loser has and the winner lacks (or has empty); a preprint and its
+    published version share only _VERSION_FREE_FIELDS, as in dedupe_bib.
+    Operates on raw field values so the merged entry re-serializes cleanly.
     """
     blocked = _entry_removed_fields(winner) | _entry_removed_fields(loser)
-    for f in _SUBSTANTIVE_FIELDS:
+    for f in (_SUBSTANTIVE_FIELDS if fields is None else fields):
         if f in blocked:
             continue
         if not _get_field(winner, f) and _get_field(loser, f):
@@ -2078,13 +2097,14 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
 
     Returns list of (key, entry) tuples for cited entries, deduplicated by DOI
     and, as a fallback, by (normalized title, year, first-author surname).
-    Winner of a duplicate pair is the published version when the other is
-    its preprint (an arXiv or SSRN DOI), else the entry with more populated
+    Winner of a duplicate pair is the copy with a verified full text when only
+    one has it, then the published version when the other is its preprint
+    (`bib_identity.is_preprint_doi`), else the entry with more populated
     substantive fields (tie-break: lexicographically-first citation key); the
     survivor additionally UNIONs in any substantive field only the loser had.
     DOI identity is tracked per dedup GROUP: a fallback-key merge is refused when
-    the two groups' DOI sets name two works (`doi_sets_conflict`: a preprint
-    and its published version are one work).
+    the two groups' DOI sets name two works (`dois_name_two_works`: a preprint
+    and its published version, with one roster of surnames, are one work).
 
     A `## References` section already in the file is NOT prose and is stripped
     before any matching (_strip_references_section) - see that function for the
@@ -2153,8 +2173,9 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
         elif fkey is not None and fkey in seen_titles:
             candidate = seen_titles[fkey]
             cand_dois = group_dois.get(candidate, set())
-            # DOI sets that name two works (doi_sets_conflict): keep both.
-            if not doi_sets_conflict(new_dois, cand_dois):
+            # DOI sets that name two works (dois_name_two_works): keep both.
+            if not dois_name_two_works(new_dois, _roster(entry), cand_dois,
+                                       _roster(cited[candidate])):
                 existing_key = candidate
 
         if existing_key is not None:
@@ -2163,15 +2184,22 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
             new_score = _substantive_field_count(entry)
             old_score = _substantive_field_count(existing_entry)
             kinds = (_doi_kind(entry), _doi_kind(existing_entry))
-            if set(kinds) == {"preprint", "published"}:
+            version_pair = set(kinds) == {"preprint", "published"}
+            fulltext = (_verified_fulltext(entry), _verified_fulltext(existing_entry))
+            if fulltext[0] != fulltext[1]:
+                # A verified full text is bound to its copy's identity
+                # (dedupe_bib.merge_entries, rule 0).
+                new_wins = fulltext[0]
+            elif version_pair:
                 # The published version is the one listed (PL-102).
                 new_wins = kinds[0] == "published"
             else:
                 new_wins = new_score > old_score or (new_score == old_score and key < existing_key)
+            union_fields = _VERSION_FREE_FIELDS if version_pair else _SUBSTANTIVE_FIELDS
             if new_wins:
                 # New entry wins the pair; union the loser's substantive fields in.
                 _apply_cleaner_verdicts(entry, existing_entry)
-                _union_substantive_fields(entry, existing_entry)
+                _union_substantive_fields(entry, existing_entry, union_fields)
                 _carry_year_suffix(entry, key, existing_entry, existing_key)
                 del cited[existing_key]
                 cited[key] = entry
@@ -2187,7 +2215,7 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
             else:
                 # Existing entry wins; union the loser's (new) substantive fields in.
                 _apply_cleaner_verdicts(existing_entry, entry)
-                _union_substantive_fields(existing_entry, entry)
+                _union_substantive_fields(existing_entry, entry, union_fields)
                 _carry_year_suffix(existing_entry, existing_key, entry, key)
                 group_dois[existing_key] = merged_dois
                 if norm_doi:
@@ -2321,7 +2349,7 @@ def _resolved_matches(prose: str, bib_data) -> tuple[dict, list[dict], list[dict
     resolution find_cited_entries and collision_dropped_keys share."""
     title_mentioned = _title_mentions(prose, bib_data)
     matched = _collect_matches(prose, bib_data)
-    return title_mentioned, matched, _resolve_collisions(
+    return title_mentioned, list(matched), _resolve_collisions(
         matched, prose, frozenset(title_mentioned))
 
 
@@ -2332,8 +2360,9 @@ def collision_dropped_keys(review_text: str, bib_data) -> set[str]:
     (2021)" against green2021reply and green2021algorithmic). check_evidence
     skips its per-work lines for these keys, so both scripts name one work
     for one citation (PL-104). Prints only to stderr, as the resolver does."""
-    _titles, matched, kept = _resolved_matches(_strip_references_section(review_text), bib_data)
-    return {r["key"] for r in matched} - {r["key"] for r in kept}
+    titles, matched, kept = _resolved_matches(_strip_references_section(review_text), bib_data)
+    # find_cited_entries adds title-mentioned entries back after resolution.
+    return {r["key"] for r in matched} - {r["key"] for r in kept} - set(titles)
 
 
 def generate_references(entries: list[tuple[str, object]]) -> str:

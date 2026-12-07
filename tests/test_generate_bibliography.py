@@ -3036,7 +3036,39 @@ class TestTitleMentionWiring:
                 authors=["Kay, Jackie"], year="2024",
                 title="Epistemic Injustice in Generative AI",
                 doi="10.1609/aies.v7i1.31671")))
-        assert [k for k, _ in find_cited_entries(prose, bib)] == ["kay2024pub"]
+        cited = find_cited_entries(prose, bib)
+        assert [k for k, _ in cited] == ["kay2024pub"]
+        fields = cited[0][1].fields   # the rendered entry: no preprint venue or pages
+        assert not fields.get("journal") and not fields.get("pages") and not fields.get("volume")
+
+    def test_a_preprint_with_a_verified_full_text_is_the_one_listed(self):
+        prose = ("Kay (2024) argue the point, and *Epistemic Injustice in "
+                 "Generative AI* sets the frame for what follows.\n")
+        bib = _make_bib(
+            ("kay2024pre", _make_entry(
+                authors=["Kay, Jackie"], year="2024",
+                title="Epistemic Injustice in Generative AI",
+                doi="10.48550/arxiv.2408.11441", keywords="High, EVIDENCE-FULLTEXT",
+                fulltext_file="fulltext/kay.pdf")),
+            ("kay2024pub", _make_entry(
+                authors=["Kay, Jackie"], year="2024",
+                title="Epistemic Injustice in Generative AI",
+                doi="10.1609/aies.v7i1.31671")))
+        assert [k for k, _ in find_cited_entries(prose, bib)] == ["kay2024pre"]
+
+    def test_a_version_pair_with_other_coauthors_stays_two_references(self):
+        prose = ("Kay (2024) argue the point, and *Epistemic Injustice in "
+                 "Generative AI* sets the frame for what follows.\n")
+        bib = _make_bib(
+            ("kay2024pre", _make_entry(
+                authors=["Kay, Jackie", "Patel, Priya"], year="2024",
+                title="Epistemic Injustice in Generative AI",
+                doi="10.48550/arxiv.2408.11441")),
+            ("kay2024pub", _make_entry(
+                authors=["Kay, Jackie", "Kasirzadeh, Atoosa"], year="2024",
+                title="Epistemic Injustice in Generative AI",
+                doi="10.1609/aies.v7i1.31671")))
+        assert len(find_cited_entries(prose, bib)) == 2
 
     def test_author_year_cited_and_title_mentioned_not_double_added(self):
         """An entry cited author-year AND title-mentioned appears once:

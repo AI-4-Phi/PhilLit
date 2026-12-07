@@ -28,9 +28,9 @@ from pybtex.database import parse_string
 # Import identity/matching helpers from bib_identity (single source of truth)
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
-from bib_identity import (doi_sets_conflict, fallback_key, is_preprint_doi,  # noqa: E402,F401
-                          normalize_doi, same_work_year, title_key,
-                          titles_differ_by_subtitle)
+from bib_identity import (dois_name_two_works, fallback_key,  # noqa: E402,F401
+                          is_preprint_doi, normalize_doi, same_work_year,
+                          surname_roster, title_key, titles_differ_by_subtitle)
 from bib_comments import is_verbatim_block  # noqa: E402
 from cleaning_marker import has_marker, marker_removed_fields  # noqa: E402
 
@@ -240,8 +240,8 @@ def _rated(entry: str) -> bool:
     """Does the entry carry an importance rating? parse_importance reads a
     missing one as Low, which is right for merge priority but not for a
     report (PL-105)."""
-    keywords = _extract_keywords_value(entry)
-    return any(level in keywords for level in ("High", "Medium", "Low"))
+    tokens = {t.strip() for t in _extract_keywords_value(entry).split(",")}
+    return bool(tokens & {"High", "Medium", "Low"})
 
 
 def upgrade_importance(entry: str, new_importance: str) -> str:
@@ -517,6 +517,17 @@ _SUBSTANTIVE_FIELDS = (
 )
 
 
+# What one version of a work may give another: never its venue, numbers,
+# pages, DOI or URL (PL-102).
+_VERSION_FREE_FIELDS = ("abstract", "sep_context", "iep_context")
+
+
+def _roster(entry_text: str) -> tuple[str, ...]:
+    """`bib_identity.surname_roster` of one raw entry."""
+    author, editor = _field(entry_text, "author"), _field(entry_text, "editor")
+    return surname_roster(author.value if author else "", editor.value if editor else "")
+
+
 def _absorb(merged_from: dict, survivor_id: tuple, loser_id: tuple) -> None:
     """Transfer the loser's accumulated contributors to the survivor,
     transitively: everything the loser had absorbed now belongs to the
@@ -762,9 +773,13 @@ def _insert_field_text(entry_text: str, field: str, value: str) -> str:
     return entry_text
 
 
-def _union_substantive_fields_text(winner_text: str, loser_text: str) -> str:
+def _union_substantive_fields_text(winner_text: str, loser_text: str,
+                                   fields=None) -> str:
     """Union the loser's substantive fields into the winner's text: insert
-    every field in _SUBSTANTIVE_FIELDS the loser has and the winner lacks.
+    every field in `fields` (default _SUBSTANTIVE_FIELDS) the loser has and
+    the winner lacks. A preprint and its published version share only
+    _VERSION_FREE_FIELDS: the preprint's venue, pages or URL would make a
+    hybrid citation (PL-102).
     Field extraction uses pybtex so quoted/nested-brace values are
     handled."""
     winner_fields = _entry_fields(winner_text)
@@ -772,7 +787,7 @@ def _union_substantive_fields_text(winner_text: str, loser_text: str) -> str:
     blocked = set(marker_removed_fields(_extract_keywords_value(winner_text))) \
         | set(marker_removed_fields(_extract_keywords_value(loser_text)))
     out = winner_text
-    for f in _SUBSTANTIVE_FIELDS:
+    for f in (_SUBSTANTIVE_FIELDS if fields is None else fields):
         if f in blocked:
             continue
         w = (winner_fields.get(f) or "").strip()
@@ -797,7 +812,9 @@ def _join(seen: dict[str, str], existing_key: str, key: str, pass_: str, why: st
     one merge step."""
     merged, reason, winner = merge_entries(seen[existing_key], seen[key], err=err)
     survivor, loser = (key, existing_key) if winner == 2 else (existing_key, key)
-    merged = _union_substantive_fields_text(merged, seen[loser])
+    version_pair = {_doi_kind(seen[survivor]), _doi_kind(seen[loser])} == {"preprint", "published"}
+    merged = _union_substantive_fields_text(
+        merged, seen[loser], _VERSION_FREE_FIELDS if version_pair else _SUBSTANTIVE_FIELDS)
     out(f"  [DEDUPE-{pass_.upper()}] '{key}' and '{existing_key}' {why} - "
         f"keeping '{survivor}' ({reason})")
     del seen[loser]
@@ -958,8 +975,11 @@ def dedupe_by_title_key(
     substantive field the loser had and it lacked (merge_entries alone is
     winner-take-all). DOI identity is tracked per GROUP:
     a merge is refused when the two groups' DOI sets name two works
-    (`bib_identity.doi_sets_conflict`): a preprint and its published
-    version, one DOI of each kind, join (PL-102).
+    (`bib_identity.dois_name_two_works`): a preprint and its published
+    version, one DOI of each kind and one roster of surnames, join (PL-102).
+    ACCEPTED RESIDUAL: the pass streams, so a preprint beside TWO publisher
+    copies of one title, year and roster joins whichever comes first; three
+    such works in one year have not been seen.
     (The DOI pass's `_two_works` guard has no twin here: entries merged by
     title key already share their title and first-author surname.)
     Given names are not compared: two people who share a surname, a title
@@ -991,8 +1011,9 @@ def dedupe_by_title_key(
         if fkey in seen_titles:
             existing_key = seen_titles[fkey]
             existing_dois = group_dois.get(existing_key, set())
-            # DOI sets that name two works (doi_sets_conflict): keep both.
-            if doi_sets_conflict(new_dois, existing_dois):
+            # DOI sets that name two works (dois_name_two_works): keep both.
+            if dois_name_two_works(new_dois, _roster(entry), existing_dois,
+                                   _roster(seen[existing_key])):
                 continue
             survivor, loser = _join(seen, existing_key, key, "title", "share title-key",
                                     origin=origin, merged_from=merged_from, remaps=remaps,

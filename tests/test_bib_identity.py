@@ -660,3 +660,20 @@ def test_doi_sets_conflict(a, b, conflict):
     from bib_identity import doi_sets_conflict
     assert doi_sets_conflict(a, b) is conflict
     assert doi_sets_conflict(b, a) is conflict
+
+
+def test_doi_sets_compare_normalized_spellings():
+    from bib_identity import doi_sets_conflict
+    assert not doi_sets_conflict({"https://doi.org/10.48550/arXiv.2408.11441"},
+                                 {"10.48550/arxiv.2408.11441"})
+
+
+def test_a_version_pair_needs_one_roster():
+    from bib_identity import dois_name_two_works, surname_roster
+    pre, pub = {"10.48550/arxiv.1"}, {"10.1/x"}
+    kay = surname_roster("Kay, Jackie and Atoosa Kasirzadeh")
+    assert kay == ("kay", "kasirzadeh")
+    assert not dois_name_two_works(pre, kay, pub, surname_roster("J. Kay and Kasirzadeh, A."))
+    assert dois_name_two_works(pre, kay, pub, surname_roster("Kay, Jackie and Patel, Priya"))
+    assert dois_name_two_works(pre, (), pub, ())        # no roster: no evidence
+    assert not dois_name_two_works(set(), (), pub, ())  # one side without DOI: as before

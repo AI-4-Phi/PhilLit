@@ -316,27 +316,59 @@ def normalize_doi(doi: str) -> str:
 
 
 
-# DOI prefixes of preprint servers: a work there and in a journal or
-# proceedings carries one DOI of each kind (PL-102). Normalized form.
-PREPRINT_DOI_PREFIXES = ("10.48550/arxiv.", "10.2139/ssrn.")
+# DOI prefixes of preprint servers, normalized: a work there and in a journal
+# or proceedings carries one DOI of each kind (PL-102). arXiv, SSRN, the OSF
+# family (OSF Preprints, PsyArXiv, SocArXiv), Research Square, Preprints.org.
+# A server missing here counts as a publisher: its copy and the journal's then
+# stay two works, which is the old behaviour, never a false join.
+PREPRINT_DOI_PREFIXES = ("10.48550/arxiv.", "10.2139/ssrn.", "10.31219/osf.io/",
+                         "10.31234/osf.io/", "10.31235/osf.io/", "10.21203/rs.",
+                         "10.20944/preprints")
 
 
 def is_preprint_doi(doi: str) -> bool:
-    """Is `doi` a preprint server's DOI (arXiv, SSRN)?"""
+    """Is `doi` a preprint server's DOI (`PREPRINT_DOI_PREFIXES`)?"""
     return normalize_doi(doi).startswith(PREPRINT_DOI_PREFIXES)
 
 
 def doi_sets_conflict(a: set, b: set) -> bool:
-    """Do two same-title groups' normalized DOI sets name two works? Only
-    when both carry publisher DOIs and those differ, or both carry preprint
-    DOIs and those differ. So a preprint and its published version, one DOI
-    of each kind, are one work; two publisher DOIs, or two preprint DOIs,
-    stay two. The one rule of the title passes in dedupe_bib and
-    generate_bibliography."""
+    """Do two same-title groups' DOI sets name two works by their DOIs
+    alone? Only when both carry publisher DOIs and those differ, or both
+    carry preprint DOIs and those differ. A preprint DOI against a publisher
+    DOI is no conflict here; `dois_name_two_works` then asks the authors."""
+    a = {normalize_doi(d) for d in a if d}
+    b = {normalize_doi(d) for d in b if d}
     pre_a = {d for d in a if is_preprint_doi(d)}
     pre_b = {d for d in b if is_preprint_doi(d)}
     pub_a, pub_b = a - pre_a, b - pre_b
     return bool((pub_a and pub_b and pub_a != pub_b) or (pre_a and pre_b and pre_a != pre_b))
+
+
+def surname_roster(author: str | None, editor: str | None = "") -> tuple[str, ...]:
+    """Every author's surname, in order, folded by `title_key`; the editors
+    when there is no author. The evidence that a preprint and a publisher's
+    copy under one title and year are one work."""
+    field = (author or "").strip() or (editor or "").strip()
+    return tuple(title_key(first_author_surname(n, "")) for n in split_author_list(field))
+
+
+def dois_name_two_works(a: set, roster_a: tuple, b: set, roster_b: tuple) -> bool:
+    """The DOI veto of the title passes (dedupe_bib, generate_bibliography,
+    year_suffix), for two groups already sharing a title, a year and a first
+    surname. Two works when their DOI sets conflict (`doi_sets_conflict`).
+    When the sets differ without conflict (a preprint DOI and a publisher's;
+    PL-102) they are one work only if both author lists name the same
+    surnames in the same order: a same-titled paper with other co-authors
+    stays apart. Equal sets, or a DOI on one side only, are one work as
+    before."""
+    if doi_sets_conflict(a, b):
+        return True
+    a = {normalize_doi(d) for d in a if d}
+    b = {normalize_doi(d) for d in b if d}
+    if a and b and a != b:
+        return not roster_a or roster_a != roster_b
+    return False
+
 
 # Integral-year grammar for year_key: optional sign, ASCII digits, and an
 # optional fractional part of one-or-more zeros. `[0-9]` not `\d` (which also

@@ -196,6 +196,20 @@ class TestAssignSuffixes:
         assert res["suffixes"]["k1"] == res["suffixes"]["k2"]
         assert res["suffixes"]["k3"] != res["suffixes"]["k1"]
 
+    def test_a_version_pair_with_other_coauthors_takes_two_letters(self):
+        res = ys.assign_suffixes([
+            e("k1", "Kay, Jackie and Patel, Priya", "2024", "Epistemic Injustice in Generative AI",
+              doi="10.48550/arxiv.2408.11441"),
+            e("k2", "Kay, Jackie and Kasirzadeh, Atoosa", "2024",
+              "Epistemic Injustice in Generative AI", doi="10.1609/aies.v7i1.31671"),
+            e("k3", "Kay, Jackie and Kasirzadeh, Atoosa", "2024", "Another Paper",
+              doi="10.1/other"),
+        ])
+        # Another author list is another group: k1 needs no letter, and is
+        # never folded into k2's work.
+        assert "k1" not in res["suffixes"]
+        assert sorted(res["suffixes"][k] for k in ("k2", "k3")) == ["a", "b"]
+
     def test_one_missing_doi_still_collapses_on_the_title_axis(self):
         res = ys.assign_suffixes([
             e("k1", "Menary, Richard", "2010", "Cognitive Integration", doi="10.1/one"),

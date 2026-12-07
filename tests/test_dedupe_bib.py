@@ -3342,3 +3342,44 @@ def test_a_merge_of_two_unrated_entries_does_not_call_them_low():
     assert winner == 1 and reason == "kept existing (not rated)"
     rated = "@article{a,\n  title = {T},\n  year = {2020},\n  keywords = {Low}\n}\n"
     assert merge_entries(rated, b)[1] == "kept existing (Low)"
+
+
+def test_a_preprint_with_other_coauthors_stays_another_work():
+    """Same title, year and first author, an arXiv DOI and a publisher DOI,
+    but other co-authors: two papers (review of PL-102)."""
+    from dedupe_bib import dedupe_entries
+    pre = _kay("kay2024pre", "10.48550/arxiv.2408.11441").replace(
+        "Kay, Jackie and Kasirzadeh, Atoosa", "Kay, Jackie and Patel, Priya")
+    pub = _kay("kay2024pub", "10.1609/aies.v7i1.31671")
+    outcome = dedupe_entries([("d1.bib", pre), ("d2.bib", pub)], out=lambda s: None,
+                             err=lambda s: None)
+    assert len(outcome.seen) == 2
+
+
+def test_the_preprints_venue_and_pages_never_reach_the_published_entry():
+    from dedupe_bib import dedupe_entries
+    pre = _kay("kay2024pre", "10.48550/arxiv.2408.11441", journal="arXiv", volume="1")
+    pre = pre.replace("  abstract =", "  pages = {1--20},\n  url = {https://arxiv.org/abs/2408.11441},\n  abstract =")
+    pub = _kay("kay2024pub", "10.1609/aies.v7i1.31671").replace("  abstract = {An abstract.},\n", "")
+    outcome = dedupe_entries([("d1.bib", pre), ("d2.bib", pub)], out=lambda s: None,
+                             err=lambda s: None)
+    survivor = outcome.seen["kay2024pub"]
+    for field in ("journal", "volume", "pages", "url"):
+        assert f"  {field} =" not in survivor, field
+    assert "An abstract." in survivor   # version-free fields still cross
+
+
+def test_an_osf_preprint_is_a_preprint():
+    from dedupe_bib import dedupe_entries
+    pre = _kay("kay2024pre", "10.31219/osf.io/abc12")
+    pub = _kay("kay2024pub", "10.1609/aies.v7i1.31671")
+    outcome = dedupe_entries([("d1.bib", pre), ("d2.bib", pub)], out=lambda s: None,
+                             err=lambda s: None)
+    assert list(outcome.seen) == ["kay2024pub"]
+
+
+def test_a_keyword_that_contains_low_is_no_rating():
+    from dedupe_bib import merge_entries
+    a = "@article{a,\n  title = {T},\n  year = {2020},\n  keywords = {Low-Resource NLP}\n}\n"
+    b = "@article{b,\n  title = {T},\n  year = {2020}\n}\n"
+    assert merge_entries(a, b)[1] == "kept existing (not rated)"

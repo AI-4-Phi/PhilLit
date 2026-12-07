@@ -123,8 +123,9 @@ from pathlib import Path
 
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
-from bib_identity import (doi_sets_conflict, fallback_key,  # noqa: E402
-                          first_author_surname, normalize_doi, split_author_list, title_key,
+from bib_identity import (dois_name_two_works, fallback_key,  # noqa: E402
+                          first_author_surname, is_preprint_doi, normalize_doi,
+                          surname_roster, split_author_list, title_key,
                           titles_differ_by_subtitle)
 
 sys.path.pop(0)
@@ -328,7 +329,7 @@ def assign_suffixes(entries: list[dict]) -> dict:
     #    fallback key is examined together, rather than merged one at a time
     #    against an arbitrary "first seen" representative. generate_
     #    bibliography.find_cited_entries and dedupe_bib both refuse to merge
-    #    groups whose DOI sets name two works (`doi_sets_conflict`); here that refusal additionally
+    #    groups whose DOI sets name two works (`dois_name_two_works`); here that refusal additionally
     #    triggers whole-group suppression when a DOI-less entry could have
     #    bridged either conflicting side (module docstring, situation 1) --
     #    a per-pair streaming refusal cannot detect this, because whether the
@@ -349,11 +350,21 @@ def assign_suffixes(entries: list[dict]) -> dict:
         if len(components) < 2:
             continue  # already one component via the DOI axis
         roots_all = list(components)
-        if not any(doi_sets_conflict(doi_set_of.get(a, set()), doi_set_of.get(b, set()))
-                   for i, a in enumerate(roots_all) for b in roots_all[i + 1:]):
-            # No two components' DOI sets name two works (`doi_sets_conflict`:
-            # none, one DOI, or a preprint and its published version, PL-102):
-            # safe to merge them all into one work.
+        roster = {r: surname_roster(components[r][0].get("author", ""),
+                                    components[r][0].get("editor", "")) for r in roots_all}
+        cluster_dois: set = set()
+        for root in roots_all:
+            cluster_dois |= doi_set_of.get(root, set())
+        one_of_each = (sum(1 for d in cluster_dois if is_preprint_doi(d)) <= 1
+                       and sum(1 for d in cluster_dois if not is_preprint_doi(d)) <= 1)
+        if one_of_each and not any(
+                dois_name_two_works(doi_set_of.get(a, set()), roster[a],
+                                    doi_set_of.get(b, set()), roster[b])
+                for i, a in enumerate(roots_all) for b in roots_all[i + 1:]):
+            # No two components name two works by their DOIs
+            # (`dois_name_two_works`: none, one DOI, or a preprint and its
+            # published version with one roster, PL-102): safe to merge them
+            # all into one work.
             roots = list(components.keys())
             base = roots[0]
             merged = set()
