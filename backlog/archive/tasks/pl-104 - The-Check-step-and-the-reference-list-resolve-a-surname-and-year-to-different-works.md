@@ -3,9 +3,10 @@ id: PL-104
 title: >-
   The Check step and the reference list resolve a surname and year to different
   works
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-07T08:57:02Z'
+updated_date: '2026-12-07T10:01:06Z'
 labels: []
 dependencies: []
 type: bug

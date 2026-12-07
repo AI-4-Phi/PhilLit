@@ -1,9 +1,10 @@
 ---
 id: PL-102
 title: A preprint and its published version in the same year are listed as two works
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-07T08:57:02Z'
+updated_date: '2026-12-07T10:01:06Z'
 labels: []
 dependencies: []
 type: bug

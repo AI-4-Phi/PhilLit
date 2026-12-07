@@ -1,9 +1,10 @@
 ---
 id: PL-103
 title: A prefix compound surname is printed wrong in the reference list
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-07T08:57:02Z'
+updated_date: '2026-12-07T10:01:06Z'
 labels: []
 dependencies: []
 type: bug

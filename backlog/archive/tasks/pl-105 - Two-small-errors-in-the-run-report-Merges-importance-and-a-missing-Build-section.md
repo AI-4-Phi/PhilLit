@@ -3,9 +3,10 @@ id: PL-105
 title: >-
   Two small errors in the run report: Merge's importance and a missing Build
   section
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-07T08:57:02Z'
+updated_date: '2026-12-07T10:01:06Z'
 labels: []
 dependencies: []
 type: bug
