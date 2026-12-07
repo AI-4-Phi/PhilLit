@@ -26,6 +26,7 @@ Edge cases the pipeline accepts and will not fix: each is rare, or loses a DOI, 
 ## Keys and bibliography
 
 - **Keys of filled web works.** Merge assigns keys before Describe fills a web work's missing author or title, so such a work keeps an author-less or "untitled" key (`2021luck4347e5`). The bib entry and the citations are correct. (PL-84)
+- **The reference list keeps loosely matched works.** `generate_bibliography` keeps an entry whose surname appears as a whole word, in any case, within about 60 characters of its year; it re-checks only groups of several entries. So the list can hold a work the prose never cites: 4 of 89 lines in one review (2026-12-06: "AIs lack ... (Fricker 2026)" kept Lack 2026). A list with an extra work is accepted, because a list that misses a cited work would be worse.
 - **No NDPR for id-only works.** A DOI-less work that enrichment looks up only by its database id gets no NDPR review either. (PL-85)
 
 ## Pipeline checks and currency (PL-78)
