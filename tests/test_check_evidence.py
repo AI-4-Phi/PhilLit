@@ -902,3 +902,22 @@ def test_the_dropped_works_twin_cited_alone_still_gets_its_line(tmp_path):
     r = _run(tmp_path, md, BIB_GREEN)
     assert r.returncode == 0, r.stderr
     assert "CHECK none-cited: green2021reply" in r.stdout
+
+
+def test_a_retraction_check_still_sees_a_dropped_work(tmp_path):
+    """Status checks keep the wider set (PL-104)."""
+    bib = BIB_GREEN.replace("  keywords = {EVIDENCE-NONE}\n}",
+                            "  keywords = {EVIDENCE-NONE},\n  status_notice = {retraction 10.1/r}\n}")
+    md = "Green and Chen (2021) argue that risk scores alter decisions.\n"
+    r = _run(tmp_path, md, bib)
+    assert r.returncode == 0, r.stderr
+    assert "CHECK retracted-cited: green2021reply" in r.stdout
+    assert "CHECK none-cited: green2021reply" not in r.stdout
+
+
+def test_an_unparseable_bib_for_the_resolver_suppresses_nothing(tmp_path, monkeypatch):
+    def boom(*_a, **_k):
+        raise ValueError("no")
+    import generate_bibliography
+    monkeypatch.setattr(generate_bibliography, "collision_dropped_keys", boom)
+    assert check_evidence._collision_dropped("x", str(tmp_path / "missing.bib")) == set()

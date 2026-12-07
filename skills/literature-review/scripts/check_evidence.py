@@ -53,8 +53,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import stamp_evidence as se
 from enrich_bibliography import get_author_last_name  # noqa: E402 - same directory
-# The reference list's citation resolution, so both name one work per citation.
-import generate_bibliography  # noqa: E402
 # The status_notice value grammar's one owner, a leaf module (aliases).
 from status_items import categories as status_categories  # noqa: E402
 from status_items import parse_items as status_items_of  # noqa: E402
@@ -569,13 +567,17 @@ def prose_only(md: str) -> str:
 
 def _collision_dropped(review_text: str, bib_path: str) -> set[str]:
     """`generate_bibliography.collision_dropped_keys` for this review and bib;
-    the empty set, with a stderr note, when the bib does not parse (these
-    lines are telemetry, so a failure here reports more, never less). The
-    resolver's own stderr notes are swallowed: they are the refs step's."""
+    the empty set, with a stderr note, when the import, the parse or the
+    resolution fails (these lines are telemetry, so a failure here reports
+    more, never less). The resolver's own notes are swallowed, on both
+    streams: they are the refs step's, and Check's stdout is parsed strictly."""
     import contextlib
     import io
     try:
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            # Imported here, inside the guard: the reference list's resolution,
+            # so both scripts name one work per citation.
+            import generate_bibliography  # noqa: PLC0415
             data = generate_bibliography.parse_file(bib_path, bib_format="bibtex")
             return generate_bibliography.collision_dropped_keys(review_text, data)
     except Exception as exc:  # noqa: BLE001 - telemetry must not crash Check
@@ -598,7 +600,8 @@ def main() -> int:
             raise
         print(f"Usage: {usage}")
         return 1
-    md = prose_only(Path(args.review).read_text(encoding="utf-8"))
+    review_text = Path(args.review).read_text(encoding="utf-8")
+    md = prose_only(review_text)
     bib_content = Path(args.bib).read_text(encoding="utf-8")
     override_keys = _load_override_keys(args.overrides)
 
@@ -630,7 +633,7 @@ def main() -> int:
             "items": status_items_of(fields.get("status_notice")),
         }
 
-    dropped = _collision_dropped(Path(args.review).read_text(encoding="utf-8"), args.bib)
+    dropped = _collision_dropped(review_text, args.bib)
 
     counts = {"unstamped": 0, "none_cited": 0, "reporting_verb": 0,
               "status_claim": 0, "retracted_cited": 0, "status_link": 0}
