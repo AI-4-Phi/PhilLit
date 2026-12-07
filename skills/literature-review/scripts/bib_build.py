@@ -622,8 +622,8 @@ def _compound_under_one_doi(source: dict, crossref: dict) -> bool:
     are no evidence (S2's `D.` is a wrong initial). Accepted only on
     evidence of its own: the source record's own DOI is CrossRef's, the
     years are equal, the author lists are as long, every author after the
-    first is one person (`same_person_same_title`), and the shorter surname
-    is the tail of the longer, word by word. A head (`Rose` / `Rose
+    first is one person (`same_person_same_title`), and the source's surname
+    is a strict tail of CrossRef's, word by word (never the reverse). A head (`Rose` / `Rose
     Gonzales`) stays a conflict, and so does a one-word title, as for
     `authors_agree_same_title`. The caller checks that the titles are equal
     under `title_key`."""
@@ -639,9 +639,11 @@ def _compound_under_one_doi(source: dict, crossref: dict) -> bool:
         return False
     if not all(same_person_same_title(a, c) for a, c in zip(la[1:], lc[1:])):
         return False
-    short, long_ = sorted((_surname_words(_surname(source)),
-                           _surname_words(first_author_surname(" and ".join(lc), ""))), key=len)
-    if not short or len(short) == len(long_):
+    # The SOURCE's surname is the cut one: the other way round, CrossRef's
+    # shorter name would replace the source's full one.
+    short = _surname_words(_surname(source))
+    long_ = _surname_words(first_author_surname(" and ".join(lc), ""))
+    if not short or len(short) >= len(long_):
         return False
     return long_[-len(short):] == short
 

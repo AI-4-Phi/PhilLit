@@ -1283,5 +1283,24 @@ def test_a_cut_compound_surname_under_the_sources_own_doi_matches():
     ({}, {"authors": (("de Sio Santoni", "Filippo"), ("Mecacci", "Giulio"))}),  # a head
 ])
 def test_a_cut_compound_surname_needs_doi_title_year_and_roster(s2_kw, cr_kw):
-    out, _detail = bb.identity_outcome(_desio_s2(**s2_kw), _desio_cr(**cr_kw))
+    out, detail = bb.identity_outcome(_desio_s2(**s2_kw), _desio_cr(**cr_kw))
     assert out != "matched"
+    assert "compound surname" not in detail   # the new rule itself did not fire
+
+
+def test_the_compound_rule_never_shortens_the_sources_surname():
+    """The reverse shape (CrossRef cut) is no business of this rule; PL-80's
+    same_person_same_title decides it."""
+    out, detail = bb.identity_outcome(
+        _desio_s2(authors=("Filippo Santoni de Sio", "G. Mecacci")),
+        _desio_cr(authors=(("de Sio", "F. D."), ("Mecacci", "Giulio"))))
+    assert "compound surname" not in detail
+    assert not bb._compound_under_one_doi(
+        _desio_s2(authors=("Filippo Santoni de Sio", "G. Mecacci")),
+        _desio_cr(authors=(("de Sio", "F. D."), ("Mecacci", "Giulio"))))
+
+
+def test_a_one_word_title_never_takes_the_compound_rule():
+    out, detail = bb.identity_outcome(_desio_s2(title="Responsibility"),
+                                      _desio_cr(title="Responsibility"))
+    assert out != "matched" and "compound surname" not in detail
