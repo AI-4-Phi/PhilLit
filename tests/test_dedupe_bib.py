@@ -3328,3 +3328,17 @@ def test_a_second_publisher_doi_does_not_join_a_joined_pair():
     outcome = dedupe_entries([("a.bib", pre), ("b.bib", pub), ("c.bib", other), ("d.bib", again)],
                              out=lambda s: None, err=lambda s: None)
     assert sorted(outcome.seen) == ["kay2024other", "kay2024pub"]
+
+
+# --- an unrated merge says so (PL-105) ----------------------------------------
+
+def test_a_merge_of_two_unrated_entries_does_not_call_them_low():
+    """Merge runs before the annotator rates any work: its events read
+    "kept existing (Low)" for all 35 joins of one run."""
+    from dedupe_bib import merge_entries
+    a = "@article{a,\n  title = {T},\n  year = {2020}\n}\n"
+    b = "@article{b,\n  title = {T},\n  year = {2020}\n}\n"
+    _merged, reason, winner = merge_entries(a, b)
+    assert winner == 1 and reason == "kept existing (not rated)"
+    rated = "@article{a,\n  title = {T},\n  year = {2020},\n  keywords = {Low}\n}\n"
+    assert merge_entries(rated, b)[1] == "kept existing (Low)"

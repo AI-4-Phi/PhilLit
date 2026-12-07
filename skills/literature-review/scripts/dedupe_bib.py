@@ -236,6 +236,14 @@ def parse_importance(entry: str) -> str:
     return 'Low'
 
 
+def _rated(entry: str) -> bool:
+    """Does the entry carry an importance rating? parse_importance reads a
+    missing one as Low, which is right for merge priority but not for a
+    report (PL-105)."""
+    keywords = _extract_keywords_value(entry)
+    return any(level in keywords for level in ("High", "Medium", "Low"))
+
+
 def upgrade_importance(entry: str, new_importance: str) -> str:
     """Replace importance level in keywords field."""
     current = parse_importance(entry)
@@ -383,7 +391,8 @@ def merge_entries(entry1: str, entry2: str, *,
         else:
             base = entry1
             winner = 1
-            reason = f"kept existing ({importance_1})"
+            # Before the annotator runs (Merge), no entry carries a rating.
+            reason = f"kept existing ({importance_1 if _rated(entry1) else 'not rated'})"
 
     # A field the LOSER's cleaner verdict removed must not ship
     # via the winner's unchecked copy - strip it and record the verdict.

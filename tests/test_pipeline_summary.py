@@ -979,6 +979,26 @@ def test_digest_names_each_problem_kind_of_the_rich_case(tmp_path):
     assert ("(see Agents)" in digest) == bool(data["agents"]["failed"] or data["agents"]["unfinished"])
 
 
+def test_every_digest_pointer_names_a_section_of_the_full_report(tmp_path):
+    """The reverse of the test above: a "(see X)" whose section X the full
+    report does not have sends the reader nowhere ("1 reference-list line to
+    check (see Build)", while those lines are under Checks; PL-105)."""
+    import re as _re  # noqa: PLC0415
+    ctx = make_ctx(tmp_path)
+    build_rich(ctx)
+    data, md = sm.compose_summary(ctx, outcome="ready", reason=None)
+    digest = sm.render_digest(data, "x")
+    import pipeline_briefs  # noqa: PLC0415
+    headings = {ln[3:] for ln in pipeline_briefs._markdown_lines(md) if ln.startswith("## ")}
+    pointers = set(_re.findall(r"\(see ([^)]+)\)", digest))
+    assert pointers and pointers <= headings, pointers - headings
+    # The reference-list lines are rendered under Checks (_md_checks), and the
+    # Build section may be absent when they are not.
+    ref_line = [ln for ln in digest.splitlines() if "reference-list line" in ln]
+    assert ref_line and ref_line[0].endswith("(see Checks).")
+    assert "Year-letter lines from References:" in md.split("## Checks", 1)[1]
+
+
 def test_digest_blocked_opens_with_reason_and_continue_sentence(tmp_path):
     ctx = make_ctx(tmp_path)
     build_rich(ctx)

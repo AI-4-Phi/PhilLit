@@ -1886,7 +1886,7 @@ def render_digest(data: dict, summary_rel: str) -> str:
     refs = data["references"] or {}
     ref_lines = len(refs.get("letter") or []) + len(refs.get("collision") or [])
     if ref_lines:
-        lines.append(f"{_n(ref_lines, 'reference-list line')} to check (see Build).")
+        lines.append(f"{_n(ref_lines, 'reference-list line')} to check (see Checks).")
     check = data["check"] or {}
     if check.get("blocking"):
         lines.append(f"{_n(len(check['blocking']), 'blocking finding')} (see Checks).")
