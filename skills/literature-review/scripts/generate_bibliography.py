@@ -22,8 +22,9 @@ _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
 from bib_validator import LATEX_ESCAPES  # noqa: E402
 from bib_identity import (  # noqa: E402
-    ascii_variants, contract_fold, fallback_key, normalize_doi,
-    same_work_key, same_work_year, title_key, translit_fold,
+    ascii_variants, contract_fold, doi_sets_conflict, fallback_key,
+    is_preprint_doi, normalize_doi, same_work_key, same_work_year, title_key,
+    translit_fold,
 )
 from cleaning_marker import has_marker, marker_removed_fields  # noqa: E402
 
@@ -478,6 +479,15 @@ def _two_works(a, b) -> bool:
         return _get_field(e, "title"), _get_full_surname(persons[0]) if persons else ""
     (ta, sa), (tb, sb) = parts(a), parts(b)
     return doi_names_two_works(ta, sa, tb, sb)
+
+
+def _doi_kind(entry) -> str | None:
+    """"preprint" (an arXiv or SSRN DOI), "published" (any other DOI) or
+    None: a preprint loses to its published version (dedupe_bib's rule)."""
+    doi = _get_field(entry, "doi")
+    if not doi:
+        return None
+    return "preprint" if is_preprint_doi(doi) else "published"
 
 
 def _substantive_field_count(entry) -> int:
@@ -2068,11 +2078,13 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
 
     Returns list of (key, entry) tuples for cited entries, deduplicated by DOI
     and, as a fallback, by (normalized title, year, first-author surname).
-    Winner of a duplicate pair is the entry with more populated substantive
-    fields (tie-break: lexicographically-first citation key); the survivor
-    additionally UNIONs in any substantive field only the loser had.
+    Winner of a duplicate pair is the published version when the other is
+    its preprint (an arXiv or SSRN DOI), else the entry with more populated
+    substantive fields (tie-break: lexicographically-first citation key); the
+    survivor additionally UNIONs in any substantive field only the loser had.
     DOI identity is tracked per dedup GROUP: a fallback-key merge is refused when
-    the two groups' non-empty DOI sets differ.
+    the two groups' DOI sets name two works (`doi_sets_conflict`: a preprint
+    and its published version are one work).
 
     A `## References` section already in the file is NOT prose and is stripped
     before any matching (_strip_references_section) - see that function for the
@@ -2104,7 +2116,7 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
     # as every other record (verified: that loop and everything after it
     # read only record["key"] and record["entry"], so the minimal record
     # shape is safe), so a title-mentioned duplicate still merges
-    # (and two same-title copies with DIFFERENT DOIs both survive, per the
+    # (and two same-title copies with two publisher DOIs both survive, per the
     # dedup layer's DOI-set refusal -- pinned by test). kept_keys is
     # computed AFTER _resolve_collisions so rescued members are never
     # double-added.
@@ -2126,7 +2138,7 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
 
         # Deduplication (defense-in-depth; dedupe_bib.py handles this upstream).
         # Two entries are duplicates when their DOIs match OR their fallback keys
-        # match — EXCEPT never merge two GROUPS whose non-empty DOI sets differ.
+        # match — EXCEPT never merge two GROUPS whose DOI sets name two works.
         doi = _get_field(entry, "doi")
         norm_doi = _normalize_doi(doi) if doi else ""
         new_dois = {norm_doi} if norm_doi else set()
@@ -2143,8 +2155,8 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
         elif fkey is not None and fkey in seen_titles:
             candidate = seen_titles[fkey]
             cand_dois = group_dois.get(candidate, set())
-            # Distinct non-empty DOI sets => genuinely different works; keep both.
-            if not (new_dois and cand_dois and new_dois != cand_dois):
+            # DOI sets that name two works (doi_sets_conflict): keep both.
+            if not doi_sets_conflict(new_dois, cand_dois):
                 existing_key = candidate
 
         if existing_key is not None:
@@ -2152,7 +2164,13 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
             merged_dois = group_dois.get(existing_key, set()) | new_dois
             new_score = _substantive_field_count(entry)
             old_score = _substantive_field_count(existing_entry)
-            if new_score > old_score or (new_score == old_score and key < existing_key):
+            kinds = (_doi_kind(entry), _doi_kind(existing_entry))
+            if set(kinds) == {"preprint", "published"}:
+                # The published version is the one listed (PL-102).
+                new_wins = kinds[0] == "published"
+            else:
+                new_wins = new_score > old_score or (new_score == old_score and key < existing_key)
+            if new_wins:
                 # New entry wins the pair; union the loser's substantive fields in.
                 _apply_cleaner_verdicts(entry, existing_entry)
                 _union_substantive_fields(entry, existing_entry)

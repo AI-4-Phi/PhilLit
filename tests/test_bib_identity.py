@@ -631,3 +631,32 @@ class TestSubtitleVariants:
             bi.title_key(long_), bi.main_title_key(long_))
         assert not bi.subtitle_variant_keys(
             bi.title_key(short), None, bi.title_key(long_), None)
+
+
+import pytest  # noqa: E402
+
+
+# --- preprint DOIs (PL-102) ----------------------------------------------------
+
+def test_preprint_doi_kinds():
+    from bib_identity import is_preprint_doi
+    assert is_preprint_doi("10.48550/arXiv.2408.11441")
+    assert is_preprint_doi("https://doi.org/10.2139/ssrn.4567890")
+    assert not is_preprint_doi("10.1609/aies.v7i1.31671")
+    assert not is_preprint_doi("")
+
+
+@pytest.mark.parametrize("a, b, conflict", [
+    (set(), {"10.1/x"}, False),
+    ({"10.1/x"}, {"10.1/x"}, False),
+    ({"10.1/x"}, {"10.1/y"}, True),
+    ({"10.48550/arxiv.1"}, {"10.1/x"}, False),
+    ({"10.48550/arxiv.1"}, {"10.48550/arxiv.2"}, True),
+    ({"10.48550/arxiv.1", "10.1/x"}, {"10.1/x"}, False),
+    ({"10.48550/arxiv.1", "10.1/x"}, {"10.1/y"}, True),
+    ({"10.48550/arxiv.1", "10.1/x"}, {"10.48550/arxiv.2"}, True),
+])
+def test_doi_sets_conflict(a, b, conflict):
+    from bib_identity import doi_sets_conflict
+    assert doi_sets_conflict(a, b) is conflict
+    assert doi_sets_conflict(b, a) is conflict

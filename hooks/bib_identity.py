@@ -315,6 +315,29 @@ def normalize_doi(doi: str) -> str:
     return doi
 
 
+
+# DOI prefixes of preprint servers: a work there and in a journal or
+# proceedings carries one DOI of each kind (PL-102). Normalized form.
+PREPRINT_DOI_PREFIXES = ("10.48550/arxiv.", "10.2139/ssrn.")
+
+
+def is_preprint_doi(doi: str) -> bool:
+    """Is `doi` a preprint server's DOI (arXiv, SSRN)?"""
+    return normalize_doi(doi).startswith(PREPRINT_DOI_PREFIXES)
+
+
+def doi_sets_conflict(a: set, b: set) -> bool:
+    """Do two same-title groups' normalized DOI sets name two works? Only
+    when both carry publisher DOIs and those differ, or both carry preprint
+    DOIs and those differ. So a preprint and its published version, one DOI
+    of each kind, are one work; two publisher DOIs, or two preprint DOIs,
+    stay two. The one rule of the title passes in dedupe_bib and
+    generate_bibliography."""
+    pre_a = {d for d in a if is_preprint_doi(d)}
+    pre_b = {d for d in b if is_preprint_doi(d)}
+    pub_a, pub_b = a - pre_a, b - pre_b
+    return bool((pub_a and pub_b and pub_a != pub_b) or (pre_a and pre_b and pre_a != pre_b))
+
 # Integral-year grammar for year_key: optional sign, ASCII digits, and an
 # optional fractional part of one-or-more zeros. `[0-9]` not `\d` (which also
 # matches non-ASCII decimal digits that lstrip("0") would not normalize), and

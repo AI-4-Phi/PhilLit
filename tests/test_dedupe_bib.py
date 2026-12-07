@@ -3259,3 +3259,72 @@ def test_page_pass_title_is_read_decoded_from_latex():
     out = _page_run([_page("a", "Caf\\'e Philosophy"), _page("b", "Café Philosophy")],
                     [({"u1"}, ()), ({"u1"}, ())])
     assert list(out.seen) == ["a"]
+
+
+# --- a preprint and its published version (PL-102) ---------------------------
+
+def _kay(key, doi, *, journal="", volume="", importance="High"):
+    extra = (f"  journal = {{{journal}}},\n" if journal else "") \
+        + (f"  volume = {{{volume}}},\n" if volume else "")
+    return (f"@article{{{key},\n  author = {{Kay, Jackie and Kasirzadeh, Atoosa}},\n"
+            f"  title = {{Epistemic Injustice in Generative AI}},\n  year = {{2024}},\n"
+            f"{extra}  doi = {{{doi}}},\n  abstract = {{An abstract.}},\n"
+            f"  keywords = {{{importance}}}\n}}\n")
+
+
+def test_an_arxiv_preprint_and_its_published_version_are_one_work():
+    """Same title, year and first author; one arXiv DOI, one publisher DOI.
+    Seen 2026-12-06: delivered as Kay 2024a and 2024b."""
+    from dedupe_bib import dedupe_entries
+    pre = _kay("kay2024pre", "10.48550/arxiv.2408.11441")
+    pub = _kay("kay2024pub", "10.1609/aies.v7i1.31671", journal="Proceedings of AIES", volume="7")
+    lines = []
+    outcome = dedupe_entries([("d1.bib", pre), ("d2.bib", pub)],
+                             out=lines.append, err=lines.append)
+    assert list(outcome.seen) == ["kay2024pub"]
+    survivor = outcome.seen["kay2024pub"]
+    assert "10.1609/aies.v7i1.31671" in survivor and "arxiv" not in survivor.lower()
+
+
+def test_the_published_version_wins_whichever_comes_first():
+    from dedupe_bib import dedupe_entries
+    pre = _kay("kay2024pre", "10.48550/arxiv.2408.11441")
+    pub = _kay("kay2024pub", "10.1609/aies.v7i1.31671", importance="Low")
+    for order in ([("d1.bib", pre), ("d2.bib", pub)], [("d1.bib", pub), ("d2.bib", pre)]):
+        lines = []
+        outcome = dedupe_entries(order, out=lines.append, err=lines.append)
+        assert list(outcome.seen) == ["kay2024pub"]
+        assert "High" in outcome.seen["kay2024pub"]  # the preprint's rating is kept
+
+
+def test_an_ssrn_preprint_joins_its_published_version():
+    from dedupe_bib import dedupe_entries
+    pre = _kay("kay2024pre", "10.2139/ssrn.4567890")
+    pub = _kay("kay2024pub", "10.1609/aies.v7i1.31671")
+    outcome = dedupe_entries([("d1.bib", pre), ("d2.bib", pub)], out=lambda s: None,
+                             err=lambda s: None)
+    assert list(outcome.seen) == ["kay2024pub"]
+
+
+@pytest.mark.parametrize("a, b", [
+    ("10.1609/one", "10.1145/two"),                                  # two publisher DOIs
+    ("10.48550/arxiv.2408.11441", "10.48550/arxiv.2408.99999"),       # two preprints
+])
+def test_two_dois_of_one_kind_still_keep_two_works(a, b):
+    from dedupe_bib import dedupe_entries
+    outcome = dedupe_entries([("d1.bib", _kay("kay2024a", a)), ("d2.bib", _kay("kay2024b", b))],
+                             out=lambda s: None, err=lambda s: None)
+    assert len(outcome.seen) == 2
+
+
+def test_a_second_publisher_doi_does_not_join_a_joined_pair():
+    """The joined group holds a preprint and a publisher DOI; a copy with
+    ANOTHER publisher DOI is another work, the published copy again is not."""
+    from dedupe_bib import dedupe_entries
+    pre = _kay("kay2024pre", "10.48550/arxiv.2408.11441")
+    pub = _kay("kay2024pub", "10.1609/aies.v7i1.31671")
+    other = _kay("kay2024other", "10.1145/3687062")
+    again = _kay("kay2024again", "10.1609/aies.v7i1.31671")
+    outcome = dedupe_entries([("a.bib", pre), ("b.bib", pub), ("c.bib", other), ("d.bib", again)],
+                             out=lambda s: None, err=lambda s: None)
+    assert sorted(outcome.seen) == ["kay2024other", "kay2024pub"]

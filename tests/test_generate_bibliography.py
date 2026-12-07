@@ -3021,6 +3021,23 @@ class TestTitleMentionWiring:
         cited = {k for k, _ in find_cited_entries(prose, bib)}
         assert cited == {"copyA", "copyB"}
 
+    def test_a_preprint_and_its_published_version_are_one_reference(self):
+        """An arXiv DOI and a publisher DOI under one title, year and first
+        author are one work (bib_identity.doi_sets_conflict, PL-102), and the
+        published version is listed, even when the preprint has more fields."""
+        prose = ("Kay (2024) argue the point, and *Epistemic Injustice in "
+                 "Generative AI* sets the frame for what follows.\n")
+        bib = _make_bib(
+            ("kay2024pre", _make_entry(
+                authors=["Kay, Jackie"], year="2024", journal="arXiv", volume="1",
+                pages="1--20", title="Epistemic Injustice in Generative AI",
+                doi="10.48550/arxiv.2408.11441")),
+            ("kay2024pub", _make_entry(
+                authors=["Kay, Jackie"], year="2024",
+                title="Epistemic Injustice in Generative AI",
+                doi="10.1609/aies.v7i1.31671")))
+        assert [k for k, _ in find_cited_entries(prose, bib)] == ["kay2024pub"]
+
     def test_author_year_cited_and_title_mentioned_not_double_added(self):
         """An entry cited author-year AND title-mentioned appears once:
         the inclusion loop skips keys already among kept records."""

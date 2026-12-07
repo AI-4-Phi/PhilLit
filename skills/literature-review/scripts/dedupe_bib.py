@@ -28,8 +28,9 @@ from pybtex.database import parse_string
 # Import identity/matching helpers from bib_identity (single source of truth)
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
-from bib_identity import (fallback_key, normalize_doi, same_work_year,  # noqa: E402,F401
-                          title_key, titles_differ_by_subtitle)
+from bib_identity import (doi_sets_conflict, fallback_key, is_preprint_doi,  # noqa: E402,F401
+                          normalize_doi, same_work_year, title_key,
+                          titles_differ_by_subtitle)
 from bib_comments import is_verbatim_block  # noqa: E402
 from cleaning_marker import has_marker, marker_removed_fields  # noqa: E402
 
@@ -262,6 +263,15 @@ def extract_doi(entry: str) -> str | None:
     return normalize_doi(f.value.strip())
 
 
+def _doi_kind(entry: str) -> str | None:
+    """"preprint" (an arXiv or SSRN DOI), "published" (any other DOI) or
+    None (no DOI): merge_entries' rule 1."""
+    doi = extract_doi(entry)
+    if not doi:
+        return None
+    return "preprint" if is_preprint_doi(doi) else "published"
+
+
 def has_abstract(entry: str) -> bool:
     """Check if entry has a non-empty abstract field."""
     f = _field(entry, "abstract")
@@ -300,8 +310,11 @@ def merge_entries(entry1: str, entry2: str, *,
 
     Priority:
     0. Entry with a verified full text (if only one has it; PL-58)
-    1. Entry with abstract (if only one has it)
-    2. Entry with higher importance (if both have or lack abstract)
+    1. Entry with a publisher's DOI over one with a preprint's DOI
+       (`bib_identity.is_preprint_doi`; PL-102): the published version is
+       the one a review cites
+    2. Entry with abstract (if only one has it)
+    3. Entry with higher importance (if both have or lack abstract)
 
     Rule 0 exists because an EVIDENCE-FULLTEXT grant is bound to the
     identity the barrier verified (DOI, title, authors, year): a survivor
@@ -336,6 +349,14 @@ def merge_entries(entry1: str, entry2: str, *,
         other = importance_2 if fulltext_1 else importance_1
         mine = importance_1 if fulltext_1 else importance_2
         reason = "kept entry with verified full text"
+        if IMPORTANCE_ORDER.get(other, 0) > IMPORTANCE_ORDER.get(mine, 0):
+            base = upgrade_importance(base, other)
+            reason += f", upgraded to {other}"
+    elif {_doi_kind(entry1), _doi_kind(entry2)} == {"preprint", "published"}:
+        winner = 1 if _doi_kind(entry1) == "published" else 2
+        base = entry1 if winner == 1 else entry2
+        mine, other = (importance_1, importance_2) if winner == 1 else (importance_2, importance_1)
+        reason = "kept the published version over the preprint"
         if IMPORTANCE_ORDER.get(other, 0) > IMPORTANCE_ORDER.get(mine, 0):
             base = upgrade_importance(base, other)
             reason += f", upgraded to {other}"
@@ -927,7 +948,9 @@ def dedupe_by_title_key(
     (abstract-preference, then importance); the survivor then UNIONs in any
     substantive field the loser had and it lacked (merge_entries alone is
     winner-take-all). DOI identity is tracked per GROUP:
-    a merge is refused when the two groups' non-empty DOI sets differ.
+    a merge is refused when the two groups' DOI sets name two works
+    (`bib_identity.doi_sets_conflict`): a preprint and its published
+    version, one DOI of each kind, join (PL-102).
     (The DOI pass's `_two_works` guard has no twin here: entries merged by
     title key already share their title and first-author surname.)
     Given names are not compared: two people who share a surname, a title
@@ -959,8 +982,8 @@ def dedupe_by_title_key(
         if fkey in seen_titles:
             existing_key = seen_titles[fkey]
             existing_dois = group_dois.get(existing_key, set())
-            # Distinct non-empty DOI sets => genuinely different works; keep both.
-            if new_dois and existing_dois and new_dois != existing_dois:
+            # DOI sets that name two works (doi_sets_conflict): keep both.
+            if doi_sets_conflict(new_dois, existing_dois):
                 continue
             survivor, loser = _join(seen, existing_key, key, "title", "share title-key",
                                     origin=origin, merged_from=merged_from, remaps=remaps,

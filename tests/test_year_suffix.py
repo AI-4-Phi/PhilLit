@@ -174,7 +174,7 @@ class TestAssignSuffixes:
         assert res["overflow"] == []
 
     def test_conflicting_dois_are_not_merged(self):
-        # dedupe refuses to merge two groups whose non-empty DOI sets differ;
+        # dedupe refuses to merge two groups whose DOI sets name two works;
         # if this pass merged them, both copies would take one letter and the
         # References would show two entries labelled 2010a.
         res = ys.assign_suffixes([
@@ -182,6 +182,19 @@ class TestAssignSuffixes:
             e("k2", "Menary, Richard", "2010", "Cognitive Integration", doi="10.1/two"),
         ])
         assert sorted(res["suffixes"].values()) == ["a", "b"]
+
+    def test_a_preprint_and_its_published_version_share_one_letter(self):
+        # dedupe joins them (bib_identity.doi_sets_conflict, PL-102), so the
+        # assigner must count them as one work.
+        res = ys.assign_suffixes([
+            e("k1", "Kay, Jackie", "2024", "Epistemic Injustice in Generative AI",
+              doi="10.48550/arxiv.2408.11441"),
+            e("k2", "Kay, Jackie", "2024", "Epistemic Injustice in Generative AI",
+              doi="10.1609/aies.v7i1.31671"),
+            e("k3", "Kay, Jackie", "2024", "Another Paper", doi="10.1/other"),
+        ])
+        assert res["suffixes"]["k1"] == res["suffixes"]["k2"]
+        assert res["suffixes"]["k3"] != res["suffixes"]["k1"]
 
     def test_one_missing_doi_still_collapses_on_the_title_axis(self):
         res = ys.assign_suffixes([

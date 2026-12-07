@@ -123,8 +123,8 @@ from pathlib import Path
 
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
-from bib_identity import (fallback_key, first_author_surname,  # noqa: E402
-                          normalize_doi, split_author_list, title_key,
+from bib_identity import (doi_sets_conflict, fallback_key,  # noqa: E402
+                          first_author_surname, normalize_doi, split_author_list, title_key,
                           titles_differ_by_subtitle)
 
 sys.path.pop(0)
@@ -328,7 +328,7 @@ def assign_suffixes(entries: list[dict]) -> dict:
     #    fallback key is examined together, rather than merged one at a time
     #    against an arbitrary "first seen" representative. generate_
     #    bibliography.find_cited_entries and dedupe_bib both refuse to merge
-    #    across distinct non-empty DOI sets; here that refusal additionally
+    #    groups whose DOI sets name two works (`doi_sets_conflict`); here that refusal additionally
     #    triggers whole-group suppression when a DOI-less entry could have
     #    bridged either conflicting side (module docstring, situation 1) --
     #    a per-pair streaming refusal cannot detect this, because whether the
@@ -348,12 +348,12 @@ def assign_suffixes(entries: list[dict]) -> dict:
             components.setdefault(uf.find(ent["id"]), []).append(ent)
         if len(components) < 2:
             continue  # already one component via the DOI axis
-        distinct_dois: set = set()
-        for root in components:
-            distinct_dois |= doi_set_of.get(root, set())
-        if len(distinct_dois) <= 1:
-            # No conflicting DOI in play (0 or 1 distinct value across every
-            # component in the cluster): safe to merge them all into one work.
+        roots_all = list(components)
+        if not any(doi_sets_conflict(doi_set_of.get(a, set()), doi_set_of.get(b, set()))
+                   for i, a in enumerate(roots_all) for b in roots_all[i + 1:]):
+            # No two components' DOI sets name two works (`doi_sets_conflict`:
+            # none, one DOI, or a preprint and its published version, PL-102):
+            # safe to merge them all into one work.
             roots = list(components.keys())
             base = roots[0]
             merged = set()
