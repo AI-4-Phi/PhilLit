@@ -2105,9 +2105,7 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
     from a sanctioned both-editions citation.
     """
     prose = _strip_references_section(review_text)
-    title_mentioned = _title_mentions(prose, bib_data)
-    records = _resolve_collisions(
-        _collect_matches(prose, bib_data), prose, frozenset(title_mentioned))
+    title_mentioned, _matched, records = _resolved_matches(prose, bib_data)
 
     # Entries the prose cites by TITLE alone (or whose author-year
     # never matched -- e.g. the year pushed outside _MATCH_WINDOW by the
@@ -2315,6 +2313,27 @@ def warn_lone_letters(cited: list, bib_data) -> None:
                   for r in g if r[0] not in cited_keys)
               + ": the year letters no longer run a, b, ... - left as is;"
               " report this line in the final summary", file=sys.stderr)
+
+
+def _resolved_matches(prose: str, bib_data) -> tuple[dict, list[dict], list[dict]]:
+    """(title mentions, matched records, records kept by _resolve_collisions)
+    for `prose` with its References section already stripped: the one
+    resolution find_cited_entries and collision_dropped_keys share."""
+    title_mentioned = _title_mentions(prose, bib_data)
+    matched = _collect_matches(prose, bib_data)
+    return title_mentioned, matched, _resolve_collisions(
+        matched, prose, frozenset(title_mentioned))
+
+
+def collision_dropped_keys(review_text: str, bib_data) -> set[str]:
+    """Keys whose surname and year the prose matches but which collision
+    resolution drops: the reference list does not list them, because every
+    citation that could name them names another entry ("Green and Chen
+    (2021)" against green2021reply and green2021algorithmic). check_evidence
+    skips its per-work lines for these keys, so both scripts name one work
+    for one citation (PL-104). Prints only to stderr, as the resolver does."""
+    _titles, matched, kept = _resolved_matches(_strip_references_section(review_text), bib_data)
+    return {r["key"] for r in matched} - {r["key"] for r in kept}
 
 
 def generate_references(entries: list[tuple[str, object]]) -> str:

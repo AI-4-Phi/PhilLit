@@ -867,3 +867,38 @@ def test_references_section_is_not_scanned(tmp_path):
 def test_prose_only_cuts_at_the_references_heading():
     assert check_evidence.prose_only("a\n\n## References\n\nb") == "a\n\n"
     assert check_evidence.prose_only("no heading") == "no heading"
+
+
+# --- one resolution with the reference list (PL-104) --------------------------
+# phillit-service review a81d02be486b4058: "Green and Chen (2021)" cites
+# green2021algorithmic; the reference list dropped green2021reply, but Check
+# reported CHECK lines for green2021reply.
+
+BIB_GREEN = """@article{green2021algorithmic,
+  author = {Green, Ben and Chen, Yiling},
+  title = {Algorithmic Risk Assessments Can Alter Human Decision-Making Processes},
+  year = {2021},
+  keywords = {EVIDENCE-ABSTRACT}
+}
+
+@article{green2021reply,
+  author = {Green, Ben},
+  title = {A Reply to My Critics},
+  year = {2021},
+  keywords = {EVIDENCE-NONE}
+}"""
+
+
+def test_a_work_the_reference_list_drops_gets_no_check_line(tmp_path):
+    md = "Green and Chen (2021) argue that risk scores alter decisions.\n"
+    r = _run(tmp_path, md, BIB_GREEN)
+    assert r.returncode == 0, r.stderr
+    assert "green2021reply" not in r.stdout
+    assert '"none_cited": 0' in r.stdout
+
+
+def test_the_dropped_works_twin_cited_alone_still_gets_its_line(tmp_path):
+    md = "Green (2021) replies to the critics, and says they are wrong.\n"
+    r = _run(tmp_path, md, BIB_GREEN)
+    assert r.returncode == 0, r.stderr
+    assert "CHECK none-cited: green2021reply" in r.stdout

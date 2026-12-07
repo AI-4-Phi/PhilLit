@@ -53,6 +53,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import stamp_evidence as se
 from enrich_bibliography import get_author_last_name  # noqa: E402 - same directory
+# The reference list's citation resolution, so both name one work per citation.
+import generate_bibliography  # noqa: E402
 # The status_notice value grammar's one owner, a leaf module (aliases).
 from status_items import categories as status_categories  # noqa: E402
 from status_items import parse_items as status_items_of  # noqa: E402
@@ -565,6 +567,23 @@ def prose_only(md: str) -> str:
     return md[:m.start()] if m else md
 
 
+def _collision_dropped(review_text: str, bib_path: str) -> set[str]:
+    """`generate_bibliography.collision_dropped_keys` for this review and bib;
+    the empty set, with a stderr note, when the bib does not parse (these
+    lines are telemetry, so a failure here reports more, never less). The
+    resolver's own stderr notes are swallowed: they are the refs step's."""
+    import contextlib
+    import io
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            data = generate_bibliography.parse_file(bib_path, bib_format="bibtex")
+            return generate_bibliography.collision_dropped_keys(review_text, data)
+    except Exception as exc:  # noqa: BLE001 - telemetry must not crash Check
+        print(f"check_evidence: citation resolution skipped: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return set()
+
+
 def main() -> int:
     usage = ("check_evidence.py <review.md> <merged.bib> "
              "[--overrides <tier-overrides.md>]")
@@ -611,6 +630,8 @@ def main() -> int:
             "items": status_items_of(fields.get("status_notice")),
         }
 
+    dropped = _collision_dropped(Path(args.review).read_text(encoding="utf-8"), args.bib)
+
     counts = {"unstamped": 0, "none_cited": 0, "reporting_verb": 0,
               "status_claim": 0, "retracted_cited": 0, "status_link": 0}
     cited_status = {}
@@ -621,6 +642,11 @@ def main() -> int:
             continue
         cited_status[key] = {"positions": positions, "status": info["status"],
                              "items": info["items"]}
+        if key in dropped:
+            # The reference list resolves every citation that could name this
+            # entry to another one (PL-104). The status checks below still
+            # see it: they guard a stated retraction, and stay on the wider set.
+            continue
         tier = info["tier"]
         tag = _OVERRIDE_TAG if key in override_keys else ""
         if tier is None:
