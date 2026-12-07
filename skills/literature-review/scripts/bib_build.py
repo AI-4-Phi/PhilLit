@@ -616,6 +616,36 @@ def _crossref_surname(source: dict, crossref: dict) -> str:
     return ""
 
 
+def _compound_under_one_doi(source: dict, crossref: dict) -> bool:
+    """A first-author surname the source cut from a compound (S2 `F. D. de
+    Sio`, CrossRef `Santoni de Sio, Filippo`; PL-103), where the given names
+    are no evidence (S2's `D.` is a wrong initial). Accepted only on
+    evidence of its own: the source record's own DOI is CrossRef's, the
+    years are equal, the author lists are as long, every author after the
+    first is one person (`same_person_same_title`), and the shorter surname
+    is the tail of the longer, word by word. A head (`Rose` / `Rose
+    Gonzales`) stays a conflict, and so does a one-word title, as for
+    `authors_agree_same_title`. The caller checks that the titles are equal
+    under `title_key`."""
+    if len(title_key(source.get("title") or "").split()) < 2:
+        return False
+    doi_s = normalize_doi(source.get("doi") or "")
+    if not doi_s or doi_s != normalize_doi(crossref.get("doi") or ""):
+        return False
+    if not source.get("year") or source.get("year") != crossref.get("year"):
+        return False
+    la, lc = source.get("authors") or [], crossref.get("authors") or []
+    if not la or len(la) != len(lc):
+        return False
+    if not all(same_person_same_title(a, c) for a, c in zip(la[1:], lc[1:])):
+        return False
+    short, long_ = sorted((_surname_words(_surname(source)),
+                           _surname_words(first_author_surname(" and ".join(lc), ""))), key=len)
+    if not short or len(short) == len(long_):
+        return False
+    return long_[-len(short):] == short
+
+
 def _year_relation(source: dict, crossref: dict, others, title_ok: bool,
                    sur_ok: bool | None) -> str | None:
     """How the source year relates to CrossRef's when they differ, or None
@@ -658,7 +688,8 @@ def identity_outcome(source: dict, crossref: dict | None,
     agree. The surname is compared per `_crossref_surname`, under
     `_same_surname`, or, with titles equal under `title_key`,
     `authors_agree_same_title` (a compound surname, authors in another
-    order). The year agrees
+    order) or `_compound_under_one_doi` (a compound the source cut, with a
+    wrong initial, under the source's own DOI). The year agrees
     when equal, or under `_year_relation` (reissue, reprint, online-first),
     where `others` may attest a reissue's publisher and earlier year. Any
     compared axis that disagrees is `conflict`, naming both values."""
@@ -683,6 +714,9 @@ def identity_outcome(source: dict, crossref: dict | None,
     if sur_s and sur_c:
         sur_ok = _same_surname(sur_s, sur_c) or (
             title_eq and authors_agree_same_title(source, crossref))
+        if not sur_ok and title_eq and _compound_under_one_doi(source, crossref):
+            sur_ok = True
+            notes.append(f"compound surname: {name_s} {sur_s}, crossref {sur_c}, one DOI")
         if not sur_ok:
             diffs.append(f"first author: {name_s} {sur_s} vs crossref {sur_c}")
 

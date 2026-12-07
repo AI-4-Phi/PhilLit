@@ -5,8 +5,8 @@ Edge cases the pipeline accepts and will not fix: each is rare, or loses a DOI, 
 ## Identity: Verify and Merge
 
 - **Same surname, title and year.** The title pass compares the first author's surname, not the given names. So two different people who share a surname, a title and a year become one work ("Editor's Note", 2020, Jane Smith / Carl Smith). Measured 2026-12-05: no case in 76 title joins over six runs. (PL-97)
-- **Name shapes that cost a CrossRef DOI.** The work is kept without CrossRef's DOI, and the citation stays correct (PL-82):
-  - a prefix compound surname ("Almagro" / "Almagro Holgado");
+- **Name shapes that cost a CrossRef DOI.** The work is kept without CrossRef's DOI, with the source's fields, so the reference list prints the source's form of the name (PL-82):
+  - a prefix compound surname ("Almagro" / "Almagro Holgado"). A compound the source cuts to its tail is matched when the source's own DOI is CrossRef's (`bib_build._compound_under_one_doi`), so "de Sio" prints as "Santoni de Sio";
   - a particle written as initials ("Barros da Silva Menezes" / "B. S. Menezes");
   - HTML tags in CrossRef's title;
   - an institution as CrossRef's first author;

@@ -1238,3 +1238,50 @@ def test_normalize_decodes_latex_escapes_so_a_live_record_is_its_entry():
                         "author": bb._written("author", 'M{\\"u}ller, Karl'),
                         "year": "2001"}}
     assert bb.record_is_entry(live, entry) is True
+
+
+# --- PL-103: a compound surname cut by the source, under the source's own DOI --
+# desio2021four, phillit-service review a81d02be486b4058 (2026-12-06): S2
+# "F. D. de Sio" (a wrong initial for "Santoni"), CrossRef "Santoni de Sio,
+# Filippo", one DOI. Delivered as "de Sio, F. D." without its DOI.
+
+_GAPS = "Four Responsibility Gaps with Artificial Intelligence: Why they Matter and How to Address them"
+_GAPS_DOI = "10.1007/s13347-021-00450-x"
+
+
+def _desio_s2(**kw):
+    rec = dict(title=_GAPS, authors=("F. D. de Sio", "G. Mecacci"), year=2021,
+               doi=_GAPS_DOI, venue="Philosophy & Technology")
+    rec.update(kw)
+    return n("s2", s2(**rec))
+
+
+def _desio_cr(**kw):
+    rec = dict(title=_GAPS, authors=(("Santoni de Sio", "Filippo"), ("Mecacci", "Giulio")),
+               year="2021", doi=_GAPS_DOI, container="Philosophy & Technology")
+    rec.update(kw)
+    return n("crossref", crossref(**rec))
+
+
+def test_a_cut_compound_surname_under_the_sources_own_doi_matches():
+    out, detail = bb.identity_outcome(_desio_s2(), _desio_cr())
+    assert out == "matched", detail
+    assert "compound surname" in detail
+    _type, fields, _origin = bb.build_fields(_desio_s2(), _desio_cr(), [])
+    assert fields["author"].startswith("Santoni de Sio, Filippo")
+    assert fields["doi"] == _GAPS_DOI
+
+
+@pytest.mark.parametrize("s2_kw, cr_kw", [
+    ({"doi": None}, {}),                                     # no DOI of the source's own
+    ({"doi": "10.1007/other"}, {}),                          # another DOI
+    ({"year": 2022}, {}),                                    # another year
+    ({"title": "Four Responsibility Gaps"}, {}),             # only the main title
+    ({"authors": ("F. D. de Sio", "A. Smith")}, {}),         # the second author differs
+    ({"authors": ("F. D. de Sio",)}, {}),                    # another number of authors
+    ({"authors": ("F. D. Mecacci", "G. Mecacci")}, {}),      # not part of the compound
+    ({}, {"authors": (("de Sio Santoni", "Filippo"), ("Mecacci", "Giulio"))}),  # a head
+])
+def test_a_cut_compound_surname_needs_doi_title_year_and_roster(s2_kw, cr_kw):
+    out, _detail = bb.identity_outcome(_desio_s2(**s2_kw), _desio_cr(**cr_kw))
+    assert out != "matched"
