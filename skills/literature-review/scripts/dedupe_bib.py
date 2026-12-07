@@ -28,8 +28,8 @@ from pybtex.database import parse_string
 # Import identity/matching helpers from bib_identity (single source of truth)
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
-from bib_identity import (dois_name_two_works, fallback_key,  # noqa: E402,F401
-                          is_preprint_doi, normalize_doi, same_work_year,
+from bib_identity import (title_dois_keep_apart, fallback_key,  # noqa: E402,F401
+                          group_roster, is_preprint_doi, normalize_doi, same_work_year,
                           surname_roster, title_key, titles_differ_by_subtitle)
 from bib_comments import is_verbatim_block  # noqa: E402
 from cleaning_marker import has_marker, marker_removed_fields  # noqa: E402
@@ -272,8 +272,8 @@ def extract_doi(entry: str) -> str | None:
 
 
 def _doi_kind(entry: str) -> str | None:
-    """"preprint" (an arXiv or SSRN DOI), "published" (any other DOI) or
-    None (no DOI): merge_entries' rule 1."""
+    """"preprint" (`bib_identity.is_preprint_doi`), "published" (any other
+    DOI) or None (no DOI): merge_entries' rule 1."""
     doi = extract_doi(entry)
     if not doi:
         return None
@@ -975,7 +975,7 @@ def dedupe_by_title_key(
     substantive field the loser had and it lacked (merge_entries alone is
     winner-take-all). DOI identity is tracked per GROUP:
     a merge is refused when the two groups' DOI sets name two works
-    (`bib_identity.dois_name_two_works`): a preprint and its published
+    (`bib_identity.title_dois_keep_apart`): a preprint and its published
     version, one DOI of each kind and one roster of surnames, join (PL-102).
     ACCEPTED RESIDUAL: the pass streams, so a preprint beside TWO publisher
     copies of one title, year and roster joins whichever comes first; three
@@ -999,6 +999,7 @@ def dedupe_by_title_key(
         raise ValueError("dedupe_by_title_key: events needs origin (events name identities)")
     seen_titles: dict[tuple, str] = {}
     group_dois: dict[str, set] = {}
+    group_rosters: dict[str, set] = {}   # every member's surname roster
     title_dupes: list[str] = []
     for key, entry in list(seen.items()):
         if key not in seen:  # already removed as a loser earlier this pass
@@ -1011,9 +1012,10 @@ def dedupe_by_title_key(
         if fkey in seen_titles:
             existing_key = seen_titles[fkey]
             existing_dois = group_dois.get(existing_key, set())
-            # DOI sets that name two works (dois_name_two_works): keep both.
-            if dois_name_two_works(new_dois, _roster(entry), existing_dois,
-                                   _roster(seen[existing_key])):
+            # DOI sets that name two works (title_dois_keep_apart): keep both.
+            existing_rosters = group_rosters.get(existing_key, set())
+            if title_dois_keep_apart(new_dois, _roster(entry), existing_dois,
+                                     group_roster(existing_rosters)):
                 continue
             survivor, loser = _join(seen, existing_key, key, "title", "share title-key",
                                     origin=origin, merged_from=merged_from, remaps=remaps,
@@ -1021,10 +1023,13 @@ def dedupe_by_title_key(
             seen_titles[fkey] = survivor
             group_dois.pop(loser, None)
             group_dois[survivor] = existing_dois | new_dois
+            group_rosters.pop(loser, None)
+            group_rosters[survivor] = existing_rosters | {_roster(entry)}
             title_dupes.append(loser)
         else:
             seen_titles[fkey] = key
             group_dois[key] = new_dois
+            group_rosters[key] = {_roster(entry)}
     return title_dupes
 
 

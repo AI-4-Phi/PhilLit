@@ -919,5 +919,27 @@ def test_an_unparseable_bib_for_the_resolver_suppresses_nothing(tmp_path, monkey
     def boom(*_a, **_k):
         raise ValueError("no")
     import generate_bibliography
-    monkeypatch.setattr(generate_bibliography, "collision_dropped_keys", boom)
+    monkeypatch.setattr(generate_bibliography, "unlisted_matched_keys", boom)
     assert check_evidence._collision_dropped("x", str(tmp_path / "missing.bib")) == set()
+
+
+def test_a_preprint_the_reference_list_merges_into_its_publication_gets_no_line(tmp_path):
+    """Round-2 review: dropped by the dedup, not by collision resolution."""
+    bib = """@article{kay2024pre,
+  author = {Kay, Jackie},
+  title = {Epistemic Injustice in Generative AI},
+  year = {2024},
+  doi = {10.48550/arxiv.2408.11441},
+  keywords = {EVIDENCE-NONE}
+}
+
+@article{kay2024pub,
+  author = {Kay, Jackie},
+  title = {Epistemic Injustice in Generative AI},
+  year = {2024},
+  doi = {10.1609/aies.v7i1.31671},
+  keywords = {EVIDENCE-ABSTRACT}
+}"""
+    r = _run(tmp_path, "Kay (2024) argues that generative AI can wrong speakers.\n", bib)
+    assert r.returncode == 0, r.stderr
+    assert "kay2024pre" not in r.stdout

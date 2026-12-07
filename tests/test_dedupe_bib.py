@@ -3383,3 +3383,18 @@ def test_a_keyword_that_contains_low_is_no_rating():
     a = "@article{a,\n  title = {T},\n  year = {2020},\n  keywords = {Low-Resource NLP}\n}\n"
     b = "@article{b,\n  title = {T},\n  year = {2020}\n}\n"
     assert merge_entries(a, b)[1] == "kept existing (not rated)"
+
+
+def test_a_doi_less_winner_cannot_carry_a_preprint_to_another_works_publisher():
+    """Round-2 review: the roster check read the survivor's text, which a
+    DOI-less winner rewrites while the group keeps the preprint's DOI."""
+    from dedupe_bib import dedupe_entries
+    pre = _kay("kpre", "10.48550/arxiv.2408.11441").replace(
+        "Kay, Jackie and Kasirzadeh, Atoosa", "Kay, Jackie and Patel, Priya").replace(
+        "  abstract = {An abstract.},\n", "")   # so the DOI-less copy wins and drifts
+    nodoi = _kay("knodoi", "x").replace("  doi = {x},\n", "")
+    pub = _kay("kpub", "10.1609/aies.v7i1.31671").replace("  abstract = {An abstract.},\n", "")
+    outcome = dedupe_entries([("a.bib", pre), ("b.bib", nodoi), ("c.bib", pub)],
+                             out=lambda s: None, err=lambda s: None)
+    assert len(outcome.seen) == 2
+    assert any("10.1609/aies.v7i1.31671" in t for t in outcome.seen.values())

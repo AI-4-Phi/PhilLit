@@ -3070,6 +3070,20 @@ class TestTitleMentionWiring:
                 doi="10.1609/aies.v7i1.31671")))
         assert len(find_cited_entries(prose, bib)) == 2
 
+    @pytest.mark.parametrize("name", ["F. D. de Sio", "de Sio, F. D.", "Ludwig van Beethoven",
+                                      "van Beethoven, Ludwig", "Jasmine B. Gonzales Rose"])
+    def test_the_three_sites_read_one_roster(self, name):
+        """dedupe_bib and year_suffix read the raw author field, this module
+        reads pybtex persons: all must give one roster, or two sites could
+        disagree on a version pair (round-2 review)."""
+        import dedupe_bib
+        from bib_identity import surname_roster
+        raw = f"{name} and Mecacci, Giulio"
+        entry = _make_entry(authors=[name, "Mecacci, Giulio"], year="2021", title="T")
+        text = "@article{k,\n  author = {" + raw + "},\n  title = {T},\n  year = {2021}\n}\n"
+        import generate_bibliography as gb
+        assert gb._roster(entry) == surname_roster(raw) == dedupe_bib._roster(text)
+
     def test_author_year_cited_and_title_mentioned_not_double_added(self):
         """An entry cited author-year AND title-mentioned appears once:
         the inclusion loop skips keys already among kept records."""

@@ -566,7 +566,7 @@ def prose_only(md: str) -> str:
 
 
 def _collision_dropped(review_text: str, bib_path: str) -> set[str]:
-    """`generate_bibliography.collision_dropped_keys` for this review and bib;
+    """`generate_bibliography.unlisted_matched_keys` for this review and bib;
     the empty set, with a stderr note, when the import, the parse or the
     resolution fails (these lines are telemetry, so a failure here reports
     more, never less). The resolver's own notes are swallowed, on both
@@ -579,7 +579,7 @@ def _collision_dropped(review_text: str, bib_path: str) -> set[str]:
             # so both scripts name one work per citation.
             import generate_bibliography  # noqa: PLC0415
             data = generate_bibliography.parse_file(bib_path, bib_format="bibtex")
-            return generate_bibliography.collision_dropped_keys(review_text, data)
+            return generate_bibliography.unlisted_matched_keys(review_text, data)
     except Exception as exc:  # noqa: BLE001 - telemetry must not crash Check
         print(f"check_evidence: citation resolution skipped: {type(exc).__name__}: {exc}",
               file=sys.stderr)
@@ -646,8 +646,8 @@ def main() -> int:
         cited_status[key] = {"positions": positions, "status": info["status"],
                              "items": info["items"]}
         if key in dropped:
-            # The reference list resolves every citation that could name this
-            # entry to another one (PL-104). The status checks below still
+            # The reference list does not list this entry: it resolved every
+            # citation that could name it to another one, or merged it (PL-104). The status checks below still
             # see it: they guard a stated retraction, and stay on the wider set.
             continue
         tier = info["tier"]

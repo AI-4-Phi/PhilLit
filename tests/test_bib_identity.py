@@ -669,11 +669,30 @@ def test_doi_sets_compare_normalized_spellings():
 
 
 def test_a_version_pair_needs_one_roster():
-    from bib_identity import dois_name_two_works, surname_roster
+    from bib_identity import title_dois_keep_apart, surname_roster
     pre, pub = {"10.48550/arxiv.1"}, {"10.1/x"}
     kay = surname_roster("Kay, Jackie and Atoosa Kasirzadeh")
     assert kay == ("kay", "kasirzadeh")
-    assert not dois_name_two_works(pre, kay, pub, surname_roster("J. Kay and Kasirzadeh, A."))
-    assert dois_name_two_works(pre, kay, pub, surname_roster("Kay, Jackie and Patel, Priya"))
-    assert dois_name_two_works(pre, (), pub, ())        # no roster: no evidence
-    assert not dois_name_two_works(set(), (), pub, ())  # one side without DOI: as before
+    assert not title_dois_keep_apart(pre, kay, pub, surname_roster("J. Kay and Kasirzadeh, A."))
+    assert title_dois_keep_apart(pre, kay, pub, surname_roster("Kay, Jackie and Patel, Priya"))
+    assert title_dois_keep_apart(pre, (), pub, ())        # no roster: no evidence
+    assert not title_dois_keep_apart(set(), (), pub, ())  # one side without DOI: as before
+
+
+@pytest.mark.parametrize("doi, preprint", [
+    ("10.21203/rs.3.rs-1234567/v1", True),        # Research Square, both forms
+    ("10.21203/rs-1234567/v1", True),
+    ("10.1101/2024.08.15.578123", True),          # bioRxiv / medRxiv
+    ("10.1101/gr.123456.111", False),             # a Cold Spring Harbor journal
+    ("10.31234/osf.io/abc12", True),
+])
+def test_more_preprint_servers(doi, preprint):
+    from bib_identity import is_preprint_doi
+    assert is_preprint_doi(doi) is preprint
+
+
+def test_group_roster():
+    from bib_identity import group_roster
+    assert group_roster({("kay", "kasirzadeh")}) == ("kay", "kasirzadeh")
+    assert group_roster({("kay", "kasirzadeh"), ("kay", "patel")}) == ()
+    assert group_roster(set()) == ()

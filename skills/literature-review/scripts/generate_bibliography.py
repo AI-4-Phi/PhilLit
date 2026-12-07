@@ -22,8 +22,8 @@ _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
 from bib_validator import LATEX_ESCAPES  # noqa: E402
 from bib_identity import (  # noqa: E402
-    ascii_variants, contract_fold, dois_name_two_works, fallback_key,
-    is_preprint_doi, normalize_doi, same_work_key, same_work_year,
+    ascii_variants, contract_fold, title_dois_keep_apart, fallback_key,
+    group_roster, is_preprint_doi, normalize_doi, same_work_key, same_work_year,
     surname_roster, title_key, translit_fold,
 )
 from cleaning_marker import has_marker, marker_removed_fields  # noqa: E402
@@ -500,7 +500,7 @@ def _verified_fulltext(entry) -> bool:
 
 
 def _doi_kind(entry) -> str | None:
-    """"preprint" (an arXiv or SSRN DOI), "published" (any other DOI) or
+    """"preprint" (`bib_identity.is_preprint_doi`), "published" (any other DOI) or
     None: a preprint loses to its published version (dedupe_bib's rule)."""
     doi = _get_field(entry, "doi")
     if not doi:
@@ -2103,7 +2103,7 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
     substantive fields (tie-break: lexicographically-first citation key); the
     survivor additionally UNIONs in any substantive field only the loser had.
     DOI identity is tracked per dedup GROUP: a fallback-key merge is refused when
-    the two groups' DOI sets name two works (`dois_name_two_works`: a preprint
+    the two groups' DOI sets name two works (`title_dois_keep_apart`: a preprint
     and its published version, with one roster of surnames, are one work).
 
     A `## References` section already in the file is NOT prose and is stripped
@@ -2125,7 +2125,9 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
     from a sanctioned both-editions citation.
     """
     prose = _strip_references_section(review_text)
-    title_mentioned, _matched, records = _resolved_matches(prose, bib_data)
+    title_mentioned = _title_mentions(prose, bib_data)
+    records = _resolve_collisions(
+        _collect_matches(prose, bib_data), prose, frozenset(title_mentioned))
 
     # Entries the prose cites by TITLE alone (or whose author-year
     # never matched -- e.g. the year pushed outside _MATCH_WINDOW by the
@@ -2149,6 +2151,7 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
     seen_dois = {}  # normalized_doi -> citation_key
     seen_titles = {}  # (title, year, surname) -> citation_key
     group_dois = {}  # citation_key -> set of normalized DOIs across the group
+    group_rosters = {}  # citation_key -> every member's surname roster
 
     for record in records:
         key = record["key"]
@@ -2173,14 +2176,15 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
         elif fkey is not None and fkey in seen_titles:
             candidate = seen_titles[fkey]
             cand_dois = group_dois.get(candidate, set())
-            # DOI sets that name two works (dois_name_two_works): keep both.
-            if not dois_name_two_works(new_dois, _roster(entry), cand_dois,
-                                       _roster(cited[candidate])):
+            # DOI sets that name two works (title_dois_keep_apart): keep both.
+            if not title_dois_keep_apart(new_dois, _roster(entry), cand_dois,
+                                         group_roster(group_rosters.get(candidate, set()))):
                 existing_key = candidate
 
         if existing_key is not None:
             existing_entry = cited[existing_key]
             merged_dois = group_dois.get(existing_key, set()) | new_dois
+            merged_rosters = group_rosters.get(existing_key, set()) | {_roster(entry)}
             new_score = _substantive_field_count(entry)
             old_score = _substantive_field_count(existing_entry)
             kinds = (_doi_kind(entry), _doi_kind(existing_entry))
@@ -2207,6 +2211,8 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
                 _remap_index(seen_titles, existing_key, key)
                 group_dois.pop(existing_key, None)
                 group_dois[key] = merged_dois
+                group_rosters.pop(existing_key, None)
+                group_rosters[key] = merged_rosters
                 if norm_doi:
                     seen_dois[norm_doi] = key
                 if fkey is not None:
@@ -2218,6 +2224,7 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
                 _union_substantive_fields(existing_entry, entry, union_fields)
                 _carry_year_suffix(existing_entry, existing_key, entry, key)
                 group_dois[existing_key] = merged_dois
+                group_rosters[existing_key] = merged_rosters
                 if norm_doi:
                     # A DOI the loser carried now resolves to the surviving winner.
                     seen_dois[norm_doi] = existing_key
@@ -2233,6 +2240,7 @@ def find_cited_entries(review_text: str, bib_data) -> list[tuple[str, object]]:
         if fkey is not None and fkey not in seen_titles:
             seen_titles[fkey] = key
         group_dois[key] = new_dois
+        group_rosters[key] = {_roster(entry)}
         cited[key] = entry
 
     return list(cited.items())
@@ -2343,26 +2351,18 @@ def warn_lone_letters(cited: list, bib_data) -> None:
               " report this line in the final summary", file=sys.stderr)
 
 
-def _resolved_matches(prose: str, bib_data) -> tuple[dict, list[dict], list[dict]]:
-    """(title mentions, matched records, records kept by _resolve_collisions)
-    for `prose` with its References section already stripped: the one
-    resolution find_cited_entries and collision_dropped_keys share."""
-    title_mentioned = _title_mentions(prose, bib_data)
-    matched = _collect_matches(prose, bib_data)
-    return title_mentioned, list(matched), _resolve_collisions(
-        matched, prose, frozenset(title_mentioned))
-
-
-def collision_dropped_keys(review_text: str, bib_data) -> set[str]:
-    """Keys whose surname and year the prose matches but which collision
-    resolution drops: the reference list does not list them, because every
-    citation that could name them names another entry ("Green and Chen
-    (2021)" against green2021reply and green2021algorithmic). check_evidence
-    skips its per-work lines for these keys, so both scripts name one work
-    for one citation (PL-104). Prints only to stderr, as the resolver does."""
-    titles, matched, kept = _resolved_matches(_strip_references_section(review_text), bib_data)
-    # find_cited_entries adds title-mentioned entries back after resolution.
-    return {r["key"] for r in matched} - {r["key"] for r in kept} - set(titles)
+def unlisted_matched_keys(review_text: str, bib_data) -> set[str]:
+    """Keys whose surname and year the prose matches but which the reference
+    list does not list: collision resolution dropped them (every citation
+    that could name them names another entry: "Green and Chen (2021)"
+    against green2021reply and green2021algorithmic), or the dedup merged
+    them into another entry (a preprint into its published version).
+    check_evidence skips its per-work lines for these keys, so both scripts
+    name one work for one citation (PL-104). Mutates `bib_data` as
+    find_cited_entries does: pass a parse of its own. Prints only to stderr."""
+    prose = _strip_references_section(review_text)
+    matched = {r["key"] for r in _collect_matches(prose, bib_data)}
+    return matched - {key for key, _entry in find_cited_entries(review_text, bib_data)}
 
 
 def generate_references(entries: list[tuple[str, object]]) -> str:

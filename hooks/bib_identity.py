@@ -322,20 +322,25 @@ def normalize_doi(doi: str) -> str:
 # A server missing here counts as a publisher: its copy and the journal's then
 # stay two works, which is the old behaviour, never a false join.
 PREPRINT_DOI_PREFIXES = ("10.48550/arxiv.", "10.2139/ssrn.", "10.31219/osf.io/",
-                         "10.31234/osf.io/", "10.31235/osf.io/", "10.21203/rs.",
+                         "10.31234/osf.io/", "10.31235/osf.io/", "10.21203/rs",
                          "10.20944/preprints")
+# bioRxiv and medRxiv share 10.1101 with the Cold Spring Harbor journals
+# (10.1101/gr.123456); only their date-shaped DOIs are preprints.
+_BIORXIV_DOI_RE = re.compile(r"10\.1101/\d{4}\.\d{2}\.\d{2}\.")
 
 
 def is_preprint_doi(doi: str) -> bool:
-    """Is `doi` a preprint server's DOI (`PREPRINT_DOI_PREFIXES`)?"""
-    return normalize_doi(doi).startswith(PREPRINT_DOI_PREFIXES)
+    """Is `doi` a preprint server's DOI (`PREPRINT_DOI_PREFIXES`, or a
+    date-shaped bioRxiv/medRxiv DOI)?"""
+    d = normalize_doi(doi)
+    return d.startswith(PREPRINT_DOI_PREFIXES) or bool(_BIORXIV_DOI_RE.match(d))
 
 
 def doi_sets_conflict(a: set, b: set) -> bool:
     """Do two same-title groups' DOI sets name two works by their DOIs
     alone? Only when both carry publisher DOIs and those differ, or both
     carry preprint DOIs and those differ. A preprint DOI against a publisher
-    DOI is no conflict here; `dois_name_two_works` then asks the authors."""
+    DOI is no conflict here; `title_dois_keep_apart` then asks the authors."""
     a = {normalize_doi(d) for d in a if d}
     b = {normalize_doi(d) for d in b if d}
     pre_a = {d for d in a if is_preprint_doi(d)}
@@ -352,7 +357,7 @@ def surname_roster(author: str | None, editor: str | None = "") -> tuple[str, ..
     return tuple(title_key(first_author_surname(n, "")) for n in split_author_list(field))
 
 
-def dois_name_two_works(a: set, roster_a: tuple, b: set, roster_b: tuple) -> bool:
+def title_dois_keep_apart(a: set, roster_a: tuple, b: set, roster_b: tuple) -> bool:
     """The DOI veto of the title passes (dedupe_bib, generate_bibliography,
     year_suffix), for two groups already sharing a title, a year and a first
     surname. Two works when their DOI sets conflict (`doi_sets_conflict`).
@@ -368,6 +373,14 @@ def dois_name_two_works(a: set, roster_a: tuple, b: set, roster_b: tuple) -> boo
     if a and b and a != b:
         return not roster_a or roster_a != roster_b
     return False
+
+
+def group_roster(rosters: set) -> tuple[str, ...]:
+    """The one roster a title group's members all share, or () when they
+    disagree or have none. Callers keep every member's roster: a survivor's
+    text alone can carry a DOI-less winner's authors, while the group keeps
+    another member's DOI (PL-102, review). () then refuses a version join."""
+    return next(iter(rosters)) if len(rosters) == 1 else ()
 
 
 # Integral-year grammar for year_key: optional sign, ASCII digits, and an
