@@ -76,7 +76,7 @@ intellectual self-trust, and the empirical literature on automation bias.
 Include the recent discussion of chatbot sycophancy.
 ```
 
-PhilLit asks questions only before it starts: whether you have a copy of a work your request names whose PDF it could not find, whether to continue an earlier review it finds unfinished, and what to do when another review in the folder is still active. After that the review runs on its own in the background; its progress shows in `/workflows`. If the session ends or a usage limit stops the review, start the same request again in the same folder: PhilLit continues where it stopped.
+PhilLit asks questions only before it starts: whether you have a copy of a work your request names whose PDF it could not find, whether to continue an earlier review it finds unfinished, and what to do when another review in the folder is still active. After that the review runs on its own in the background; its progress shows in `/workflows`. If the session ends or a usage limit stops the review, start the same request again in the same folder: PhilLit continues where it stopped. Do not resume it with `p` in `/workflows`: that restarts the old run's unfinished agents.
 
 **Updating**: plugins from third-party marketplaces do not auto-update by default. To get the newest version:
 
