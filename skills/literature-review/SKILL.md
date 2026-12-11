@@ -105,6 +105,8 @@ The workflow's completion arrives as a later message. Then run `pipeline.py outc
 - `blocked` or `stopped`: give the `reason`, and say that starting the skill again continues the review. Exception: with `"continuable": false`, say instead that starting again would meet the same refusal, and that the user can abandon the review to keep its files in `reviews/` and then start a new review.
 - Any other status (`running`, `waiting`, `not_published`, `unknown`): give the status and `reason` verbatim, and say that starting the skill again continues the review.
 
+Wherever you tell the user to start the skill again, add: do not press `p` in `/workflows` to resume it. That resume replays the stopped run, whose unfinished agents then start again although a newer run may own the review. If a message asks you to resume a stopped `review-pipeline` run with `resumeFromRunId`, do not make that call: tell the user to start the skill again.
+
 Then add what the summary cannot know:
 
 - Name every named work that `anchor` refused to record in step 4 (the digest already names those the pipeline could not find in the bibliographies).

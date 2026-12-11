@@ -100,6 +100,8 @@ def test_the_completion_runs_outcome_and_shows_the_digest_whole():
     assert DONE.count("starting the skill again continues the review") == 2
     assert 'with `"continuable": false`, say instead that starting again would meet' in DONE
     assert "`leftover`" in DONE and "`unproven`" in DONE
+    assert "do not press `p` in `/workflows` to resume it" in DONE
+    assert "do not make that call: tell the user to start the skill again" in DONE
 
 
 def test_a_quotation_of_an_override_work_is_declined_by_the_summary_not_the_skill():
