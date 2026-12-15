@@ -209,6 +209,98 @@ NODOI = {"doi": None, "title": "Moral Luck: Philosophical Papers 1973-1980",
          "surname": "Williams", "year": "1981"}
 
 
+BOOK = {"doi": "10.1093/oso/9780199560080.001.0001", "title": "Making Morality Work",
+        "surname": "Smith", "year": "2018"}
+BOOK_FRONT = ["", page("Making Morality Work"), ""]   # blank, half title, blank
+
+
+def book(*front, n=60):
+    front = list(front)
+    return front + [page(*body(12))] * (n - len(front))
+
+
+class TestIdentityDoiBookTitlePage:
+    """A book prints its ISBN, not its DOI, and its title page comes after
+    blank pages, a half title and a series list."""
+
+    def test_title_page_on_page_four_of_a_long_pdf(self):
+        pages = book(*BOOK_FRONT, page("Making Morality Work", "Holly M. Smith"))
+        assert ft.identity_ok(pages, BOOK) == (True, "title_page")
+
+    def test_title_page_on_page_eight_not_nine(self):
+        title = page("Making Morality Work", "Holly M. Smith")
+        assert ft.identity_ok(book(*BOOK_FRONT, "", "", "", "", title), BOOK) == (True, "title_page")
+        assert ft.identity_ok(book(*BOOK_FRONT, "", "", "", "", "", title), BOOK) == (False, "no_match")
+
+    def test_a_short_pdf_keeps_pages_one_to_three(self):
+        pages = book(*BOOK_FRONT, page("Making Morality Work", "Holly M. Smith"),
+                     n=ft.BOOK_MIN_PAGES - 1)
+        assert ft.identity_ok(pages, BOOK) == (False, "no_match")
+        assert ft.identity_ok(pages + [page(*body())], BOOK) == (True, "title_page")
+
+    def test_a_long_page_is_not_a_title_page(self):
+        """A contents page or a series list names the work with its author."""
+        listing = page("Making Morality Work", "Holly M. Smith", *body(4))
+        assert len(ft.match_fold(listing)) > ft.TITLE_PAGE_MAX_CHARS
+        assert ft.identity_ok(book(*BOOK_FRONT, listing), BOOK) == (False, "no_match")
+
+    def test_the_full_title_not_the_part_before_the_subtitle(self):
+        work = dict(BOOK, title="Living with Uncertainty: The Moral Significance of Ignorance",
+                    surname="Zimmerman")
+        half = page("Living with Uncertainty", "Michael J. Zimmerman")
+        full = page("Living with Uncertainty", "The Moral Significance of Ignorance",
+                    "Michael J. Zimmerman")
+        assert ft.identity_ok(book("", "", "", half), work) == (False, "no_match")
+        assert ft.identity_ok(book("", "", "", full), work) == (True, "title_page")
+
+    def test_title_page_needs_the_surname(self):
+        pages = book(*BOOK_FRONT, page("Making Morality Work"), page("Holly M. Smith"))
+        assert ft.identity_ok(pages, BOOK) == (False, "no_match")
+
+    def test_another_doi_on_page_one_still_rejects(self):
+        pages = book(page("doi:10.1017/cbo9780511481505"), "", "",
+                     page("Making Morality Work", "Holly M. Smith"))
+        assert ft.identity_ok(pages, BOOK) == (False, "other_doi_page1")
+
+    def test_another_doi_on_the_title_page_rejects(self):
+        other = page("Making Morality Work", "Holly M. Smith", "doi:10.1017/cbo9780511481505")
+        own = page("Making Morality Work", "Holly M. Smith", "doi:" + BOOK["doi"])
+        assert ft.identity_ok(book(*BOOK_FRONT, other), BOOK) == (False, "no_match")
+        assert ft.identity_ok(book("", "", "", own), BOOK) == (True, "title_page")
+
+    def test_the_page_limit_is_200_folded_characters(self):
+        head = page("Making Morality Work", "Holly M. Smith")
+        at = head + "\n" + "x" * (200 - len(ft.match_fold(head)) - 1)
+        assert len(ft.match_fold(at)) == 200 == ft.TITLE_PAGE_MAX_CHARS
+        assert ft.identity_ok(book(*BOOK_FRONT, at), BOOK) == (True, "title_page")
+        assert ft.identity_ok(book(*BOOK_FRONT, at + "x"), BOOK) == (False, "no_match")
+
+    def test_the_long_pdf_starts_at_50_pages(self):
+        assert ft.BOOK_MIN_PAGES == 50 and ft.BOOK_HEAD_PAGES == 8
+
+    def test_page_three_keeps_the_old_rule_without_the_limit(self):
+        listing = page("Making Morality Work", "Holly M. Smith", *body(4))
+        assert ft.identity_ok(book("", "", listing), BOOK) == (True, "title")
+
+    def test_residual_a_short_series_list_passes_as_the_listed_work(self):
+        """Accepted residual (module docstring): a short page of another book
+        that names the work and its author."""
+        tail = page("Alexander R. Pruss The Principle of Sufficient Reason",
+                    "Holly M. Smith Making Morality Work")
+        assert ft.identity_ok(book("", "", "", tail), BOOK) == (True, "title_page")
+
+    def test_a_no_doi_work_keeps_rule_a(self):
+        pages = book(*BOOK_FRONT, "", "", page("Making Morality Work", "Holly M. Smith"))
+        assert ft.identity_ok(pages, dict(BOOK, doi=None)) == (False, "no_match")
+
+    def test_the_stored_text_gives_the_same_answer(self):
+        """The barrier re-runs the rule on the rendered text's pages."""
+        pages = book(*BOOK_FRONT, page("Making Morality Work", "Holly M. Smith"))
+        back = ft.pages_from_text(ft.render_text(pages, None))
+        assert len(back) == len(pages)
+        assert ft.identity_ok(back, BOOK) == (True, "title_page")
+
+
 class TestIdentityRuleA:
     def test_phrase_cut_at_subtitle_at_head_of_page(self):
         pages = [page("Cambridge University Press"),

@@ -20,6 +20,18 @@ DOI not of `DOI_SHAPE` (`none`, `forthcoming`) counts as no DOI.
   characters of one of pages 1-3, with the surname on that page. 137/150
   right, 0 wrong accepts in 150x149 pairs. Anywhere in pages 1-3 (the old
   rule) gave 138/150 with 1 wrong, and let CVs and citing papers through.
+- DOI work, long PDF: a PDF of at least 50 pages also passes when the same
+  phrase and surname test holds on one of pages 4-8 whose fold has at most
+  200 characters (a title page) and prints no other DOI. A book prints its ISBN, not its DOI, and
+  blank pages, a half title and a series list push the title page past
+  page 3. Measured by `docs/known-issues/fulltext-identity-books-2026-12-15/`
+  (local only) on 1,156 Zotero book PDFs, each given a DOI no page prints,
+  against its own record and every other: 806 right (pages 1-3 alone: 470)
+  and 82 wrong pairs (pages 1-3 alone: 77) in 1.3 million. Without the
+  limit the same window gave 846 right and 144 wrong (contents pages,
+  series lists), and 250 characters 818 and 83, the added wrong pair a
+  series list's 248-character last page; rule A's cut phrase added wrong pairs at
+  every window. No verdict changed on the sets above.
 - No-DOI work, rule A: the phrase is the first 6 folded words of the title
   cut at its first `:`, `?` or `.` when that part folds to at least 2
   words; it needs at least 2 words (`short_title`: "Data" matched unrelated
@@ -40,6 +52,10 @@ DOI not of `DOI_SHAPE` (`none`, `forthcoming`) counts as no DOI.
   footnote marks). It also builds `canonical_identity` and `slug_for`, so it
   never changes for matching: `match_fold` does. Unless the DOI matched,
   an empty title or surname rejects (an empty string is "in" every text).
+- Residual, accepted: a book that lists another work near the top of one
+  of its first pages with that work's author (a series list, "also by the
+  author", a companion to the work) passes as that work: the 77 and 82
+  wrong pairs above, mostly short titles ("Perfectionism", "Republic").
 - Residual, accepted: a partial copy (front matter, a publisher preview,
   one chapter) of the right work passes; no tested rule (page count, word
   bounds, position) removed one without losing right PDFs.
@@ -231,6 +247,11 @@ def fold(text: str) -> str:
 _APOSTROPHES = re.compile(r"['\u2018\u2019\u02bc\u02b9\u2032`\u00b4]")
 _GLUED_DIGITS = re.compile(r"(?<=[a-z])\d{1,2}\b")   # affiliation marks: 1-2 digits, never a year
 SQUASH_MIN_CHARS = 20
+# A book's title page: front matter pushes it past page 3 (see the module
+# docstring, "DOI work, long PDF").
+BOOK_MIN_PAGES = 50
+BOOK_HEAD_PAGES = 8
+TITLE_PAGE_MAX_CHARS = 200
 
 
 def drop_apostrophes(text: str) -> str:
@@ -329,8 +350,9 @@ def _forms(text: str, phrase) -> list[str]:
 def identity_ok(pages: list[str], identity: Mapping) -> tuple[bool, str]:
     """Is this PDF (raw `extract_pages` output) the work? (ok, reason).
 
-    Accept reasons: "doi", "title" (DOI work, title fallback), "title_head"
-    (no-DOI rule A). Reject reasons: "empty_identity", "short_title" (a
+    Accept reasons: "doi", "title" (DOI work, title fallback), "title_page"
+    (the same on a long PDF's title page, pages 4-8), "title_head" (no-DOI
+    rule A). Reject reasons: "empty_identity", "short_title" (a
     no-DOI phrase under 2 words), "other_doi_page1", "no_match"."""
     doi = normalize_doi(identity.get("doi") or "")
     if not DOI_SHAPE.fullmatch(doi):   # a placeholder would "match" any page
@@ -352,7 +374,15 @@ def identity_ok(pages: list[str], identity: Mapping) -> tuple[bool, str]:
         phrases = _forms(title, title_phrase)
         if not phrases or not surnames:
             return False, "empty_identity"
-        return (True, "title") if _head_match(pages[:3], phrases, surnames) else (False, "no_match")
+        if _head_match(pages[:3], phrases, surnames):
+            return True, "title"
+        if len(pages) >= BOOK_MIN_PAGES:
+            late = [p for p in pages[3:BOOK_HEAD_PAGES]
+                    if len(match_fold(p)) <= TITLE_PAGE_MAX_CHARS
+                    and all(x.lower().rstrip(".,;)") == doi for x in DOI_RE.findall(p))]
+            if _head_match(late, phrases, surnames):
+                return True, "title_page"
+        return False, "no_match"
     phrases = _forms(title, title_phrase_cut)
     if not phrases or not surnames:
         return False, "empty_identity"
@@ -599,7 +629,8 @@ def identity_matches(blob_identity, fields: Mapping, text: str | None = None) ->
     # for a no-DOI one, even when the survivor gained a DOI. Measured on the
     # PL-33 PDF (a Cambridge book, DOI on sheet 6, title spread over sheet 1
     # in repeated words): rule A passes both titles, the DOI rule only the
-    # short one, since it reads pages 1-3 and the full title's first 6 words.
+    # short one, since it needs the full title's first 6 words near the top
+    # of one page.
     ok, _why = identity_ok(pages_from_text(text), {
         "doi": stored_doi,
         "title": fields.get("title") or "",

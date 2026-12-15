@@ -28,6 +28,9 @@ evidence.
 - **Identity bar: the DOI string in the first 3 pages; else the title's
   first 6 words as a phrase plus the first-author surname, with no other
   DOI on page 1** (every page-1 DOI must equal the work's in full).
+  A PDF of 50 pages or more also passes on a short page among pages 4-8 that
+  carries the title and surname
+  (books print the ISBN; measured in `fulltext.py`'s docstring).
   Measured on 148 Zotero PDFs with a DOI
   (`docs/known-issues/fulltext-identity-measurement-2026-10-21/`): accepts
   about 95% of right papers; against every other sampled item (148 x 147
