@@ -608,6 +608,20 @@ class TestVetVenues:
         assert result["looked_up"] == 2
         assert result["skipped_cap"] == 3  # reported, never silent
 
+    @pytest.mark.parametrize("value, cap", [("3", 3), ("", 2), ("0", 2), ("-4", 2),
+                                            ("many", 2), ("2.5", 2), (" 4 ", 4)])
+    def test_cap_env_override(self, monkeypatch, isolated_cache, value, cap):
+        # PHILLIT_VET_MAX_LOOKUPS: a positive integer replaces the default;
+        # anything else keeps it. Read per call, not at import.
+        monkeypatch.setenv("OPENALEX_API_KEY", "test-key")
+        monkeypatch.setattr(vv, "MAX_LOOKUPS_PER_RUN", 2)
+        monkeypatch.setenv("PHILLIT_VET_MAX_LOOKUPS", value)
+        monkeypatch.setattr(vv.requests, "get", lambda *a, **k: FakeResponse(payload={"results": []}))
+        result = vv.vet_venues([f"Journal {i}" for i in range(6)])
+        assert result["looked_up"] == cap
+        assert result["skipped_cap"] == 6 - cap
+        assert result["reason"] == f"lookup cap ({cap}) reached"
+
     def test_vet_venues_passes_headers_to_lookup(self, monkeypatch, isolated_cache):
         monkeypatch.setenv("OPENALEX_API_KEY", "sekret")
         seen = {}

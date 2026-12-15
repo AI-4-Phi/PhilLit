@@ -115,7 +115,9 @@ H_INDEX_THRESHOLD = 15
 # ~40-80 distinct journals).
 CACHE_TTL_SECONDS = 180 * 24 * 3600
 # Bounds the spend of a single run: 80 lookups = 800 of a keyed 10,000/day.
-# Overflow is REPORTED, never silent.
+# Overflow is REPORTED, never silent. PHILLIT_VET_MAX_LOOKUPS overrides it
+# (`_max_lookups`): a host whose every review starts with a cold cache (one
+# cache per tenant) reaches 80 on a large review.
 MAX_LOOKUPS_PER_RUN = 80
 # 80 cold names at a 30s timeout is 40 minutes inside the workflow's slowest
 # step -- both bounds stop a pass early rather than let it run that long.
@@ -392,6 +394,16 @@ def _vetting_mode() -> str:
     return "invalid"
 
 
+def _max_lookups() -> int:
+    """The run's lookup cap: PHILLIT_VET_MAX_LOOKUPS when it is a positive
+    integer, else MAX_LOOKUPS_PER_RUN. Read per call, never at import (the
+    caller loads .env in main()). The deadline still bounds the pass."""
+    value = os.environ.get("PHILLIT_VET_MAX_LOOKUPS", "").strip()
+    if value.isdigit() and int(value) > 0:
+        return int(value)
+    return MAX_LOOKUPS_PER_RUN
+
+
 def vet_venues(names, deadline: float | None = None) -> dict:
     """Resolve every distinct venue name and apply the rule. Never raises.
 
@@ -471,6 +483,7 @@ def vet_venues(names, deadline: float | None = None) -> dict:
         if deadline is None:
             deadline = time.monotonic() + PASS_DEADLINE_SECONDS
         consecutive_errors = 0
+        max_lookups = _max_lookups()
 
         stage = "vetting venues"
         for venue in distinct:
@@ -483,11 +496,11 @@ def vet_venues(names, deadline: float | None = None) -> dict:
             else:
                 # Cache hits do not count against the cap or the deadline --
                 # only a real network lookup does.
-                if result["looked_up"] >= MAX_LOOKUPS_PER_RUN:
+                if result["looked_up"] >= max_lookups:
                     result["skipped_cap"] += 1
                     result["capped"].append(venue)
                     if result["reason"] is None:
-                        result["reason"] = f"lookup cap ({MAX_LOOKUPS_PER_RUN}) reached"
+                        result["reason"] = f"lookup cap ({max_lookups}) reached"
                     continue
                 outcome = None
                 if time.monotonic() < deadline:
