@@ -4,7 +4,7 @@ title: Verify books against Open Library
 status: Later
 assignee: []
 created_date: '2026-12-03T12:27:52Z'
-updated_date: '2026-12-05T12:37:12Z'
+updated_date: '2026-12-15T10:27:44Z'
 labels: []
 dependencies: []
 priority: high
@@ -30,3 +30,9 @@ ordinal: 2500
 
 **Service side:** phillit-service tracks the port as PS-41, "More sources for canonical texts". Adding `openlibrary.org` there is a two-site egress allowlist change.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+More evidence (service review a81d02be, 2026-12-15): canonical monographs that CrossRef holds only as chapters. Since ab81ea3 a CHOICE review-notice DOI no longer becomes the book's identity, but such books are then kept from the S2 record alone, as @misc with no publisher: Young 2011, "Responsibility for Justice" (S2 also lists the foreword writer Nussbaum as co-author), and Medina 2012, "The Epistemology of Resistance" (a CrossRef chapter title conflicts). An Open Library rung would give them @book, a publisher and the true author list.
+<!-- SECTION:NOTES:END -->
