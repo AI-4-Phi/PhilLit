@@ -1939,3 +1939,15 @@ def test_a_choice_container_answer_is_no_crossref_record(workdir):
     run(workdir, Fake(s2={"e216": rec},
                       cr_search={YOUNG: _choice(YOUNG, 2011, "10.9999/odd.49-0546")}))
     assert one_record(workdir)["outcome"] == "source_only"
+
+
+def test_a_choice_doi_answer_without_its_container_is_no_crossref_record(workdir):
+    # The DOI guard alone: the notice with a blank container.
+    rec = s2("e216", YOUNG, 2011, authors=("I. Young",), venue="")
+    f = search_file(workdir, "s2_1_q1.json", [rec])
+    candidates(workdir, [ptr(f, "e216")])
+    notice = cr(YOUNG, 2011, family=None, doi=YOUNG_CHOICE, container="",
+                publisher="American Library Association")
+    run(workdir, Fake(s2={"e216": rec}, cr_search={YOUNG: notice}))
+    out = one_record(workdir)
+    assert out["outcome"] == "source_only" and "doi" not in out["fields"]

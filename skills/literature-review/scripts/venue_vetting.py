@@ -399,9 +399,11 @@ def _max_lookups() -> int:
     integer, else MAX_LOOKUPS_PER_RUN. Read per call, never at import (the
     caller loads .env in main()). The deadline still bounds the pass."""
     value = os.environ.get("PHILLIT_VET_MAX_LOOKUPS", "").strip()
-    if value.isdigit() and int(value) > 0:
-        return int(value)
-    return MAX_LOOKUPS_PER_RUN
+    try:
+        cap = int(value) if value.isascii() and value.isdigit() else 0
+    except ValueError:          # past Python's int-string digit limit
+        cap = 0
+    return cap if cap > 0 else MAX_LOOKUPS_PER_RUN
 
 
 def vet_venues(names, deadline: float | None = None) -> dict:

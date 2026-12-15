@@ -609,7 +609,8 @@ class TestVetVenues:
         assert result["skipped_cap"] == 3  # reported, never silent
 
     @pytest.mark.parametrize("value, cap", [("3", 3), ("", 2), ("0", 2), ("-4", 2),
-                                            ("many", 2), ("2.5", 2), (" 4 ", 4)])
+                                            ("many", 2), ("2.5", 2), (" 4 ", 4),
+                                            ("\u00b2", 2), ("9" * 5000, 2)])
     def test_cap_env_override(self, monkeypatch, isolated_cache, value, cap):
         # PHILLIT_VET_MAX_LOOKUPS: a positive integer replaces the default;
         # anything else keeps it. Read per call, not at import.
