@@ -56,6 +56,11 @@ Per API candidate (the lookup policy):
   else `crossref_search(title, surname, year)` of the fetched record (never
   `title_search`, which hides a CrossRef outage). `source_only` therefore
   means CrossRef answered and had nothing, or nothing comparable.
+* A review notice's DOI (`bib_identity.is_review_notice_doi`: a CHOICE
+  notice that S2 attaches to the reviewed book) is no DOI: not the hint's,
+  not the source record's (`bib_build.normalize`), and a CrossRef record at
+  one or in "Choice Reviews Online", however found, is no CrossRef record. The book is then looked up by
+  its title, or kept on its own record.
 * Others: `openalex_record(doi)` when the source is not OpenAlex, a DOI is
   known and CrossRef calls the work a @book; it feeds only the reissue rule.
   Best-effort: unavailable, the outcome is decided without it (noted in the
@@ -145,7 +150,8 @@ import requests  # noqa: E402
 import record_lookup  # noqa: E402
 from abstract_usability import unusable_reason  # noqa: E402
 from bib_identity import (DOI_SHAPE, first_author_surname,  # noqa: E402
-                          normalize_doi, title_key, titles_differ_by_subtitle)
+                          is_review_notice_doi, normalize_doi, title_key,
+                          titles_differ_by_subtitle)
 from pipeline_store import loads_json, sha256_file  # noqa: E402
 from web_evidence import capture_provenance  # noqa: E402
 from record_lookup import LookupRejected, LookupUnavailable  # noqa: E402
@@ -934,6 +940,9 @@ def resolve_candidate(hint: dict, L) -> dict:
     author there means the DOI may name another work, and it is removed. Residual: a source record
     whose title is garbled loses its DOI, and with it the DOI-corroborated
     abstract tier."""
+    if is_review_notice_doi(hint.get("doi")):
+        # A review notice's DOI would fetch the notice, not the work.
+        hint = {k: v for k, v in hint.items() if k != "doi"}
     source, raw, why = _fetch_source(hint, L)
     if source is None:
         return {"kind": "drop", "outcome": why[0], "detail": why[1],
@@ -951,6 +960,10 @@ def resolve_candidate(hint: dict, L) -> dict:
             cr_raw = L.crossref_search(src["title"], _surname_of(src) or None, src.get("year"))
     except LookupRejected:
         cr_raw = None           # a rejected request is CrossRef's "not found"
+    if isinstance(cr_raw, dict) and (is_review_notice_doi(cr_raw.get("doi"))
+                                     or _REVIEW_NOTICE_VENUE == title_key(
+                                         str(cr_raw.get("container_title") or ""))):
+        cr_raw = None           # a review notice of the work, never the work
     cr = bib_build.normalize("crossref", cr_raw) if isinstance(cr_raw, dict) and cr_raw else None
     # A DOI learned only from CrossRef's title search names the work only
     # if CrossRef matches: the OpenAlex record fetched by it is kept then only.
@@ -1006,6 +1019,10 @@ def resolve_candidate(hint: dict, L) -> dict:
     return {**res, "abstract": text, "abstract_source": where,
             "abstract_outage": outage,
             "identity": _identity(source, raw, src, id_doi, outcome)}
+
+
+# CHOICE's notices sit in this container, whatever DOI spelling reached us.
+_REVIEW_NOTICE_VENUE = title_key("Choice Reviews Online")
 
 
 def _is_hinted_work(hint: dict, norm: dict) -> bool:

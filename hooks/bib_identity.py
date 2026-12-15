@@ -315,6 +315,19 @@ def normalize_doi(doi: str) -> str:
     return doi
 
 
+# CHOICE (American Library Association) registers a DOI for each of its short
+# book review notices. Semantic Scholar attaches such a DOI to the reviewed
+# book, and CrossRef's record at it is a "journal-article" in "Choice Reviews
+# Online" with no authors: never the book's identity. Measured over the stored
+# runs and reviews, it is the only review-notice family that reaches a record
+# (ALA's other 10.5860 journals, crl, ital, lrts, are journals).
+REVIEW_NOTICE_DOI_PREFIXES = ("10.5860/choice.",)
+
+
+def is_review_notice_doi(doi) -> bool:
+    """Is `doi` a review notice's DOI (`REVIEW_NOTICE_DOI_PREFIXES`)?"""
+    return isinstance(doi, str) and normalize_doi(doi).startswith(REVIEW_NOTICE_DOI_PREFIXES)
+
 
 # DOI prefixes of preprint servers, normalized: a work there and in a journal
 # or proceedings carries one DOI of each kind (PL-102). arXiv, SSRN, the OSF

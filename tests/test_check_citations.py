@@ -1101,3 +1101,27 @@ def test_biblatex_volume_and_reference_types():
     assert c["venue"] == "An Encyclopedia"
     for t in ("reference", "mvreference", "mvproceedings"):
         assert t in cc._VOLUME_TYPES
+
+
+def test_a_choice_review_notice_doi_is_noted_and_corrected():
+    # A CHOICE notice's DOI cited for a book: the notice has no author, so
+    # the title search confirms the book, and the note names the notice.
+    hit = cr(TITLE, "2001", doi="10.1/real")
+    notice = cr(TITLE, "2001", authors=(), doi="10.5860/choice.49-0546",
+                container="Choice Reviews Online")
+    fake = Fake(by_doi={"10.5860/choice.49-0546": notice}, search={TITLE: hit})
+    r = check(cite(TITLE, "Smith", "2001", doi="10.5860/choice.49-0546"), fake)
+    assert any("CHOICE review notice" in n for n in r["notes"])
+    assert not any("is not a DOI" in n for n in r["notes"])
+    assert r["verdict"] == "confirmed" and "doi" in r["unchecked"]
+
+
+def test_a_cited_choice_review_is_checked_by_its_doi():
+    # The review itself, cited as an article in Choice: no notice note,
+    # and its DOI is still asked.
+    rec = cr(TITLE, "2001", doi="10.5860/choice.49-0546", container="Choice Reviews Online")
+    fake = Fake(by_doi={"10.5860/choice.49-0546": rec}, search={TITLE: rec})
+    c = cite(TITLE, "Smith", "2001", doi="10.5860/choice.49-0546")
+    c["venue"] = "Choice Reviews Online"
+    r = check(c, fake)
+    assert not any("CHOICE review notice" in n for n in r["notes"])

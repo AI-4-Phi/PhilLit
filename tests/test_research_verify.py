@@ -1856,3 +1856,86 @@ def test_a_web_record_has_no_count(workdir):
     run(workdir, Fake(), today=lambda: "2026-12-05")
     rec = one_record(workdir)
     assert (rec["cited_by"], rec["cited_by_as_of"]) == (None, None)
+
+
+# ----------------------------------------- CHOICE review-notice DOIs on books
+
+
+def _choice(title, year, doi):
+    # CrossRef's record at a CHOICE DOI (measured: Young 2011, Medina 2012).
+    c = cr(title, year, family=None, doi=doi, container="Choice Reviews Online",
+           publisher="American Library Association")
+    c["page"] = doi.rsplit(".", 1)[1] + "-" + doi.rsplit(".", 1)[1]
+    return c
+
+
+YOUNG = "Responsibility for Justice"
+YOUNG_CHOICE = "10.5860/choice.49-0546"
+
+
+def test_choice_doi_is_a_review_notice_doi():
+    assert rv.is_review_notice_doi(YOUNG_CHOICE)
+    assert rv.is_review_notice_doi("https://doi.org/10.5860/CHOICE.50-6107")
+    assert not rv.is_review_notice_doi("10.5860/crl.76.3.288")   # an ALA journal
+    assert not rv.is_review_notice_doi(None) and not rv.is_review_notice_doi("")
+    assert rv.is_review_notice_doi is rv.bib_build.is_review_notice_doi
+
+
+def test_normalize_drops_a_review_notice_doi():
+    rec = s2("e216", YOUNG, 2011, authors=("I. Young", "M. Nussbaum"), doi=YOUNG_CHOICE)
+    assert rv.bib_build.normalize("s2", rec)["doi"] is None
+    assert rv.bib_build.normalize("openalex", oa("W1", YOUNG, 2011, doi=YOUNG_CHOICE))["doi"] is None
+
+
+def test_young_choice_doi_is_not_the_books_identity(workdir):
+    # Case A: S2 gives the book the CHOICE DOI; CrossRef's record there has
+    # no authors, so it "matched" and the book became an @article in Choice
+    # Reviews Online. Now the notice is never asked by DOI, and a title
+    # search that answers with the notice is no CrossRef record.
+    rec = s2("e216", YOUNG, 2011, authors=("I. Young", "M. Nussbaum"), doi=YOUNG_CHOICE,
+             venue="")
+    f = search_file(workdir, "s2_1_q1.json", [rec])
+    candidates(workdir, [ptr(f, "e216")])
+    notice = _choice(YOUNG, 2011, YOUNG_CHOICE)
+    fake = Fake(s2={"e216": rec}, cr_doi={YOUNG_CHOICE: notice}, cr_search={YOUNG: notice})
+    run(workdir, fake)
+    out = one_record(workdir)
+    assert out["outcome"] == "source_only"
+    assert "doi" not in out["fields"]
+    assert "Choice" not in json.dumps(out["fields"])
+    assert ("crossref_by_doi", YOUNG_CHOICE) not in fake.calls
+
+
+def test_medina_choice_doi_gives_way_to_the_book(workdir):
+    # Case B: by the CHOICE DOI CrossRef answered 2013 with no author, and
+    # Verify kept S2's 2012 record on its own, carrying the notice's DOI
+    # (the annotator then dropped it). Now the title search finds the book.
+    t = "The Epistemology of Resistance"
+    rec = s2("m12", t, 2012, authors=("José Medina",), doi="10.5860/choice.50-6107", venue="")
+    f = search_file(workdir, "s2_1_q1.json", [rec])
+    candidates(workdir, [ptr(f, "m12")])
+    book = cr(t, 2012, family="Medina", given="José",
+              doi="10.1093/acprof:oso/9780199929023.001.0001", kind="book",
+              container="", publisher="Oxford University Press")
+    run(workdir, Fake(s2={"m12": rec}, cr_search={t: book}))
+    out = one_record(workdir)
+    assert out["outcome"] == "matched"
+    assert out["fields"]["doi"] == "10.1093/acprof:oso/9780199929023.001.0001"
+
+
+def test_a_direct_choice_hint_is_never_asked_by_its_doi():
+    rec = s2("e216", YOUNG, 2011, authors=("I. Young",), doi=YOUNG_CHOICE, venue="")
+    fake = Fake(s2={"e216": rec}, cr_doi={YOUNG_CHOICE: _choice(YOUNG, 2011, YOUNG_CHOICE)})
+    res = rv.resolve_candidate({"paperId": "e216", "doi": YOUNG_CHOICE, "title": YOUNG}, fake)
+    assert res["outcome"] == "source_only"
+    assert not any(YOUNG_CHOICE in str(k) for _, k in fake.calls)
+
+
+def test_a_choice_container_answer_is_no_crossref_record(workdir):
+    # Another DOI spelling must not let the notice match on title and year.
+    rec = s2("e216", YOUNG, 2011, authors=("I. Young",), venue="")
+    f = search_file(workdir, "s2_1_q1.json", [rec])
+    candidates(workdir, [ptr(f, "e216")])
+    run(workdir, Fake(s2={"e216": rec},
+                      cr_search={YOUNG: _choice(YOUNG, 2011, "10.9999/odd.49-0546")}))
+    assert one_record(workdir)["outcome"] == "source_only"

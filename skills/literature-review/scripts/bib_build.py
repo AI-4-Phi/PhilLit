@@ -91,7 +91,7 @@ from pybtex.database import Person
 _hook_dir = Path(__file__).resolve().parent.parent.parent.parent / "hooks"
 sys.path.insert(0, str(_hook_dir))
 from bib_identity import (DOI_SHAPE, ascii_variants,  # noqa: E402
-                          first_author_surname, normalize_doi,
+                          first_author_surname, is_review_notice_doi, normalize_doi,
                           normalize_journal, split_author_list, title_key,
                           titles_differ_by_subtitle, year_key)
 # The CrossRef date fields whose year IS the citation year: the cleaner's own
@@ -160,11 +160,14 @@ def _first_year(date) -> str | None:
 
 
 def _doi(value) -> str | None:
+    """A normalized DOI, or None. A review notice's DOI is no DOI here
+    (`is_review_notice_doi`): a source that attaches one to a book would
+    give the book the notice's identity, CrossRef record and fields."""
     s = _text(value)
     if not s:
         return None
     d = normalize_doi(s)
-    return d if DOI_SHAPE.fullmatch(d) else None
+    return d if DOI_SHAPE.fullmatch(d) and not is_review_notice_doi(d) else None
 
 
 def _protect(name: str) -> str:

@@ -126,7 +126,8 @@ import bib_fields  # noqa: E402
 import bib_validator  # noqa: E402
 import record_lookup  # noqa: E402
 from bib_comments import is_verbatim_block  # noqa: E402
-from bib_identity import (first_author_surname, normalize_journal,  # noqa: E402
+from bib_identity import (DOI_SHAPE, is_review_notice_doi, normalize_doi,  # noqa: E402
+                          first_author_surname, normalize_journal,  # noqa: E402
                           split_author_list, title_key, titles_differ_by_subtitle,
                           venue_key)
 from enrich_bibliography import parse_bibtex_entries  # noqa: E402
@@ -206,7 +207,11 @@ def _year(value) -> str | None:
 
 
 def _doi(value) -> str | None:
-    return bib_build._doi(value) if value else None
+    """The cited DOI, normalized, or None when it is not DOI-shaped. Unlike
+    `bib_build._doi`, a review notice's DOI stays the cited DOI: it is what
+    the bib says, and the check reports it (`REVIEW_NOTICE`)."""
+    d = normalize_doi(" ".join(str(value).split())) if value else ""
+    return d if DOI_SHAPE.fullmatch(d) else None
 
 
 def _blank_cited() -> dict:
@@ -698,6 +703,11 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
     # publication), "unsettled" (this title, no first person to compare) or
     # "down" (not asked); the title search decides the rest.
     doi_state, doi_rec, bad_dois = None, None, set()
+    if c["doi"] and is_review_notice_doi(c["doi"]) \
+            and "choice" not in title_key(c["venue"] or "").split():
+        # Cited for a work that is not the notice itself: the notice's
+        # record has no author, so the title search decides as before.
+        notes.append(REVIEW_NOTICE.format(c["doi"]))
     if c["doi"]:
         rec = _norm("crossref", ask(lambda: lookups.crossref_by_doi(c["doi"]), "crossref"))
         if last["status"] in ("down", "rejected"):
@@ -846,6 +856,8 @@ def check_one(c: dict, *, lookups=record_lookup, fallback: bool = True,
     return finish("not_found", detail)
 
 
+REVIEW_NOTICE = ("the cited DOI {} is a CHOICE review notice's; unless the entry is "
+                 "that review, it is not the work's own DOI")
 UNREGISTERED = ("the cited DOI {} is not registered with CrossRef, not compared (it may be "
                 "another agency's, such as DataCite's)")
 FAR_NOTE = ("CrossRef has no version of this work within a year of the cited year: the "
