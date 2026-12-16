@@ -6,7 +6,7 @@ title: >-
 status: Needs Johannes
 assignee: []
 created_date: '2026-12-03T09:47:16Z'
-updated_date: '2026-12-05T12:39:08Z'
+updated_date: '2026-12-16T10:24:57Z'
 labels:
   - agents
   - test-run
@@ -24,3 +24,9 @@ ordinal: 2300
 
 Scope: review `agents/literature-review-planner.md` and the planner brief: how the planner reads the user's prompt, which strands of the topic it must keep, how it scopes and bounds each domain, and how it treats aspects the prompt names explicitly. Measure the change on the same topic across runs. Evidence: `docs/known-issues/pl43-research-split/comparison.md` (local).
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Johannes (2026-12-16): not started yet. A review on 2026-12-15 worked very well; he reads more new reviews first, then decides whether to start.
+<!-- SECTION:NOTES:END -->
