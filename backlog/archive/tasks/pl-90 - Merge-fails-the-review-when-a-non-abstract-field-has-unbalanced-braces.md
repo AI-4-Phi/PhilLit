@@ -4,10 +4,10 @@ title: Merge fails the review when a non-abstract field has unbalanced braces
 status: To Do
 assignee: []
 created_date: '2026-12-04T20:11:19Z'
-labels: []
+labels:
+  - Delivery
 dependencies: []
 type: bug
-project: Delivery
 ordinal: 16000
 ---
 

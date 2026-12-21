@@ -4,10 +4,10 @@ title: Run the worker's steps inside next on a call-bound host
 status: Later
 assignee: []
 created_date: '2026-12-01T13:49:33Z'
-labels: []
+labels:
+  - Platform
 dependencies: []
 type: feature
-project: Platform
 ordinal: 9000
 ---
 

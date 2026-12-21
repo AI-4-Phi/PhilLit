@@ -6,9 +6,9 @@ assignee: []
 created_date: '2026-11-26T12:26:00Z'
 labels:
   - workdir
+  - Accuracy
 dependencies: []
 type: guard
-project: Accuracy
 ordinal: 1800
 ---
 

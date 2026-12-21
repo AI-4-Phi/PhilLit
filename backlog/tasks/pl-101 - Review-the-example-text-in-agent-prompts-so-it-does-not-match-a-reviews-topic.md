@@ -6,9 +6,9 @@ assignee: []
 created_date: '2026-12-07T06:38:19Z'
 labels:
   - agents
+  - Rigor
 dependencies: []
 type: docs
-project: Rigor
 ordinal: 9200
 ---
 

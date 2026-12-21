@@ -6,9 +6,9 @@ assignee: []
 created_date: '2026-12-06T20:03:33Z'
 labels:
   - agents
+  - Rigor
 dependencies: []
 type: verify
-project: Rigor
 ordinal: 9100
 ---
 

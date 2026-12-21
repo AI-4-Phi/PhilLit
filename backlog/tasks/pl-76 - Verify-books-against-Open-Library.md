@@ -5,11 +5,11 @@ status: Later
 assignee: []
 created_date: '2026-12-03T12:27:52Z'
 updated_date: '2026-12-15T10:27:44Z'
-labels: []
+labels:
+  - Coverage
 dependencies: []
 priority: high
 type: feature
-project: Coverage
 ordinal: 2500
 ---
 

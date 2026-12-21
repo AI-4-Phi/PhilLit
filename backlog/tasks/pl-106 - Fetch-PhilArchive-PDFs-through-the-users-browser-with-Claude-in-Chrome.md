@@ -4,10 +4,10 @@ title: Fetch PhilArchive PDFs through the user's browser with Claude in Chrome
 status: Later
 assignee: []
 created_date: '2026-12-15T10:28:15Z'
-labels: []
+labels:
+  - Coverage
 dependencies: []
 type: feature
-project: Coverage
 ordinal: 2600
 ---
 

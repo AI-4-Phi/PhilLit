@@ -4,10 +4,10 @@ title: Outline critic
 status: Later
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
-labels: []
+labels:
+  - Accuracy
 dependencies: []
 type: feature
-project: Accuracy
 ordinal: 3000
 ---
 

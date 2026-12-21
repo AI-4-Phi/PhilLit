@@ -7,12 +7,12 @@ created_date: 2026-09-25 19:18
 updated_date: '2026-11-26T12:26:00Z'
 labels:
   - workdir
+  - Platform
 dependencies: []
 references:
   - skills/literature-review/scripts/workdir.py
   - docs/ARCHITECTURE.md
 type: verify
-project: Platform
 ordinal: 1000
 ---
 

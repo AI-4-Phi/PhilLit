@@ -8,9 +8,9 @@ assignee: []
 created_date: '2026-12-05T23:43:12Z'
 labels:
   - agents
+  - Coverage
 dependencies: []
 type: verify
-project: Coverage
 ordinal: 9000
 ---
 

@@ -6,9 +6,9 @@ assignee: []
 created_date: '2026-12-05T08:05:50Z'
 labels:
   - agents
+  - Delivery
 dependencies: []
 type: bug
-project: Delivery
 ordinal: 21000
 ---
 

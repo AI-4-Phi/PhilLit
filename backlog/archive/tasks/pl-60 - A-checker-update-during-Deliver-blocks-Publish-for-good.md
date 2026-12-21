@@ -4,10 +4,10 @@ title: A checker update during Deliver blocks Publish for good
 status: To Do
 assignee: []
 created_date: '2026-11-30T13:34:00Z'
-labels: []
+labels:
+  - Delivery
 dependencies: []
 type: guard
-project: Delivery
 ordinal: 2750
 ---
 

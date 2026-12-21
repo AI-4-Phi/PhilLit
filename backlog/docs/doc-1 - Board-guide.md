@@ -10,7 +10,7 @@ PhilLit's work queue, holding open engineering work only. There is one card per 
 ## Reading a card
 
 - **Title**: the work, named so it reads without the ID.
-- **Project badge**: *why* the work matters, meaning the outcome at stake. These are not CLAUDE.md's four objectives one to one; add a value (say, `Coverage` or `Rigor`) to `projects` in `backlog/config.yml` when a card needs one:
+- **Outcome label**: *why* the work matters, meaning the outcome at stake (backlog-md 2.0 uses "project" for a workspace, so the outcome is a label). These are not CLAUDE.md's four objectives one to one; add a value (say, `Coverage` or `Rigor`) to `labels` in `backlog/config.yml` when a card needs one:
   - `Accuracy`: only verified papers are cited, on evidence that supports the claim, and no accuracy gate passes silently. This is objective 1 in CLAUDE.md.
   - `Coverage`: the review covers the topic's major positions and debates, with the works that matter. This is objective 2 in CLAUDE.md.
   - `Rigor`: the review is analytically deep, tight and balanced, and its notes say each thing once. This is objective 3 in CLAUDE.md.
@@ -39,7 +39,7 @@ PhilLit's work queue, holding open engineering work only. There is one card per 
 ## Fields
 
 - **Order**: `ordinal` sets a card's place in its column, lowest first, so the top of To Do is next up. Leave gaps so a card can slot in between.
-- **No priority.** A priority badge shares the card's top row with the ID, type and project, and with it the project badge truncates. Order is the ordinal alone.
+- **No priority.** A priority badge shares the card's top row with the ID and type, and with it the badges truncate. Order is the ordinal alone.
 - **Dependencies**: `--depends-on PL-n` marks a hard block. A blocked card keeps its place but is skipped until its dependency is Done.
 
 ## What does not go on a card
@@ -65,5 +65,5 @@ These need the `backlog` CLI (Homebrew `backlog-md` or npm `backlog.md`); the bo
   - It listens on 127.0.0.1 only. From another machine, connect with `ssh -L 6422:127.0.0.1:6422 <host>`, run `backlog browser` in the repo in that session, and open the same URL locally.
 - `backlog task list --plain`; `backlog task view PL-n --plain`
 - `backlog task edit PL-n -s "In Progress"`
-- `backlog task create "Title" -s "To Do" --type bug --project Accuracy -l barrier --ordinal 3500 --no-dod-defaults -a "" -d "..."`
+- `backlog task create "Title" -s "To Do" --type bug -l Accuracy,barrier --ordinal 3500 --no-dod-defaults -a "" -d "..."`
 - To create cards in bulk, drive `backlog task create` from Python with an argument list, never with shell strings.

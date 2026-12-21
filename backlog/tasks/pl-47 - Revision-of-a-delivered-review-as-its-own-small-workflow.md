@@ -5,11 +5,11 @@ status: Later
 assignee: []
 created_date: '2026-11-25T21:02:00Z'
 updated_date: '2026-12-03T14:38:16Z'
-labels: []
+labels:
+  - Delivery
 dependencies:
   - PL-13
 type: feature
-project: Delivery
 ordinal: 1700
 ---
 

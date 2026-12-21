@@ -10,10 +10,10 @@ updated_date: '2026-12-16T10:24:57Z'
 labels:
   - agents
   - test-run
+  - Coverage
 dependencies: []
 priority: medium
 type: docs
-project: Coverage
 ordinal: 2300
 ---
 

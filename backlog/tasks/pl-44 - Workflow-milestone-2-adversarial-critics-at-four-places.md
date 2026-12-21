@@ -8,10 +8,10 @@ updated_date: '2026-12-05T12:36:20Z'
 labels:
   - agents
   - test-run
+  - Accuracy
 dependencies:
   - PL-13
 type: feature
-project: Accuracy
 ordinal: 1600
 ---
 

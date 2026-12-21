@@ -8,9 +8,9 @@ updated_date: '2026-12-04T07:55:44Z'
 labels:
   - barrier
   - agents
+  - Accuracy
 dependencies: []
 type: feature
-project: Accuracy
 ordinal: 1100
 ---
 

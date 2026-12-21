@@ -6,9 +6,9 @@ assignee: []
 created_date: '2026-10-22 10:28'
 labels:
   - agents
+  - Accuracy
 dependencies: []
 type: guard
-project: Accuracy
 ordinal: 4000
 ---
 
